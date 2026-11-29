@@ -85,7 +85,7 @@ def test_documents_success_with_existing_token(
     monkeypatch.setattr(
         gui, "read_team_context",
         lambda **kwargs: {
-            "documents_discovered": 1, "documents_readable": 1, "documents_skipped": {},
+            "status": "OK", "documents_discovered": 1, "documents_readable": 1, "documents_skipped": {},
         },
     )
     application._worker(TOKEN, saved=True)
@@ -128,3 +128,29 @@ def test_no_saved_credential_message_is_actionable(
     application.test_saved_token()
     assert "NO SAVED CREDENTIAL" in application.status_var.get()
     assert "Save securely" in application.status_var.get()
+
+
+@pytest.mark.parametrize(("summary", "expected", "reason"), [
+    ({"status": "PARTIAL", "documents_discovered": 1, "documents_readable": 0,
+      "documents_skipped": {"HTTP_403_PERMISSION": 1}}, "page_error", "HTTP_403_PERMISSION"),
+    ({"status": "PARTIAL", "documents_discovered": 1, "documents_readable": 0,
+      "documents_skipped": {"HTTP_404_PAGE_ACCESS": 1}}, "page_error", "HTTP_404_PAGE_ACCESS"),
+    ({"status": "OK", "documents_discovered": 0, "documents_readable": 0,
+      "documents_skipped": {}}, "empty", "accessible but empty"),
+])
+def test_worker_does_not_verify_unreadable_or_empty_database(
+    monkeypatch: pytest.MonkeyPatch, summary: dict, expected: str, reason: str,
+) -> None:
+    import queue
+
+    app = gui.ConnectionManager.__new__(gui.ConnectionManager)
+    app._messages = queue.Queue()
+    monkeypatch.setattr(gui, "NotionReadOnlyClient", Mock())
+    monkeypatch.setattr(gui, "read_team_context", lambda **kwargs: summary)
+    app._worker(TOKEN, saved=False)
+    state, message, fingerprint, _ = app._messages.get_nowait()
+    assert state == expected
+    assert reason in message
+    assert fingerprint is None
+    assert TOKEN not in message
+    assert "Live advisory MCP retrieval is available" not in message
