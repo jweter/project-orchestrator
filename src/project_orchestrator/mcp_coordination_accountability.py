@@ -293,12 +293,18 @@ def requests_snapshot(path: Path, *, participant: str, role: str = "incoming",
             (*args, limit),
         ).fetchall()
         verified_replies = {}
+        acknowledged_replies: set[str] = set()
         for row in rows:
             if row["disposition"]:
                 event = {"event_key": row["event_key"], "state": row["disposition"],
                          "evidence_reference": row["evidence_reference"]}
                 response = _reply_row(db, row, event)
                 verified_replies[row["request_id"]] = response["message_id"] if response is not None else None
+                if response is not None and db.execute(
+                    "SELECT 1 FROM receipts WHERE message_id=? AND recipient_label=?",
+                    (response["message_id"], row["sender_label"]),
+                ).fetchone() is not None:
+                    acknowledged_replies.add(row["request_id"])
     out = []
     for row in rows:
         created = _time(row["created_at_utc"])
@@ -318,6 +324,7 @@ def requests_snapshot(path: Path, *, participant: str, role: str = "incoming",
             "verification": "RECIPIENT_SELF_REPORTED" if row["disposition"] else "NONE",
             "reply_persisted": verified_replies.get(row["request_id"]) is not None,
             "response_message_id": verified_replies.get(row["request_id"]),
+            "sender_acknowledged_reply": row["request_id"] in acknowledged_replies,
             "reply_pending": bool(row["disposition"] and not verified_replies.get(row["request_id"])),
         })
     return {"status": "OK", "participant": participant, "role": role,
