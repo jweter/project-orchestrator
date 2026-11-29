@@ -70,6 +70,12 @@ def test_two_way_handoff_records_correlated_response_and_handled_receipt(ctx):
     status = run(ctx, "claude-code", "requests")[1]["requests"][0]
     assert status["recipient_acknowledged"] is True and status["state"] == "ACCEPTED"
     assert run(ctx, "chatgpt", "requests", "--role", "outgoing")[1]["requests"][0]["state"] == "ACCEPTED"
+    assert status["reply_persisted"] is True
+    assert status["sender_acknowledged_reply"] is False
+    mail.ack_message(ctx["db"], recipient_label="chatgpt", message_id=response["message_id"])
+    outgoing = account.requests_snapshot(ctx["db"], participant="chatgpt", role="outgoing")["requests"][0]
+    assert outgoing["sender_acknowledged_reply"] is True
+    assert outgoing["verification"] == "RECIPIENT_SELF_REPORTED"
     assert "Review PR#680" not in json.dumps(run(ctx, "claude-code", "status")[1]["handoffs"])
 
 
