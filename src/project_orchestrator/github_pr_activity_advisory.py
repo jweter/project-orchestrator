@@ -67,15 +67,26 @@ def normalized_pr_event(event: Mapping[str, Any]) -> dict[str, str | int]:
     }
 
 
-def publish_pr_advisory(database: Path, event: Mapping[str, Any]) -> dict[str, Any]:
+def publish_pr_advisory(
+    database: Path, event: Mapping[str, Any], *, delivery_id: str
+) -> dict[str, Any]:
     """Durable idempotent advisory to both peers, using existing mailbox only.
 
     Caller must have separately authenticated GitHub input and authorized
     advisory writes. This function cannot verify provenance itself.
-    A failure between recipients is safe to retry with the same event.
+    The caller supplies the authenticated delivery identifier, stable across
+    retries and distinct for separate occurrences.
     """
     detail = normalized_pr_event(event)
-    canonical = json.dumps(detail, sort_keys=True, separators=(",", ":"))
+    if not isinstance(delivery_id, str) or not re.fullmatch(
+        r"[A-Za-z0-9_-]{1,128}", delivery_id
+    ):
+        raise ValueError("INVALID_GITHUB_DELIVERY_ID")
+    if not database.is_file():
+        raise ValueError("EXISTING_MAILBOX_REQUIRED")
+    canonical = json.dumps(
+        {**detail, "delivery_id": delivery_id}, sort_keys=True, separators=(",", ":")
+    )
     identity = hashlib.sha256(canonical.encode("ascii")).hexdigest()
     body = json.dumps(
         {
