@@ -127,6 +127,28 @@ class ConnectionManager:
             summary = read_team_context(
                 credential_loader=lambda: token, limit=1,
             )
+            skipped = summary["documents_skipped"]
+            readable = summary["documents_readable"]
+            if summary["status"] != "OK":
+                reasons = ", ".join(sorted(skipped))
+                self._messages.put((
+                    "page_error",
+                    f"Authentication PASS. Documents access PARTIAL; readable: {readable}; "
+                    f"skipped: {sum(skipped.values())}; reasons: {reasons}.",
+                    None, saved,
+                ))
+                return
+            if summary["documents_discovered"] == 0:
+                self._messages.put((
+                    "empty", "Authentication PASS. Documents database accessible but empty; "
+                    "page retrieval not verified.", None, saved,
+                ))
+                return
+            if readable == 0:
+                self._messages.put((
+                    "page_error", "Authentication PASS. No readable documents.", None, saved,
+                ))
+                return
             message = (
                 "PASS: Authentication and Documents access confirmed. "
                 f"Documents discovered: {summary['documents_discovered']}; "
