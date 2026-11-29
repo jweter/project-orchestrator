@@ -40,7 +40,7 @@ def pr_event() -> dict:
 def test_pr_event_is_sanitized_into_two_scope_bound_advisories(
     database: Path, pr_event: dict
 ):
-    result = pr_notice.publish_pr_advisory(database, pr_event)
+    result = pr_notice.publish_pr_advisory(database, pr_event, delivery_id="delivery-1")
     assert result["status"] == "ADVISORY_MESSAGES_STORED_NOT_ACKNOWLEDGED"
     assert result["reference"] == "jweter/project-orchestrator#813"
     assert {item["recipient"] for item in result["delivered"]} == {
@@ -70,7 +70,7 @@ def test_delivery_replay_is_idempotent_even_under_concurrent_calls(
     database: Path, pr_event: dict
 ):
     def publish(_):
-        return pr_notice.publish_pr_advisory(database, pr_event)
+        return pr_notice.publish_pr_advisory(database, pr_event, delivery_id="delivery-1")
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(publish, range(8)))
@@ -89,9 +89,9 @@ def test_delivery_replay_is_idempotent_even_under_concurrent_calls(
 def test_new_pr_head_produces_distinct_advisory_without_overwriting(
     database: Path, pr_event: dict
 ):
-    first = pr_notice.publish_pr_advisory(database, pr_event)
+    first = pr_notice.publish_pr_advisory(database, pr_event, delivery_id="delivery-1")
     pr_event["pull_request"]["head"]["sha"] = "b" * 40
-    second = pr_notice.publish_pr_advisory(database, pr_event)
+    second = pr_notice.publish_pr_advisory(database, pr_event, delivery_id="delivery-2")
     assert first["head_sha"] != second["head_sha"]
     assert (
         len(
@@ -134,7 +134,7 @@ def test_untrusted_events_fail_closed_without_creating_messages(
         node = node[part]
     node[path[-1]] = value
     with pytest.raises(ValueError, match=reason):
-        pr_notice.publish_pr_advisory(database, pr_event)
+        pr_notice.publish_pr_advisory(database, pr_event, delivery_id="delivery-1")
     assert (
         mail.list_messages(
             database,
@@ -145,9 +145,9 @@ def test_untrusted_events_fail_closed_without_creating_messages(
 
 
 def test_does_not_initialize_missing_mailbox(tmp_path: Path, pr_event: dict):
-    path = tmp_path / "nonexistent" / "mailbox.sqlite"
+    path = tmp_path / "mailbox.sqlite"
     with pytest.raises(ValueError):
-        pr_notice.publish_pr_advisory(path, pr_event)
+        pr_notice.publish_pr_advisory(path, pr_event, delivery_id="delivery-1")
     assert not path.exists()
 
 
@@ -168,8 +168,8 @@ def test_partial_recipient_failure_replays_without_duplicate(
     with monkeypatch.context() as patch:
         patch.setattr(mail, "post_message", interrupted)
         with pytest.raises(OSError, match="simulated"):
-            pr_notice.publish_pr_advisory(database, pr_event)
-    result = pr_notice.publish_pr_advisory(database, pr_event)
+            pr_notice.publish_pr_advisory(database, pr_event, delivery_id="delivery-1")
+    result = pr_notice.publish_pr_advisory(database, pr_event, delivery_id="delivery-1")
     assert result["delivered"][0]["replayed"]
     assert not result["delivered"][1]["replayed"]
     assert (
@@ -190,3 +190,14 @@ def test_partial_recipient_failure_replays_without_duplicate(
         )
         == 1
     )
+
+
+def test_repeated_close_is_distinct_but_retry_is_not(database: Path, pr_event: dict):
+    for action, delivery in (("closed", "one"), ("reopened", "two"), ("closed", "three")):
+        pr_event["action"] = action
+        result = pr_notice.publish_pr_advisory(database, pr_event, delivery_id=delivery)
+        assert not any(item["replayed"] for item in result["delivered"])
+    retry = pr_notice.publish_pr_advisory(database, pr_event, delivery_id="three")
+    assert all(item["replayed"] for item in retry["delivered"])
+    for recipient in ("claude-code", "iron-god"):
+        assert len(mail.list_messages(database, recipient_label=recipient)["messages"]) == 3
