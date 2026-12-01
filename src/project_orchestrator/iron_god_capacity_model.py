@@ -84,3 +84,40 @@ def compute_available_capacity(
         available_development_slots=total_worker_slots - occupied_development_slots,
         excluded_publication_lane_workers=publication_workers,
     )
+
+
+@dataclass(frozen=True)
+class ResourceCapacity:
+    """Independent, already-qualified resource limits; never raises live limits."""
+
+    logical: int
+    inference: int
+    compile: int
+    test: int
+
+
+def available_resources(limits: ResourceCapacity, occupied: ResourceCapacity) -> ResourceCapacity:
+    """Report headroom independently; overcommitted resources admit no new work.
+
+    Existing work can drain after a limit reduction. Resource occupancy is not
+    interchangeable with logical worker occupancy.
+    """
+    names = ("logical", "inference", "compile", "test")
+    for snapshot in (limits, occupied):
+        for name in names:
+            value = getattr(snapshot, name)
+            if type(value) is not int or value < 0:
+                raise CapacityModelError(f"invalid {name} capacity: {value!r}")
+    return ResourceCapacity(*(max(0, getattr(limits, name) - getattr(occupied, name))
+                              for name in names))
+
+
+def can_admit_resources(limits: ResourceCapacity, occupied: ResourceCapacity,
+                        demand: ResourceCapacity) -> bool:
+    """Check a proposed task against all dimensions without granting a lease."""
+    available = available_resources(limits, occupied)
+    available_resources(demand, ResourceCapacity(0, 0, 0, 0))
+    if demand.logical != 1:
+        raise CapacityModelError("each task must occupy exactly one logical worker")
+    return all(getattr(demand, name) <= getattr(available, name)
+               for name in ("logical", "inference", "compile", "test"))
