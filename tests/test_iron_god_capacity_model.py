@@ -78,3 +78,41 @@ def test_fully_occupied_yields_zero_available():
     )
     result = compute_available_capacity(6, occupancy)
     assert result.available_development_slots == 0
+
+
+from project_orchestrator.iron_god_capacity_model import (
+    ResourceCapacity, available_resources, can_admit_resources,
+)
+
+
+def test_saturated_inference_does_not_block_deterministic_work():
+    limits = ResourceCapacity(19, 1, 2, 2)
+    occupied = ResourceCapacity(1, 1, 0, 0)
+    assert available_resources(limits, occupied) == ResourceCapacity(18, 0, 2, 2)
+    assert can_admit_resources(limits, occupied, ResourceCapacity(1, 0, 1, 0))
+    assert not can_admit_resources(limits, occupied, ResourceCapacity(1, 1, 0, 0))
+
+
+def test_logical_limit_applies_even_when_resources_are_idle():
+    assert not can_admit_resources(ResourceCapacity(19, 1, 2, 2),
+                                   ResourceCapacity(19, 0, 0, 0), ResourceCapacity(1, 0, 0, 0))
+
+
+def test_reduced_resource_limit_allows_other_work_to_continue():
+    limits = ResourceCapacity(19, 1, 1, 1)
+    occupied = ResourceCapacity(3, 2, 1, 0)
+    assert available_resources(limits, occupied) == ResourceCapacity(16, 0, 0, 1)
+    assert can_admit_resources(limits, occupied, ResourceCapacity(1, 0, 0, 1))
+    assert not can_admit_resources(limits, occupied, ResourceCapacity(1, 0, 1, 1))
+
+
+@pytest.mark.parametrize("invalid", [-1, True, 1.5])
+def test_invalid_resource_measurement_refused(invalid):
+    with pytest.raises(CapacityModelError):
+        available_resources(ResourceCapacity(19, 1, 1, 1), ResourceCapacity(0, invalid, 0, 0))
+
+
+def test_zero_worker_demand_refused():
+    with pytest.raises(CapacityModelError):
+        can_admit_resources(ResourceCapacity(19, 1, 1, 1), ResourceCapacity(0, 0, 0, 0),
+                            ResourceCapacity(0, 0, 0, 0))
