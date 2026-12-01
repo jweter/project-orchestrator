@@ -56,21 +56,29 @@ class ParallelWorkerPool(Generic[T]):
     def _running_for(self, product: str) -> int:
         return sum(1 for work in self._running.values() if work.slot.product == product)
 
-    def available_slots(self, products: list[str]) -> list[WorkerSlot]:
-        """Return fair slots: first worker across products before second workers."""
+    def candidate_slots(self, products: list[str]) -> list[WorkerSlot]:
+        """Offer free slots in fair occupancy order, without reserving capacity.
+
+        A failed dispatch must not consume the global budget. The caller may
+        inspect more candidates than fit; submit still enforces both limits.
+        """
         allowed = [product for product in PRODUCTS if product in set(products)]
-        remaining = self.max_total_workers - len(self._running)
-        slots: list[WorkerSlot] = []
-        if remaining <= 0:
-            return slots
-        for index in range(1, self.max_workers_per_product + 1):
-            for product in allowed:
-                if len(slots) >= remaining:
-                    return slots
-                if self._running_for(product) >= index:
-                    continue
-                slots.append(WorkerSlot(product, index))
-        return slots
+        candidates: list[tuple[int, WorkerSlot]] = []
+        for product in allowed:
+            occupied = self._running_for(product)
+            free = [
+                WorkerSlot(product, index)
+                for index in range(1, self.max_workers_per_product + 1)
+                if WorkerSlot(product, index).worker_id not in self._running
+            ]
+            candidates.extend((occupied + offset, slot) for offset, slot in enumerate(free))
+        candidates.sort(key=lambda entry: entry[0])
+        return [slot for _, slot in candidates]
+
+    def available_slots(self, products: list[str]) -> list[WorkerSlot]:
+        """Return fair slots within the remaining global capacity."""
+        remaining = max(0, self.max_total_workers - len(self._running))
+        return self.candidate_slots(products)[:remaining]
 
     def submit(self, slot: WorkerSlot, fn: Callable[..., T], /, *args, **kwargs) -> str:
         if slot.product not in PRODUCTS:

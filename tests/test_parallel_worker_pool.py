@@ -131,3 +131,38 @@ def test_worker_accounting_distinguishes_executing_from_pending_harvest():
     after = pool.snapshot()
     assert after["running_total"] == after["executing_total"] == 1
     assert after["completed_pending_harvest"] == 0
+
+
+def test_candidate_slots_allow_fallback_without_overbooking():
+    pool = ParallelWorkerPool(max_workers_per_product=1, max_total_workers=1,
+                              executor_factory=ManualExecutor)
+    candidates = pool.candidate_slots(["rocksmith", "everward"])
+    assert [slot.worker_id for slot in candidates] == [
+        "rocksmith-worker-1", "everward-worker-1",
+    ]
+    assert pool.available_slots(["rocksmith", "everward"]) == candidates[:1]
+    pool.submit(candidates[1], lambda: None)
+    with pytest.raises(RuntimeError, match="saturated"):
+        pool.submit(candidates[0], lambda: None)
+
+
+def test_harvested_slot_hole_is_reusable():
+    executor = ManualExecutor(max_workers=2, thread_name_prefix="x")
+    pool = ParallelWorkerPool(max_workers_per_product=2, max_total_workers=2,
+                              executor_factory=lambda **_: executor)
+    pool.submit(WorkerSlot("everward", 1), lambda: None)
+    pool.submit(WorkerSlot("everward", 2), lambda: None)
+    executor.submissions[0][0].set_result("done")
+    pool.harvest()
+    assert pool.available_slots(["everward"]) == [WorkerSlot("everward", 1)]
+
+
+def test_nineteen_slots_can_follow_one_product_when_configured():
+    pool = ParallelWorkerPool(max_workers_per_product=19, max_total_workers=19,
+                              executor_factory=ManualExecutor)
+    slots = pool.available_slots(["everward"])
+    assert len(slots) == 19
+    for slot in slots:
+        pool.submit(slot, lambda: None)
+    assert pool.snapshot()["running_total"] == 19
+    assert pool.available_slots(["rocksmith"]) == []

@@ -140,7 +140,8 @@ def test_dispatch_does_not_probe_runner_health_when_cached_runner_is_available(t
 
 
 @pytest.mark.parametrize("failure", ["lease", "submit"])
-def test_failed_worker_start_does_not_consume_runner_capacity(tmp_path, monkeypatch, failure):
+@pytest.mark.parametrize("capacity", [1, 2])
+def test_failed_worker_start_does_not_consume_runner_capacity(tmp_path, monkeypatch, failure, capacity):
     """A failed first slot must not starve another eligible product lane."""
     from project_orchestrator.runner_registry import RunnerManifest, RunnerRegistry
 
@@ -161,7 +162,7 @@ def test_failed_worker_start_does_not_consume_runner_capacity(tmp_path, monkeypa
     monkeypatch.setattr(supervisor, "ready_task_batch", ready)
     leases = supervisor.RuntimeLeasePool(supervisor.DEFAULT_RUNTIME_CAPACITIES)
     monkeypatch.setattr(supervisor, "RUNTIME_LEASES", leases)
-    pool = ParallelWorkerPool(max_workers_per_product=1, max_total_workers=2,
+    pool = ParallelWorkerPool(max_workers_per_product=1, max_total_workers=capacity,
                               executor_factory=ManualExecutor)
     runners = RunnerRegistry([
         RunnerManifest("aider-ollama", frozenset({"code", "local", "windows", "offline"}), 1, 30),
@@ -199,3 +200,32 @@ def test_failed_worker_start_does_not_consume_runner_capacity(tmp_path, monkeypa
         "RUNTIME_LEASE_UNAVAILABLE" if failure == "lease" else "WORKER_SUBMISSION_REJECTED"
     ) for row in blocks)
     assert not any(row["reason"] == "NO_ELIGIBLE_RUNNER" for row in blocks)
+
+
+def test_empty_first_lane_cannot_hide_ready_work_with_one_worker(tmp_path, monkeypatch):
+    from project_orchestrator.runner_registry import RunnerManifest, RunnerRegistry
+
+    def ready(_state, _activation, product, _limit):
+        if product == "knowledge-engine":
+            return []
+        return [("jweter/everward", "b", {
+            "repository": "jweter/everward",
+            "exact_head": "b",
+            "slice_id": "e1",
+            "allowed_paths": ["src/"],
+        })]
+
+    monkeypatch.setattr(supervisor, "ready_task_batch", ready)
+    monkeypatch.setattr(supervisor, "RUNTIME_LEASES",
+                        supervisor.RuntimeLeasePool(supervisor.DEFAULT_RUNTIME_CAPACITIES))
+    pool = ParallelWorkerPool(max_workers_per_product=1, max_total_workers=1,
+                              executor_factory=ManualExecutor)
+    runners = RunnerRegistry([
+        RunnerManifest("aider-ollama", frozenset({"code", "local", "windows", "offline"}), 1, 30),
+    ])
+    workers = supervisor.dispatch_parallel_builders(
+        pool, tmp_path, tmp_path, tmp_path, ["knowledge-engine", "everward"], runners,
+        new_worker_budget=1,
+    )
+    assert workers == ["everward-worker-1"]
+    assert pool.snapshot()["running_total"] == 1
