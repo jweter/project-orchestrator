@@ -386,16 +386,21 @@ def dispatch_parallel_builders(
     default_registry_refreshed = runner_registry is not None
     runner_running = durable_runner_occupancy(state_root)
 
-    for slot in pool.available_slots(products):
-        # The caller may apply a stricter memory governor than the executor's
-        # theoretical worker count. Never stop existing work to honor this cap.
-        if new_worker_budget is not None and len(dispatched) >= new_worker_budget:
+    # Empty or rejected lanes must not consume the limited global budget.
+    # Only successful submissions spend capacity; submit retains its own guard.
+    capacity = max(0, pool.max_total_workers - pool.snapshot()["running_total"])
+    if new_worker_budget is not None:
+        capacity = min(capacity, new_worker_budget)
+    ready_products = [product for product in products if task_batches.get(product)]
+    for slot in pool.candidate_slots(ready_products):
+        if len(dispatched) >= capacity:
             break
         batch = task_batches.get(slot.product, [])
         index = assigned.get(slot.product, 0)
         if index >= len(batch):
             continue
         planned_target = batch[index]
+        assigned[slot.product] = index + 1
         try:
             runner_task = planned_target[2]
             try:
@@ -450,8 +455,6 @@ def dispatch_parallel_builders(
                 "reason": "RUNNER_ADAPTER_UNAVAILABLE",
             })
             continue
-
-        assigned[slot.product] = index + 1
 
         lease_ids: dict[str, str] = {}
         try:
