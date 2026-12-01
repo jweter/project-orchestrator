@@ -229,3 +229,37 @@ def test_empty_first_lane_cannot_hide_ready_work_with_one_worker(tmp_path, monke
     )
     assert workers == ["everward-worker-1"]
     assert pool.snapshot()["running_total"] == 1
+
+
+
+def test_single_worker_looks_past_saturated_resource_to_ready_sibling(tmp_path, monkeypatch):
+    from project_orchestrator.runner_registry import RunnerManifest, RunnerRegistry
+
+    batch = [
+        ("jweter/core", "a", {"repository": "jweter/core", "exact_head": "a",
+         "slice_id": "needs-unreal", "allowed_paths": ["src/"],
+         "runtime_requirements": ["unreal"]}),
+        ("jweter/web", "b", {"repository": "jweter/web", "exact_head": "b",
+         "slice_id": "native-ready", "allowed_paths": ["src/"]}),
+    ]
+    monkeypatch.setattr(supervisor, "ready_task_batch",
+                        lambda state, act, product, limit: batch[:limit])
+    leases = supervisor.RuntimeLeasePool(supervisor.DEFAULT_RUNTIME_CAPACITIES)
+    leases.acquire("resource:unreal", "existing-compile")
+    monkeypatch.setattr(supervisor, "RUNTIME_LEASES", leases)
+    executor = ManualExecutor(max_workers=1, thread_name_prefix="test")
+    pool = ParallelWorkerPool(max_workers_per_product=1, max_total_workers=1,
+                              executor_factory=lambda **_: executor)
+    runners = RunnerRegistry([
+        RunnerManifest("aider-ollama", frozenset({"code", "local", "windows", "offline"}), 1, 30),
+    ])
+    workers = supervisor.dispatch_parallel_builders(
+        pool, tmp_path, tmp_path, tmp_path, ["knowledge-engine"], runners,
+        new_worker_budget=1,
+    )
+    assert workers == ["knowledge-engine-worker-1"]
+    assert executor.submissions[0][2][-1][2]["slice_id"] == "native-ready"
+    assert pool.snapshot()["running_total"] == 1
+    assert leases.running("resource:unreal") == 1
+    evidence = json.loads((tmp_path / "local-verification-queue.json").read_text())
+    assert evidence["products"]["knowledge-engine"][0]["queue_state"] == "LOCAL_RESOURCE_WAIT"

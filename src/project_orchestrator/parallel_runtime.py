@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Callable
 
 from .execution_runtime import DEFAULT_EXECUTION_RUNTIMES, require_runtime_capabilities
+from .iron_god_capacity_model import ResourceCapacity, available_resources, can_admit_resources
 from .parallel_worker_pool import ParallelWorkerPool
 from .planning_dispatch import task_affinity_class, runner_productivity_history
 from .recovery_manager import CLAIM_LEASE_SECONDS, worker_liveness
@@ -74,20 +75,31 @@ def scarce_capacity_plan(
     """
     capacities = runtime_snapshot.get("capacities", {})
     running = runtime_snapshot.get("running", {})
-    available = {
-        resource: max(int(capacity) - int(running.get(resource, 0)), 0)
-        for resource, capacity in capacities.items()
-        if str(resource).startswith("resource:")
-    }
+    # Map only resources actually governed by the existing lease pool.
+    # No inferred test capacity or new execution authority is introduced.
+    limits = ResourceCapacity(
+        len(batch), capacities.get("resource:ollama", 0),
+        capacities.get("resource:unreal", 0), 0,
+    )
+    occupied = ResourceCapacity(
+        0, running.get("resource:ollama", 0),
+        running.get("resource:unreal", 0), 0,
+    )
     runnable: list[tuple[str, str, dict]] = []
     deferred: list[tuple[str, str, dict]] = []
     evidence: list[dict] = []
 
     for repo, head, task in batch:
         resources = resource_leases_for_task(task, "laptop-actor")
-        blocked = tuple(
-            resource for resource in resources if available.get(resource, 0) <= 0
+        demand = ResourceCapacity(
+            1, int("resource:ollama" in resources),
+            int("resource:unreal" in resources), 0,
         )
+        available = available_resources(limits, occupied)
+        headroom = {"resource:ollama": available.inference,
+                    "resource:unreal": available.compile}
+        blocked = tuple(resource for resource in resources if headroom[resource] <= 0)
+        admitted = can_admit_resources(limits, occupied, demand)
         row = {
             "repository": repo,
             "head_sha": head,
@@ -98,13 +110,13 @@ def scarce_capacity_plan(
             "queue_state": "LOCAL_RESOURCE_WAIT" if blocked else "RUNNABLE",
         }
         evidence.append(row)
-        if blocked:
+        if not admitted:
             deferred.append((repo, head, task))
             continue
         runnable.append((repo, head, task))
-        for resource in resources:
-            if resource in available:
-                available[resource] = max(available[resource] - 1, 0)
+        occupied = ResourceCapacity(occupied.logical + demand.logical,
+                                    occupied.inference + demand.inference,
+                                    occupied.compile + demand.compile, 0)
 
     return runnable + deferred, evidence
 
@@ -325,9 +337,12 @@ def dispatch_parallel_builders(
     except (OSError, json.JSONDecodeError, TypeError):
         activation = {}
 
+    # Candidate lookahead is not execution capacity. A one-worker lane must
+    # see runnable alternatives before scarce-resource ordering truncates it.
+    lookahead = max(pool.max_workers_per_product, 19)
     task_batches = {
         product: ready_task_batch_fn(
-            state_root, activation, product, pool.max_workers_per_product
+            state_root, activation, product, lookahead
         )
         for product in products
     }
