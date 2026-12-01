@@ -97,12 +97,40 @@ def test_the_edit_preserves_the_files_line_endings() -> None:
     assert "\r\n" in edited and "\n" not in edited.replace("\r\n", "")
 
 
-@pytest.mark.parametrize("text,reason", [
-    (json.dumps(graph_payload()) + "\n", "GRAPH_FORMAT_NOT_CANONICAL"),  # compact: an edit would reformat everything
-    (json.dumps(graph_payload(), indent=4) + "\n", "GRAPH_FORMAT_NOT_CANONICAL"),
-])
-def test_a_graph_that_is_not_in_canonical_form_is_refused_not_reformatted(text: str, reason: str) -> None:
-    with pytest.raises(progress.ProgressRefused, match=reason):
+@pytest.mark.parametrize("indent", [None, 4, "\t"])
+def test_noncanonical_graph_edit_preserves_unrelated_bytes(indent) -> None:
+    text = json.dumps(graph_payload(), indent=indent, ensure_ascii=False) + "\n"
+    edited = progress.apply_completions(text, [{"capability": "cap-a", "slice": "s1", "evidence": ["e"]}])
+    # Undo exactly the two intended field changes; everything else must be byte-identical.
+    restored = edited.replace('"VERIFIED_COMPLETE"', '"PLANNED"', 1)
+    import re
+    restored = re.sub(r',\s*"verification": \["e"\]', "", restored, count=1)
+    assert restored == text
+
+
+def test_mixed_format_existing_verification_and_unicode_are_preserved() -> None:
+    payload = graph_payload()
+    payload["capabilities"][0]["slices"][0]["verification"] = ["old"]
+    text = json.dumps(payload, indent=2, ensure_ascii=False).replace(
+        '"Cap A"', '"Cap caf?"').replace('"pkg/**",\n            "tests/**"', '"pkg/**", "tests/**"')
+    text = text.replace("\n", "\r\n")
+    edited = progress.apply_completions(text, [{"capability": "cap-a", "slice": "s1", "evidence": ["new"]}])
+    restored = edited.replace('"VERIFIED_COMPLETE"', '"PLANNED"', 1).replace('["new"]', '[\r\n            "old"\r\n          ]', 1)
+    assert restored == text
+
+
+def test_mixed_line_endings_are_not_normalized() -> None:
+    text = json.dumps(graph_payload(), indent=2) + "\n"
+    text = text.replace("\n", "\r\n", 1)
+    edited = progress.apply_completions(text, [{"capability": "cap-a", "slice": "s1", "evidence": ["e"]}])
+    assert edited.startswith("{\r\n")
+    assert edited.count("\r\n") == 2  # original first newline plus the inserted field
+    assert json.loads(edited)["capabilities"][0]["slices"][0]["state"] == "VERIFIED_COMPLETE"
+
+
+def test_duplicate_json_keys_are_refused() -> None:
+    text = json.dumps(graph_payload()).replace('"state": "PLANNED"', '"state": "PLANNED", "state": "PLANNED"', 1)
+    with pytest.raises(progress.ProgressRefused, match="DUPLICATE_GRAPH_KEY"):
         progress.apply_completions(text, [{"capability": "cap-a", "slice": "s1", "evidence": ["e"]}])
 
 
@@ -326,7 +354,7 @@ def test_nothing_merged_means_nothing_is_started(world: dict) -> None:
     assert result["status"] == "NOTHING_TO_RECORD" and publisher.calls == [] and preflight.spawned == []
 
 
-def test_a_non_canonical_graph_is_a_blocker_and_starts_nothing(world: dict) -> None:
+def test_noncanonical_graph_still_requires_preflight_before_publication(world: dict) -> None:
     items, state, publications = merged_item(world)
     (world["clone"] / SOURCE).write_text(json.dumps(graph_payload()) + "\n", encoding="utf-8", newline="\n")
     run(world["clone"], "commit", "-qam", "compact graph")
@@ -338,7 +366,8 @@ def test_a_non_canonical_graph_is_a_blocker_and_starts_nothing(world: dict) -> N
 
     result = step(world, items, state, publications, preflight=preflight)
 
-    assert result == {"status": "BLOCKED", "reason": "GRAPH_FORMAT_NOT_CANONICAL"} and preflight.spawned == []
+    assert result["status"] == "VERIFYING" and len(preflight.spawned) == 1
+    assert remote_branches(world) == ["main"]
 
 
 def test_a_graph_compiled_for_a_different_head_is_not_used(world: dict) -> None:
