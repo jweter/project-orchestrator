@@ -8,8 +8,7 @@ owner reads is current.
 
 The edit is mechanical and checked before anything is published:
 
-* the graph file must already be in the canonical ``json.dumps(indent=2)`` form (otherwise the edit would reformat
-  the whole file, so it is refused as a blocker);
+* preserve the original formatting; for noncanonical JSON, patch only the named field value spans;
 * after the edit, only ``state`` and ``verification`` of the named slices may differ from the original, and the
   result must still pass the capability-graph validator;
 * a capability is never marked complete here: that needs product-level evidence.
@@ -124,13 +123,96 @@ class ProgressRefused(RuntimeError):
     """The mechanical edit cannot be made safely; the reason is recorded as a blocker, nothing is published."""
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ProgressRefused("DUPLICATE_GRAPH_KEY")
+        result[key] = value
+    return result
+
+
+def _field_spans(text: str, start: int) -> dict[str, tuple[int, int, int]]:
+    """Map object keys to (key start, value start, value end) in valid JSON."""
+    decoder = json.JSONDecoder()
+    whitespace = re.compile(r"[ \t\r\n]*")
+    cursor = whitespace.match(text, start).end()
+    if text[cursor] != "{":
+        raise ProgressRefused("GRAPH_EXPECTED_OBJECT")
+    cursor = whitespace.match(text, cursor + 1).end()
+    spans = {}
+    while text[cursor] != "}":
+        key_start = cursor
+        key, end = decoder.raw_decode(text, cursor)
+        colon = whitespace.match(text, end).end()
+        value_start = whitespace.match(text, colon + 1).end()
+        _, value_end = decoder.raw_decode(text, value_start)
+        spans[key] = (key_start, value_start, value_end)
+        cursor = whitespace.match(text, value_end).end()
+        if text[cursor] != ",":
+            break
+        cursor = whitespace.match(text, cursor + 1).end()
+    return spans
+
+
+def _element_starts(text: str, start: int) -> list[int]:
+    decoder = json.JSONDecoder()
+    whitespace = re.compile(r"[ \t\r\n]*")
+    cursor = whitespace.match(text, start).end()
+    if text[cursor] != "[":
+        raise ProgressRefused("GRAPH_EXPECTED_ARRAY")
+    cursor = whitespace.match(text, cursor + 1).end()
+    starts = []
+    while text[cursor] != "]":
+        starts.append(cursor)
+        _, end = decoder.raw_decode(text, cursor)
+        cursor = whitespace.match(text, end).end()
+        if text[cursor] != ",":
+            break
+        cursor = whitespace.match(text, cursor + 1).end()
+    return starts
+
+
+def _patch_noncanonical(text: str, original: dict[str, Any],
+                        wanted: dict[tuple[str, str], list[str]]) -> str:
+    root = _field_spans(text, 0)
+    edits: list[tuple[int, int, str]] = []
+    newline = "\r\n" if "\r\n" in text else "\n"
+    for cap, cap_start in zip(original["capabilities"],
+                              _element_starts(text, root["capabilities"][1]), strict=True):
+        cap_fields = _field_spans(text, cap_start)
+        if "slices" not in cap_fields:
+            continue
+        for row, row_start in zip(cap.get("slices", []),
+                                  _element_starts(text, cap_fields["slices"][1]), strict=True):
+            key = (cap["id"], row["id"])
+            if key not in wanted:
+                continue
+            fields = _field_spans(text, row_start)
+            key_start, value_start, value_end = fields["state"]
+            edits.append((value_start, value_end, json.dumps("VERIFIED_COMPLETE")))
+            evidence = json.dumps(list(wanted[key]), ensure_ascii=False)
+            if "verification" in fields:
+                _, begin, end = fields["verification"]
+                edits.append((begin, end, evidence))
+            else:
+                prefix = text[text.rfind("\n", 0, key_start) + 1:key_start]
+                separator = newline + prefix if not prefix.strip() else " "
+                edits.append((value_end, value_end, ',' + separator + '"verification": ' + evidence))
+    for begin, end, replacement in sorted(edits, reverse=True):
+        text = text[:begin] + replacement + text[end:]
+    return text
+
+
 def apply_completions(graph_text: str, completions: list[dict[str, Any]]) -> str:
     """The graph file text with only the named slices' state and verification changed, or ProgressRefused."""
     newline = "\r\n" if "\r\n" in graph_text else "\n"
     normalized = graph_text.replace("\r\n", "\n")
-    original = json.loads(normalized)
-    if json.dumps(original, indent=2) + "\n" != normalized:
-        raise ProgressRefused("GRAPH_FORMAT_NOT_CANONICAL")
+    try:
+        original = json.loads(normalized, object_pairs_hook=_unique_object)
+    except (ValueError, TypeError) as exc:
+        raise ProgressRefused("GRAPH_INVALID_JSON") from exc
+    canonical = (json.dumps(original, indent=2) + "\n").replace("\n", newline) == graph_text
     edited = json.loads(normalized)
     wanted = {(c["capability"], c["slice"]): c["evidence"] for c in completions}
     touched = set()
@@ -138,6 +220,8 @@ def apply_completions(graph_text: str, completions: list[dict[str, Any]]) -> str
         for row in capability.get("slices", []):
             key = (capability["id"], row["id"])
             if key in wanted:
+                if key in touched or "state" not in row:
+                    raise ProgressRefused("AMBIGUOUS_GRAPH_SLICE")
                 row["state"] = "VERIFIED_COMPLETE"
                 row["verification"] = list(wanted[key])
                 touched.add(key)
@@ -155,7 +239,12 @@ def apply_completions(graph_text: str, completions: list[dict[str, Any]]) -> str
         raise ProgressRefused("EDIT_TOUCHED_MORE_THAN_THE_NAMED_SLICES")
     if validate(edited)["status"] == "DIRECTION_REQUIRED":
         raise ProgressRefused("EDITED_GRAPH_FAILS_VALIDATION")
-    return (json.dumps(edited, indent=2) + "\n").replace("\n", newline)
+    if canonical:
+        return (json.dumps(edited, indent=2) + "\n").replace("\n", newline)
+    patched = _patch_noncanonical(graph_text, original, wanted)
+    if json.loads(patched, object_pairs_hook=_unique_object) != edited:
+        raise ProgressRefused("EDIT_TOUCHED_MORE_THAN_THE_NAMED_SLICES")
+    return patched
 
 
 def branch_name(repository: str, completions: list[dict[str, Any]], head: str) -> str:
@@ -169,8 +258,8 @@ def render_body(completions: list[dict[str, Any]], source: str, head: str) -> st
              "not re-planned after a restart.", ""]
     for c in completions:
         lines.append(f"- `{c['capability']}` / `{c['slice']}`: " + "; ".join(c["evidence"]))
-    lines += ["", "Only `state` and `verification` of the listed slices changed; the file was verified to be in canonical "
-              "form before and after, the graph still passes the capability-graph validator, and the repository's native "
+    lines += ["", "Only `state` and `verification` of the listed slices changed; unrelated formatting and values were preserved, "
+              "the graph still passes the capability-graph validator, and the repository's native "
               "preflight passed at this exact commit before it was pushed. No capability is marked complete here."]
     return "\n".join(lines)
 
