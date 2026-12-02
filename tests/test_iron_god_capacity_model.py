@@ -116,3 +116,53 @@ def test_zero_worker_demand_refused():
     with pytest.raises(CapacityModelError):
         can_admit_resources(ResourceCapacity(19, 1, 1, 1), ResourceCapacity(0, 0, 0, 0),
                             ResourceCapacity(0, 0, 0, 0))
+
+
+
+from project_orchestrator.iron_god_capacity_model import plan_resource_transition
+
+
+def test_phase_transition_keeps_existing_logical_slot_at_full_capacity():
+    limits = ResourceCapacity(19, 1, 2, 1)
+    occupied = ResourceCapacity(19, 1, 1, 0)
+    result = plan_resource_transition(
+        limits, occupied, ResourceCapacity(1, 1, 0, 0), ResourceCapacity(1, 0, 1, 0)
+    )
+    assert result.admitted
+    assert result.blocked_resources == ()
+    assert result.resulting_occupancy == ResourceCapacity(19, 0, 2, 0)
+
+
+def test_blocked_phase_change_preserves_current_resource_demand():
+    limits = ResourceCapacity(19, 1, 1, 0)
+    occupied = ResourceCapacity(2, 1, 1, 0)
+    result = plan_resource_transition(
+        limits, occupied, ResourceCapacity(1, 1, 0, 0), ResourceCapacity(1, 0, 1, 1)
+    )
+    assert not result.admitted
+    assert result.blocked_resources == ("compile", "test")
+    assert result.resulting_occupancy == occupied
+
+
+def test_phase_change_can_drain_overcommitted_resource_without_expansion():
+    limits = ResourceCapacity(2, 1, 1, 1)
+    occupied = ResourceCapacity(3, 2, 0, 0)
+    result = plan_resource_transition(
+        limits, occupied, ResourceCapacity(1, 1, 0, 0), ResourceCapacity(1, 0, 0, 1)
+    )
+    assert result.admitted
+    assert result.resulting_occupancy == ResourceCapacity(3, 1, 0, 1)
+
+
+@pytest.mark.parametrize("current, requested", [
+    (ResourceCapacity(1, 2, 0, 0), ResourceCapacity(1, 0, 1, 0)),
+    (ResourceCapacity(0, 1, 0, 0), ResourceCapacity(1, 0, 1, 0)),
+    (ResourceCapacity(1, 1, 0, 0), ResourceCapacity(2, 0, 1, 0)),
+    (ResourceCapacity(1, 1, 0, 0), ResourceCapacity(1, 0, -1, 0)),
+])
+def test_phase_transition_rejects_invalid_or_unaccounted_demand(current, requested):
+    with pytest.raises(CapacityModelError):
+        plan_resource_transition(
+            ResourceCapacity(19, 1, 1, 1), ResourceCapacity(1, 1, 0, 0),
+            current, requested,
+        )

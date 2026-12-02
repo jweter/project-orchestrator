@@ -121,3 +121,47 @@ def can_admit_resources(limits: ResourceCapacity, occupied: ResourceCapacity,
         raise CapacityModelError("each task must occupy exactly one logical worker")
     return all(getattr(demand, name) <= getattr(available, name)
                for name in ("logical", "inference", "compile", "test"))
+
+
+
+@dataclass(frozen=True)
+class ResourceTransition:
+    """Advisory decision for an already admitted logical worker."""
+    admitted: bool
+    blocked_resources: tuple[str, ...]
+    resulting_occupancy: ResourceCapacity
+
+
+def plan_resource_transition(
+    limits: ResourceCapacity,
+    occupied: ResourceCapacity,
+    current: ResourceCapacity,
+    requested: ResourceCapacity,
+) -> ResourceTransition:
+    """Evaluate explicit phase demands without counting the worker twice.
+
+    Occupancy must include the worker's current demand. Only positive
+    increments need spare capacity; unchanged or reduced demand can drain
+    after a limit reduction. Denial preserves the entire previous demand.
+    This is arithmetic, not an atomic lease transfer or execution authority.
+    """
+    headroom = available_resources(limits, occupied)
+    zero = ResourceCapacity(0, 0, 0, 0)
+    available_resources(current, zero)
+    available_resources(requested, zero)
+    if current.logical != 1 or requested.logical != 1:
+        raise CapacityModelError("phase transition requires one existing logical worker")
+    names = ("logical", "inference", "compile", "test")
+    if any(getattr(current, name) > getattr(occupied, name) for name in names):
+        raise CapacityModelError("current phase demand exceeds recorded occupancy")
+    blocked = tuple(
+        name for name in names
+        if getattr(requested, name) - getattr(current, name) > getattr(headroom, name)
+    )
+    if blocked:
+        return ResourceTransition(False, blocked, occupied)
+    result = ResourceCapacity(*(
+        getattr(occupied, name) - getattr(current, name) + getattr(requested, name)
+        for name in names
+    ))
+    return ResourceTransition(True, (), result)
