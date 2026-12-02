@@ -166,3 +166,45 @@ def test_nineteen_slots_can_follow_one_product_when_configured():
         pool.submit(slot, lambda: None)
     assert pool.snapshot()["running_total"] == 19
     assert pool.available_slots(["rocksmith"]) == []
+
+
+
+def test_single_worker_rotates_across_continuously_ready_products():
+    from project_orchestrator.parallel_worker_pool import PRODUCTS
+
+    executor = ManualExecutor(max_workers=1, thread_name_prefix="x")
+    pool = ParallelWorkerPool(max_workers_per_product=1, max_total_workers=1,
+                              executor_factory=lambda **_: executor)
+    served = []
+    for _ in range(len(PRODUCTS) * 2):
+        slots = pool.available_slots(list(PRODUCTS))
+        assert len(slots) == 1
+        slot = slots[0]
+        served.append(slot.product)
+        worker_id = pool.submit(slot, lambda: "done")
+        executor.submissions[-1][0].set_result("done")
+        assert pool.harvest() == {worker_id: "done"}
+    assert served == list(PRODUCTS) * 2
+
+
+def test_candidate_inspection_and_rejected_submission_do_not_spend_fairness(monkeypatch):
+    executor = ManualExecutor(max_workers=1, thread_name_prefix="x")
+    pool = ParallelWorkerPool(max_workers_per_product=1, max_total_workers=1,
+                              executor_factory=lambda **_: executor)
+    products = ["rocksmith", "everward"]
+    original_submit = executor.submit
+
+    def reject(*args, **kwargs):
+        raise RuntimeError("executor rejected")
+
+    first = pool.candidate_slots(products)
+    assert pool.candidate_slots(products) == first
+    monkeypatch.setattr(executor, "submit", reject)
+    with pytest.raises(RuntimeError, match="executor rejected"):
+        pool.submit(first[0], lambda: None)
+    assert pool.candidate_slots(products) == first
+    monkeypatch.setattr(executor, "submit", original_submit)
+    pool.submit(first[0], lambda: "done")
+    executor.submissions[-1][0].set_result("done")
+    pool.harvest()
+    assert pool.available_slots(products) == [first[1]]

@@ -52,6 +52,8 @@ class ParallelWorkerPool(Generic[T]):
             thread_name_prefix="exponential-engine",
         )
         self._running: dict[str, RunningWork[T]] = {}
+        self._dispatch_sequence = 0
+        self._last_served: dict[str, int] = {}
 
     def _running_for(self, product: str) -> int:
         return sum(1 for work in self._running.values() if work.slot.product == product)
@@ -72,7 +74,11 @@ class ParallelWorkerPool(Generic[T]):
                 if WorkerSlot(product, index).worker_id not in self._running
             ]
             candidates.extend((occupied + offset, slot) for offset, slot in enumerate(free))
-        candidates.sort(key=lambda entry: entry[0])
+        # Occupancy remains the primary ordering. Break ties by the least
+        # recently served product so a one-worker budget cannot starve peers.
+        candidates.sort(key=lambda entry: (
+            entry[0], self._last_served.get(entry[1].product, 0)
+        ))
         return [slot for _, slot in candidates]
 
     def available_slots(self, products: list[str]) -> list[WorkerSlot]:
@@ -91,6 +97,9 @@ class ParallelWorkerPool(Generic[T]):
             raise RuntimeError("worker slot already active")
         future = self._executor.submit(fn, *args, **kwargs)
         self._running[slot.worker_id] = RunningWork(slot=slot, future=future)
+        # Only an accepted submission changes fairness history.
+        self._dispatch_sequence += 1
+        self._last_served[slot.product] = self._dispatch_sequence
         return slot.worker_id
 
     def harvest(self) -> dict[str, T | BaseException]:
