@@ -774,7 +774,19 @@ def reconcile_runtime_leases(runtime_leases, pool: ParallelWorkerPool) -> list[s
         for row in snapshot.get("workers", [])
         if isinstance(row, dict) and isinstance(row.get("worker_id"), str) and row["worker_id"]
     }
-    recovered.extend(runtime_leases.reconcile_owned_workers(active_worker_ids))
+    # A running slot owns both its parent lease and any configured resource
+    # leases. Enumerate capacity IDs, not a possibly stale lease snapshot:
+    # a child may have exchanged its resource generation since our last read.
+    resource_ids = [
+        rid for rid in runtime_leases.snapshot()["capacities"]
+        if rid.startswith("resource:")
+    ]
+    active_lease_ids = active_worker_ids | {
+        f"{worker_id}:{rid}"
+        for worker_id in active_worker_ids
+        for rid in resource_ids
+    }
+    recovered.extend(runtime_leases.reconcile_owned_workers(active_lease_ids))
     return sorted(set(recovered))
 
 
