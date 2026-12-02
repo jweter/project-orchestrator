@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Callable
@@ -407,7 +408,9 @@ def dispatch_parallel_builders(
     if new_worker_budget is not None:
         capacity = min(capacity, new_worker_budget)
     ready_products = [product for product in products if task_batches.get(product)]
-    for slot in pool.candidate_slots(ready_products):
+    slots = deque(pool.candidate_slots(ready_products))
+    while slots:
+        slot = slots.popleft()
         if len(dispatched) >= capacity:
             break
         batch = task_batches.get(slot.product, [])
@@ -447,6 +450,10 @@ def dispatch_parallel_builders(
                 "slice_id": planned_target[2].get("slice_id"),
                 "reason": str(exc).split(":", 1)[0] or type(exc).__name__,
             })
+            # A rejected candidate does not spend this worker slot. Give
+            # other lanes their turn, then try the next bounded candidate.
+            if assigned[slot.product] < len(batch):
+                slots.append(slot)
             continue
 
         planned_target[2]["runner_id"] = runner_id
@@ -469,6 +476,10 @@ def dispatch_parallel_builders(
                 "slice_id": planned_target[2].get("slice_id"),
                 "reason": "RUNNER_ADAPTER_UNAVAILABLE",
             })
+            # A rejected candidate does not spend this worker slot. Give
+            # other lanes their turn, then try the next bounded candidate.
+            if assigned[slot.product] < len(batch):
+                slots.append(slot)
             continue
 
         lease_ids: dict[str, str] = {}
@@ -491,6 +502,10 @@ def dispatch_parallel_builders(
             })
             for resource_id in lease_ids:
                 runtime_leases.release(f"{slot.worker_id}:{resource_id}")
+            # A rejected candidate does not spend this worker slot. Give
+            # other lanes their turn, then try the next bounded candidate.
+            if assigned[slot.product] < len(batch):
+                slots.append(slot)
             continue
 
         def leased_builder(
@@ -531,6 +546,10 @@ def dispatch_parallel_builders(
             runtime_leases.release(slot.worker_id)
             for resource_id in lease_ids:
                 runtime_leases.release(f"{slot.worker_id}:{resource_id}")
+            # A rejected candidate does not spend this worker slot. Give
+            # other lanes their turn, then try the next bounded candidate.
+            if assigned[slot.product] < len(batch):
+                slots.append(slot)
             continue
         # Only successfully submitted workers occupy runner capacity.
         # Failed runtime leases or worker submission must not strand a free lane.

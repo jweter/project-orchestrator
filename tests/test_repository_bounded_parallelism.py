@@ -263,3 +263,53 @@ def test_single_worker_looks_past_saturated_resource_to_ready_sibling(tmp_path, 
     assert leases.running("resource:unreal") == 1
     evidence = json.loads((tmp_path / "local-verification-queue.json").read_text())
     assert evidence["products"]["knowledge-engine"][0]["queue_state"] == "LOCAL_RESOURCE_WAIT"
+
+
+
+@pytest.mark.parametrize("failure", ["runner", "lease", "submit"])
+def test_rejected_candidate_reuses_single_slot_for_ready_sibling(tmp_path, monkeypatch, failure):
+    from project_orchestrator.runner_registry import RunnerManifest, RunnerRegistry
+
+    batch = [
+        ("jweter/core", "a", {"repository": "jweter/core", "exact_head": "a",
+         "slice_id": "first", "allowed_paths": ["src/a.py"]}),
+        ("jweter/web", "b", {"repository": "jweter/web", "exact_head": "b",
+         "slice_id": "second", "allowed_paths": ["src/b.py"]}),
+    ]
+    if failure == "runner":
+        batch[0][2]["runner_requirements"] = ["unavailable-capability"]
+    monkeypatch.setattr(supervisor, "ready_task_batch",
+                        lambda state, act, product, limit: batch[:limit])
+    leases = supervisor.RuntimeLeasePool(supervisor.DEFAULT_RUNTIME_CAPACITIES)
+    monkeypatch.setattr(supervisor, "RUNTIME_LEASES", leases)
+    executor = ManualExecutor(max_workers=1, thread_name_prefix="test")
+    pool = ParallelWorkerPool(max_workers_per_product=1, max_total_workers=1,
+                              executor_factory=lambda **_: executor)
+    runners = RunnerRegistry([
+        RunnerManifest("aider-ollama", frozenset({"code", "local", "windows", "offline"}), 1, 30),
+    ])
+
+    if failure in {"lease", "submit"}:
+        owner, method = (leases, "acquire") if failure == "lease" else (pool, "submit")
+        original = getattr(owner, method)
+        attempts = []
+
+        def reject_once(*args, **kwargs):
+            attempts.append(True)
+            if len(attempts) == 1:
+                raise RuntimeError("INJECTED_REJECTION")
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(owner, method, reject_once)
+
+    workers = supervisor.dispatch_parallel_builders(
+        pool, tmp_path, tmp_path, tmp_path, ["knowledge-engine"], runners,
+        new_worker_budget=1,
+    )
+    assert workers == ["knowledge-engine-worker-1"]
+    assert len(executor.submissions) == 1
+    assert executor.submissions[0][2][-1][2]["slice_id"] == "second"
+    assert pool.snapshot()["running_total"] == 1
+    assert leases.running("native-windows") == 1
+    blocked = json.loads((tmp_path / "dispatch-blocks.json").read_text())["blocked"]
+    assert len(blocked) == 1 and blocked[0]["slice_id"] == "first"
