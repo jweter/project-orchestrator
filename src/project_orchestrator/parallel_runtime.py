@@ -500,8 +500,8 @@ def dispatch_parallel_builders(
                 "slice_id": planned_target[2].get("slice_id"),
                 "reason": str(exc).split(":", 1)[0] or "RUNTIME_LEASE_UNAVAILABLE",
             })
-            for resource_id in lease_ids:
-                runtime_leases.release(f"{slot.worker_id}:{resource_id}")
+            for resource_id, lease_id in lease_ids.items():
+                runtime_leases.release(f"{slot.worker_id}:{resource_id}", lease_id)
             # A rejected candidate does not spend this worker slot. Give
             # other lanes their turn, then try the next bounded candidate.
             if assigned[slot.product] < len(batch):
@@ -518,11 +518,10 @@ def dispatch_parallel_builders(
             try:
                 return run_builder_for_product_fn(*args, **kwargs)
             finally:
-                runtime_leases.release(_worker_id, _runtime_lease_id)
-                for resource_id, resource_lease_id in _resources:
-                    runtime_leases.release(
-                        f"{_worker_id}:{resource_id}", resource_lease_id
-                    )
+                runtime_leases.release_worker(
+                    _worker_id, _runtime_lease_id,
+                    {f"{_worker_id}:{rid}": token for rid, token in _resources},
+                )
 
         try:
             worker_id = pool.submit(
@@ -543,9 +542,10 @@ def dispatch_parallel_builders(
                 "slice_id": planned_target[2].get("slice_id"),
                 "reason": str(exc).split(":", 1)[0] or "WORKER_SUBMISSION_REJECTED",
             })
-            runtime_leases.release(slot.worker_id)
-            for resource_id in lease_ids:
-                runtime_leases.release(f"{slot.worker_id}:{resource_id}")
+            runtime_leases.release_worker(
+                slot.worker_id, runtime_lease.lease_id,
+                {f"{slot.worker_id}:{rid}": token for rid, token in lease_ids.items()},
+            )
             # A rejected candidate does not spend this worker slot. Give
             # other lanes their turn, then try the next bounded candidate.
             if assigned[slot.product] < len(batch):

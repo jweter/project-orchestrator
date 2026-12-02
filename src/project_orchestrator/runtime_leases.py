@@ -405,6 +405,35 @@ class RuntimeLeasePool:
                 raise
             return replacement, resources
 
+    def release_worker(self, worker_id: str, parent_lease_id: str,
+                       resource_fences: dict[str, str]) -> bool:
+        """Release one complete generation, or leave every lease untouched."""
+        with self._locked():
+            if self.state_path:
+                self._reload()
+            parent = self._leases.get(worker_id)
+            if (parent is None or parent.lease_id != parent_lease_id
+                    or parent.runtime_id.startswith("resource:")):
+                return False
+            owned = {key: lease for key, lease in self._leases.items()
+                     if key.startswith(f"{worker_id}:resource:")}
+            if ({key: lease.lease_id for key, lease in owned.items()} != resource_fences
+                    or any(lease.owner_pid != parent.owner_pid
+                           or lease.owner_fingerprint != parent.owner_fingerprint
+                           or key != f"{worker_id}:{lease.runtime_id}"
+                           or not lease.runtime_id.startswith("resource:")
+                           for key, lease in owned.items())):
+                return False
+            previous = self._leases.copy()
+            for key in (worker_id, *owned):
+                del self._leases[key]
+            try:
+                self._persist()
+            except Exception:
+                self._leases = previous
+                raise
+            return True
+
     def reconcile_owned_workers(self,active_worker_ids:set[str],owner_pid:int|None=None)->list[str]:
         """Release this supervisor's durable leases when no in-memory worker owns them."""
         pid=owner_pid or os.getpid()

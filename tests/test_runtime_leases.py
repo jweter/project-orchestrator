@@ -295,3 +295,33 @@ def test_denied_transition_does_not_persist_staged_stale_recovery(tmp_path):
     assert state.read_bytes() == before
     assert pool.assert_fence("w", parent.lease_id) == parent
     assert pool.running("resource:ollama") == 1
+
+
+
+def test_release_worker_is_atomic_and_rejects_superseded_generation(tmp_path):
+    caps = {"native-windows": 1, "resource:ollama": 1, "resource:unreal": 1}
+    state = tmp_path / "leases.json"
+    pool = RuntimeLeasePool(caps, state, lambda pid: f"p:{pid}", lambda pid: True)
+    parent = pool.acquire("native-windows", "w", owner_pid=77)
+    old = pool.acquire("resource:ollama", "w:resource:ollama", owner_pid=77)
+    new_parent, resources = pool.transition_resources(
+        "w", parent.lease_id, {"resource:ollama": old.lease_id}, ("resource:unreal",)
+    )
+    new = resources["resource:unreal"]
+    before = state.read_bytes()
+    assert not pool.release_worker("w", parent.lease_id, {old.worker_id: old.lease_id})
+    assert not pool.release_worker("w", new_parent.lease_id, {})
+    assert state.read_bytes() == before
+    assert pool.release_worker("w", new_parent.lease_id, {new.worker_id: new.lease_id})
+    assert pool.snapshot()["leases"] == []
+    assert RuntimeLeasePool(caps, state, lambda pid: f"p:{pid}", lambda pid: True).snapshot()["leases"] == []
+
+
+def test_release_worker_rejects_mixed_owner_without_partial_cleanup(tmp_path):
+    pool = RuntimeLeasePool({"native-windows": 1, "resource:ollama": 1},
+                            tmp_path / "leases.json", lambda pid: f"p:{pid}", lambda pid: True)
+    parent = pool.acquire("native-windows", "w", owner_pid=77)
+    resource = pool.acquire("resource:ollama", "w:resource:ollama", owner_pid=88)
+    before = pool.state_path.read_bytes()
+    assert not pool.release_worker("w", parent.lease_id, {resource.worker_id: resource.lease_id})
+    assert pool.state_path.read_bytes() == before
