@@ -325,3 +325,32 @@ def test_release_worker_rejects_mixed_owner_without_partial_cleanup(tmp_path):
     before = pool.state_path.read_bytes()
     assert not pool.release_worker("w", parent.lease_id, {resource.worker_id: resource.lease_id})
     assert pool.state_path.read_bytes() == before
+
+
+
+def test_release_worker_rolls_back_failed_persistence_and_can_retry(tmp_path, monkeypatch):
+    caps = {"native-windows": 1, "resource:ollama": 1}
+    state = tmp_path / "leases.json"
+    fingerprint = lambda pid: f"p:{pid}"
+    alive = lambda pid: True
+    pool = RuntimeLeasePool(caps, state, fingerprint, alive)
+    parent = pool.acquire("native-windows", "w", owner_pid=77)
+    resource = pool.acquire("resource:ollama", "w:resource:ollama", owner_pid=77)
+    fences = {resource.worker_id: resource.lease_id}
+    before = state.read_bytes()
+    snapshot = pool.snapshot()
+
+    def fail_persist():
+        raise OSError("injected persistence failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pool, "_persist", fail_persist)
+        with pytest.raises(OSError, match="injected persistence failure"):
+            pool.release_worker("w", parent.lease_id, fences)
+        assert pool.snapshot() == snapshot
+        assert state.read_bytes() == before
+
+    reopened = RuntimeLeasePool(caps, state, fingerprint, alive)
+    assert reopened.snapshot() == snapshot
+    assert pool.release_worker("w", parent.lease_id, fences)
+    assert RuntimeLeasePool(caps, state, fingerprint, alive).snapshot()["leases"] == []
