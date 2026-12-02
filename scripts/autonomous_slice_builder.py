@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 from project_orchestrator.execution_runtime import DEFAULT_EXECUTION_RUNTIMES, RuntimeRequest
 from project_orchestrator.runtime_leases import RuntimeLeasePool, DEFAULT_RUNTIME_CAPACITIES
+from project_orchestrator.builder_lease_authority import initial_lease_arguments_match, initial_lease_authority_matches
 from project_orchestrator.independent_verdict import review_candidate, bind_preflight_evidence
 from project_orchestrator.grant_lifecycle import (
     acquire_lifecycle_lock as _acquire_lifecycle_lock,
@@ -1164,6 +1165,11 @@ def main()->int:
             worker_identity=json.loads(Path(args.execution_grant).read_text(encoding="utf-8")).get("worker_id") or invocation_id
         except (OSError,json.JSONDecodeError,TypeError):
             worker_identity=invocation_id
+    if args.execution_grant and not initial_lease_arguments_match(args, worker_identity):
+        result={"status":"EXECUTION_LEASE_AUTHORITY_MISMATCH","invocation_id":invocation_id}
+        atomic_json(state,result)
+        print(json.dumps(result,indent=2,sort_keys=True))
+        return 1
     try:
         global ACTIVE_RUNTIME_ID,ACTIVE_RUNTIME_FENCE,ACTIVE_RESOURCE_FENCES
         ACTIVE_RUNTIME_ID=args.runtime_id or "native-windows"
@@ -1182,6 +1188,8 @@ def main()->int:
                 (f"{worker_identity}:{resource_id}",lease_id)
                 for resource_id,lease_id in resource_ids.items()
             ]
+            if lease_pool.assert_fence(worker_identity,args.runtime_lease_id).runtime_id != ACTIVE_RUNTIME_ID:
+                raise RuntimeError("EXECUTION_LEASE_RUNTIME_MISMATCH")
             lease_pool.heartbeat_worker(
                 worker_identity,args.runtime_lease_id,dict(ACTIVE_RESOURCE_FENCES)
             )

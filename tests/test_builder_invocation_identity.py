@@ -1,9 +1,31 @@
 ﻿import json
 import sys
+import pytest
 from pathlib import Path
 
 import scripts.autonomous_slice_builder as builder
 import scripts.continuous_flow_supervisor as supervisor
+
+
+@pytest.fixture(autouse=True)
+def isolate_builder_runtime_globals(monkeypatch):
+    """Each in-process CLI invocation must have its own runtime state."""
+    monkeypatch.setattr(builder, "ACTIVE_RUNTIME_FENCE", None)
+    monkeypatch.setattr(builder, "ACTIVE_RESOURCE_FENCES", [])
+    monkeypatch.setattr(builder, "ACTIVE_RUNTIME_ID", "native-windows")
+
+
+def _bind_initial_lease(tmp_path, grant, worker_id):
+    from project_orchestrator.runtime_leases import RuntimeLeasePool, DEFAULT_RUNTIME_CAPACITIES
+    state = tmp_path / "leases.json"
+    pool = RuntimeLeasePool(DEFAULT_RUNTIME_CAPACITIES, state)
+    lease = pool.acquire("native-windows", worker_id)
+    payload = json.loads(grant.read_text())
+    payload["worker_id"] = worker_id
+    payload["execution_slice"]["runtime_lease_id"] = lease.lease_id
+    payload["execution_slice"]["resource_lease_ids"] = {}
+    grant.write_text(json.dumps(payload))
+    return ["--runtime-lease-id", lease.lease_id, "--runtime-lease-state", str(state)]
 
 
 def test_builder_health_rejects_stale_invocation_identity(tmp_path):
@@ -59,7 +81,7 @@ def test_runtime_fence_uses_granted_worker_identity(tmp_path,monkeypatch):
     lease=pool.acquire("native-windows","rocksmith-worker-1")
     grant=tmp_path/"grant.json"
     grant.write_text(json.dumps({"schema_version":5,"worker_id":"rocksmith-worker-1",
-        "execution_slice":{"runner_id":"aider-ollama","execution_runtime":"native-windows"}}),encoding="utf-8")
+        "execution_slice":{"runner_id":"aider-ollama","execution_runtime":"native-windows","runtime_lease_id":lease.lease_id}}),encoding="utf-8")
     state=tmp_path/"builder.json"
     monkeypatch.setattr(builder,"granted_repositories",lambda *a,**k:{})
     monkeypatch.setattr(sys,"argv",[
@@ -87,7 +109,7 @@ def test_early_builder_return_overwrites_prior_state_with_current_invocation(tmp
         "autonomous_slice_builder.py","--workspace-root",str(tmp_path),
         "--state",str(state),"--execution-grant",str(grant),
         "--invocation-id","current-invocation","--runner-id","aider-ollama","--runtime-id","native-windows",
-    ])
+    ] + _bind_initial_lease(tmp_path, grant, "knowledge-engine-worker-1"))
     assert builder.main()==0
     payload=json.loads(state.read_text())
     assert payload["status"]=="USER_ACTIVE"
@@ -104,7 +126,7 @@ def test_builder_exception_persists_current_invocation(tmp_path,monkeypatch):
         "autonomous_slice_builder.py","--workspace-root",str(tmp_path),
         "--state",str(state),"--execution-grant",str(grant),
         "--invocation-id","exception-invocation","--runner-id","aider-ollama","--runtime-id","native-windows",
-    ])
+    ] + _bind_initial_lease(tmp_path, grant, "test-worker"))
     assert builder.main()==1
     payload=json.loads(state.read_text())
     assert payload["status"]=="P1_BUILDER_FAILURE"
@@ -121,7 +143,7 @@ def test_builder_exception_finalizes_claimed_grant_immediately(tmp_path,monkeypa
     lifecycle.write_text(json.dumps({"schema_version":1,"grants":{"grant-1":{"state":"CLAIMED","claimed_at":"2026-09-29T10:00:00+00:00"}}}),encoding="utf-8")
     monkeypatch.setattr(builder,"granted_repositories",lambda *a,**k:{"jweter/repo":"head"})
     monkeypatch.setattr(builder,"build_once",lambda *a,**k:(_ for _ in ()).throw(RuntimeError("boom")))
-    monkeypatch.setattr(sys,"argv",["autonomous_slice_builder.py","--workspace-root",str(tmp_path),"--state",str(state),"--execution-grant",str(grant),"--invocation-id","failure-finalizes-grant","--runner-id","aider-ollama","--runtime-id","native-windows"])
+    monkeypatch.setattr(sys,"argv",["autonomous_slice_builder.py","--workspace-root",str(tmp_path),"--state",str(state),"--execution-grant",str(grant),"--invocation-id","failure-finalizes-grant","--runner-id","aider-ollama","--runtime-id","native-windows"] + _bind_initial_lease(tmp_path, grant, "test-worker"))
     assert builder.main()==1
     record=json.loads(lifecycle.read_text())["grants"]["grant-1"]
     assert record["state"]=="FAILED"
