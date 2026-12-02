@@ -276,6 +276,51 @@ class RuntimeLeasePool:
             self._persist()
             return True
 
+    def heartbeat_worker(
+        self, worker_id: str, parent_lease_id: str,
+        resource_fences: dict[str, str],
+    ) -> None:
+        """Validate and renew a complete worker generation in one transaction.
+
+        Resource fence keys are full lease worker IDs. A partial or mixed
+        generation cannot renew any lease. Used at the builder's existing
+        supervised execution boundary, including periodic authority checks.
+        """
+        with self._locked():
+            if self.state_path:
+                self._reload()
+            parent = self._leases.get(worker_id)
+            if (parent is None or parent.lease_id != parent_lease_id
+                    or parent.runtime_id.startswith("resource:")
+                    or not self._pid_alive(parent.owner_pid)
+                    or self._fingerprint(parent.owner_pid) != parent.owner_fingerprint):
+                raise RuntimeError("RUNTIME_LEASE_FENCE_REJECTED")
+            owned = {
+                key: lease for key, lease in self._leases.items()
+                if key.startswith(f"{worker_id}:resource:")
+            }
+            if ({key: lease.lease_id for key, lease in owned.items()} != resource_fences
+                    or any(
+                        not lease.runtime_id.startswith("resource:")
+                        or key != f"{worker_id}:{lease.runtime_id}"
+                        or lease.owner_pid != parent.owner_pid
+                        or lease.owner_fingerprint != parent.owner_fingerprint
+                        for key, lease in owned.items()
+                    )):
+                raise RuntimeError("RUNTIME_RESOURCE_FENCE_REJECTED")
+            previous = self._leases.copy()
+            now = time.time()
+            for lease in (parent, *owned.values()):
+                self._leases[lease.worker_id] = RuntimeLease(
+                    lease.runtime_id, lease.worker_id, lease.owner_pid,
+                    lease.owner_fingerprint, lease.lease_id, lease.acquired_at, now,
+                )
+            try:
+                self._persist()
+            except Exception:
+                self._leases = previous
+                raise
+
     def transition_resources(
         self, worker_id: str, parent_lease_id: str,
         current_resources: dict[str, str], requested_resources: tuple[str, ...],
