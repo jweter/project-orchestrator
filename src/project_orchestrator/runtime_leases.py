@@ -276,6 +276,90 @@ class RuntimeLeasePool:
             self._persist()
             return True
 
+    def transition_resources(
+        self, worker_id: str, parent_lease_id: str,
+        current_resources: dict[str, str], requested_resources: tuple[str, ...],
+    ) -> tuple[RuntimeLease, dict[str, RuntimeLease]]:
+        """Atomically exchange explicit resource leases under a live parent fence.
+
+        Caller must prove phase authority separately and stop using the old
+        resources before invoking this operation. No capacity is inferred.
+        All generations rotate on success; callers must adopt the returned
+        tokens for subsequent fencing, heartbeat and cleanup. Durable state
+        is required so the existing cross-process lock protects the exchange.
+        """
+        if self.state_path is None:
+            raise RuntimeError("RUNTIME_TRANSITION_REQUIRES_DURABLE_STATE")
+        with self._locked():
+            self._reload()
+            parent = self._leases.get(worker_id)
+            if (parent is None or parent.lease_id != parent_lease_id
+                    or parent.runtime_id.startswith("resource:")
+                    or not self._pid_alive(parent.owner_pid)
+                    or self._fingerprint(parent.owner_pid) != parent.owner_fingerprint):
+                raise RuntimeError("RUNTIME_LEASE_FENCE_REJECTED")
+            prefix = f"{worker_id}:resource:"
+            owned = {
+                lease.runtime_id: lease
+                for key, lease in self._leases.items()
+                if key.startswith(prefix)
+            }
+            if any(
+                lease.worker_id != f"{worker_id}:{rid}"
+                or not rid.startswith("resource:")
+                or lease.owner_pid != parent.owner_pid
+                or lease.owner_fingerprint != parent.owner_fingerprint
+                for rid, lease in owned.items()
+            ) or {rid: lease.lease_id for rid, lease in owned.items()} != current_resources:
+                raise RuntimeError("RUNTIME_RESOURCE_FENCE_REJECTED")
+            if len(set(requested_resources)) != len(requested_resources):
+                raise RuntimeError("RUNTIME_RESOURCE_DUPLICATE")
+            # Stage stale-owner recovery under the same transaction lock.
+            # Do not persist recovery separately: denial must preserve state.
+            stale = {
+                key for key, lease in self._leases.items()
+                if not self._pid_alive(lease.owner_pid)
+                or self._fingerprint(lease.owner_pid) != lease.owner_fingerprint
+            }
+            if worker_id in stale or any(lease.worker_id in stale for lease in owned.values()):
+                raise RuntimeError("RUNTIME_LEASE_FENCE_REJECTED")
+            for rid in requested_resources:
+                if not rid.startswith("resource:") or rid not in self._capacities:
+                    raise RuntimeError(f"RUNTIME_CAPACITY_UNKNOWN:{rid}")
+                live_count = sum(
+                    lease.runtime_id == rid and key not in stale
+                    for key, lease in self._leases.items()
+                )
+                if rid not in owned and live_count >= self._capacities[rid]:
+                    raise RuntimeError(f"RUNTIME_SATURATED:{rid}")
+
+            now = time.time()
+            replacement = RuntimeLease(
+                parent.runtime_id, worker_id, parent.owner_pid,
+                parent.owner_fingerprint, uuid.uuid4().hex, parent.acquired_at, now,
+            )
+            resources = {
+                rid: RuntimeLease(
+                    rid, f"{worker_id}:{rid}", parent.owner_pid,
+                    parent.owner_fingerprint, uuid.uuid4().hex,
+                    owned[rid].acquired_at if rid in owned else now, now,
+                )
+                for rid in requested_resources
+            }
+            previous = self._leases.copy()
+            for key in stale:
+                del self._leases[key]
+            for lease in owned.values():
+                del self._leases[lease.worker_id]
+            self._leases[worker_id] = replacement
+            self._leases.update({lease.worker_id: lease for lease in resources.values()})
+            try:
+                self._persist()
+            except Exception:
+                self._leases = previous
+                raise
+            return replacement, resources
+
     def reconcile_owned_workers(self,active_worker_ids:set[str],owner_pid:int|None=None)->list[str]:
         """Release this supervisor's durable leases when no in-memory worker owns them."""
         pid=owner_pid or os.getpid()
