@@ -65,11 +65,7 @@ def run(argv:list[str],cwd:Path,**kwargs:Any)->subprocess.CompletedProcess[str]:
     runtime_id=kwargs.pop("runtime_id",ACTIVE_RUNTIME_ID)
     if ACTIVE_RUNTIME_FENCE is not None:
         pool,worker_id,lease_id=ACTIVE_RUNTIME_FENCE
-        pool.assert_fence(worker_id,lease_id)
-        pool.heartbeat(worker_id,lease_id)
-        for resource_worker,resource_lease_id in ACTIVE_RESOURCE_FENCES:
-            pool.assert_fence(resource_worker,resource_lease_id)
-            pool.heartbeat(resource_worker,resource_lease_id)
+        pool.heartbeat_worker(worker_id,lease_id,dict(ACTIVE_RESOURCE_FENCES))
     env=kwargs.pop("env",None)
     timeout=kwargs.pop("timeout",None)
     if kwargs:
@@ -81,11 +77,7 @@ def run(argv:list[str],cwd:Path,**kwargs:Any)->subprocess.CompletedProcess[str]:
     else:
         pool,worker_id,lease_id=ACTIVE_RUNTIME_FENCE
         def authority_check():
-            pool.assert_fence(worker_id,lease_id)
-            pool.heartbeat(worker_id,lease_id)
-            for resource_worker,resource_lease_id in ACTIVE_RESOURCE_FENCES:
-                pool.assert_fence(resource_worker,resource_lease_id)
-                pool.heartbeat(resource_worker,resource_lease_id)
+            pool.heartbeat_worker(worker_id,lease_id,dict(ACTIVE_RESOURCE_FENCES))
         supervised=getattr(runtime,"execute_supervised",None)
         if not callable(supervised):
             raise RuntimeError("EXECUTION_RUNTIME_NOT_FENCEABLE")
@@ -1180,7 +1172,6 @@ def main()->int:
                 raise RuntimeError("RUNTIME_LEASE_STATE_REQUIRED")
             lease_pool=RuntimeLeasePool(DEFAULT_RUNTIME_CAPACITIES,Path(args.runtime_lease_state))
             ACTIVE_RUNTIME_FENCE=(lease_pool,worker_identity,args.runtime_lease_id)
-            lease_pool.assert_fence(worker_identity,args.runtime_lease_id)
             try:
                 resource_ids=json.loads(args.resource_lease_ids)
             except (json.JSONDecodeError,TypeError):
@@ -1191,8 +1182,9 @@ def main()->int:
                 (f"{worker_identity}:{resource_id}",lease_id)
                 for resource_id,lease_id in resource_ids.items()
             ]
-            for resource_worker,resource_lease_id in ACTIVE_RESOURCE_FENCES:
-                lease_pool.assert_fence(resource_worker,resource_lease_id)
+            lease_pool.heartbeat_worker(
+                worker_identity,args.runtime_lease_id,dict(ACTIVE_RESOURCE_FENCES)
+            )
         workspace=Path(args.workspace_root)
         if not args.execution_grant and not args.unsafe_manual_all:
             result={"status":"EXECUTION_GRANT_REQUIRED","invocation_id":invocation_id}
