@@ -314,10 +314,23 @@ class RuntimeLeasePool:
                 raise RuntimeError("RUNTIME_RESOURCE_FENCE_REJECTED")
             if len(set(requested_resources)) != len(requested_resources):
                 raise RuntimeError("RUNTIME_RESOURCE_DUPLICATE")
+            # Stage stale-owner recovery under the same transaction lock.
+            # Do not persist recovery separately: denial must preserve state.
+            stale = {
+                key for key, lease in self._leases.items()
+                if not self._pid_alive(lease.owner_pid)
+                or self._fingerprint(lease.owner_pid) != lease.owner_fingerprint
+            }
+            if worker_id in stale or any(lease.worker_id in stale for lease in owned.values()):
+                raise RuntimeError("RUNTIME_LEASE_FENCE_REJECTED")
             for rid in requested_resources:
                 if not rid.startswith("resource:") or rid not in self._capacities:
                     raise RuntimeError(f"RUNTIME_CAPACITY_UNKNOWN:{rid}")
-                if rid not in owned and self.running(rid) >= self._capacities[rid]:
+                live_count = sum(
+                    lease.runtime_id == rid and key not in stale
+                    for key, lease in self._leases.items()
+                )
+                if rid not in owned and live_count >= self._capacities[rid]:
                     raise RuntimeError(f"RUNTIME_SATURATED:{rid}")
 
             now = time.time()
@@ -334,6 +347,8 @@ class RuntimeLeasePool:
                 for rid in requested_resources
             }
             previous = self._leases.copy()
+            for key in stale:
+                del self._leases[key]
             for lease in owned.values():
                 del self._leases[lease.worker_id]
             self._leases[worker_id] = replacement

@@ -248,3 +248,50 @@ def test_atomic_transition_requires_durable_lock(tmp_path):
     parent = pool.acquire("native-windows", "w")
     with pytest.raises(RuntimeError, match="REQUIRES_DURABLE_STATE"):
         pool.transition_resources("w", parent.lease_id, {}, ())
+
+
+
+@pytest.mark.parametrize("death", ["dead", "pid_reuse"])
+def test_transition_recovers_stale_resource_owner_on_success(tmp_path, death):
+    caps = {"native-windows": 1, "resource:ollama": 1, "resource:unreal": 1}
+    state = tmp_path / "leases.json"
+    dead = set()
+    generations = {}
+    fp = lambda pid: f"p:{pid}:{generations.get(pid, 0)}"
+    alive = lambda pid: pid not in dead
+    pool = RuntimeLeasePool(caps, state, fp, alive)
+    parent = pool.acquire("native-windows", "w", owner_pid=77)
+    old = pool.acquire("resource:ollama", "w:resource:ollama", owner_pid=77)
+    stale = pool.acquire("resource:unreal", "other:resource:unreal", owner_pid=88)
+    if death == "dead":
+        dead.add(88)
+    else:
+        generations[88] = 1
+    replacement, resources = pool.transition_resources(
+        "w", parent.lease_id, {"resource:ollama": old.lease_id}, ("resource:unreal",)
+    )
+    assert pool.assert_fence("w", replacement.lease_id) == replacement
+    assert pool.running("resource:unreal") == 1
+    assert not pool.release(stale.worker_id, stale.lease_id)
+    reopened = RuntimeLeasePool(caps, state, fp, alive)
+    assert reopened.assert_fence("w:resource:unreal", resources["resource:unreal"].lease_id)
+    assert reopened.running("resource:unreal") == 1
+
+
+def test_denied_transition_does_not_persist_staged_stale_recovery(tmp_path):
+    caps = {"native-windows": 1, "resource:ollama": 1, "resource:unreal": 1}
+    state = tmp_path / "leases.json"
+    dead = set()
+    pool = RuntimeLeasePool(caps, state, lambda pid: f"p:{pid}", lambda pid: pid not in dead)
+    parent = pool.acquire("native-windows", "w", owner_pid=77)
+    pool.acquire("resource:ollama", "dead:resource:ollama", owner_pid=88)
+    pool.acquire("resource:unreal", "live:resource:unreal", owner_pid=99)
+    dead.add(88)
+    before = state.read_bytes()
+    with pytest.raises(RuntimeError, match="RUNTIME_SATURATED:resource:unreal"):
+        pool.transition_resources(
+            "w", parent.lease_id, {}, ("resource:ollama", "resource:unreal")
+        )
+    assert state.read_bytes() == before
+    assert pool.assert_fence("w", parent.lease_id) == parent
+    assert pool.running("resource:ollama") == 1
