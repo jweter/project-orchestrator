@@ -478,6 +478,32 @@ def grant_execution_identity(path:Path)->tuple[str,str]|None:
 def execution_identity_matches(path:Path,runner_id:str,runtime_id:str)->bool:
     return grant_execution_identity(path)==(runner_id,runtime_id)
 
+def initial_lease_authority_matches(
+    path: Path, worker_id: str, runtime_id: str | None,
+    parent_token: str | None, resource_tokens: object,
+) -> bool:
+    """Require the supervisor-issued initial lease generation, not just any live token."""
+    try:
+        grant = json.loads(path.read_text(encoding="utf-8"))
+        authority = grant["execution_slice"]
+        expected = authority.get("resource_lease_ids", {})
+        return (
+            isinstance(worker_id, str) and bool(worker_id)
+            and grant.get("worker_id") == worker_id
+            and isinstance(runtime_id, str) and bool(runtime_id)
+            and authority.get("execution_runtime") == runtime_id
+            and isinstance(parent_token, str) and bool(parent_token)
+            and authority.get("runtime_lease_id") == parent_token
+            and isinstance(resource_tokens, dict)
+            and isinstance(expected, dict)
+            and all(isinstance(k, str) and k.startswith("resource:")
+                    and isinstance(v, str) and bool(v) for k, v in expected.items())
+            and resource_tokens == expected
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def claim_execution_grant(path:Path,repo:str,expected_sha:str,lifecycle_path:Path|None=None,worker:dict[str,Any]|None=None)->bool:
     """Atomically consume an exact-head capability immediately before mutation."""
     lifecycle=lifecycle_path or lifecycle_path_for_grant(path)
@@ -1164,6 +1190,21 @@ def main()->int:
             worker_identity=json.loads(Path(args.execution_grant).read_text(encoding="utf-8")).get("worker_id") or invocation_id
         except (OSError,json.JSONDecodeError,TypeError):
             worker_identity=invocation_id
+    # Initial authorization is immutable. Future phase handoffs must have
+    # their own authenticated replacement-generation protocol.
+    if args.execution_grant:
+        try:
+            initial_resources = json.loads(args.resource_lease_ids)
+        except (ValueError, TypeError):
+            initial_resources = None
+        if not initial_lease_authority_matches(
+            args.execution_grant, worker_identity, args.runtime_id,
+            args.runtime_lease_id, initial_resources,
+        ) or not args.runtime_lease_state:
+            result={"status":"EXECUTION_LEASE_AUTHORITY_MISMATCH","invocation_id":invocation_id}
+            atomic_json(state,result)
+            print(json.dumps(result,indent=2,sort_keys=True))
+            return 1
     try:
         global ACTIVE_RUNTIME_ID,ACTIVE_RUNTIME_FENCE,ACTIVE_RESOURCE_FENCES
         ACTIVE_RUNTIME_ID=args.runtime_id or "native-windows"
@@ -1182,6 +1223,8 @@ def main()->int:
                 (f"{worker_identity}:{resource_id}",lease_id)
                 for resource_id,lease_id in resource_ids.items()
             ]
+            if lease_pool.assert_fence(worker_identity,args.runtime_lease_id).runtime_id != ACTIVE_RUNTIME_ID:
+                raise RuntimeError("EXECUTION_LEASE_RUNTIME_MISMATCH")
             lease_pool.heartbeat_worker(
                 worker_identity,args.runtime_lease_id,dict(ACTIVE_RESOURCE_FENCES)
             )
