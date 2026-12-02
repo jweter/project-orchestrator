@@ -64,6 +64,8 @@ def test_runtime_lease_reconciliation_uses_post_harvest_active_workers():
             self.active=None
         def recover_stale(self):
             return ["dead-old"]
+        def snapshot(self):
+            return {"capacities": {"native-windows": 1, "resource:ollama": 1}}
         def reconcile_owned_workers(self,active):
             self.active=active
             return ["knowledge-engine-worker-1"]
@@ -72,7 +74,7 @@ def test_runtime_lease_reconciliation_uses_post_harvest_active_workers():
     assert reconcile_runtime_leases(leases,Pool())==[
         "dead-old","knowledge-engine-worker-1"
     ]
-    assert leases.active=={"rocksmith-worker-1"}
+    assert leases.active=={"rocksmith-worker-1", "rocksmith-worker-1:resource:ollama"}
 
 
 def test_supervisor_reconciles_current_generation_runtime_leases_after_harvest():
@@ -82,3 +84,40 @@ def test_supervisor_reconciles_current_generation_runtime_leases_after_harvest()
     reconcile=source.index("_supervisor_runtime.reconcile_runtime_leases(",harvest)
     dispatch=source.index("dispatch_parallel_builders(",reconcile)
     assert harvest < reconcile < dispatch
+
+
+
+def test_reconciliation_keeps_active_resource_generation_and_reclaims_orphans(tmp_path):
+    from project_orchestrator.runtime_leases import RuntimeLeasePool
+    from project_orchestrator.supervisor_runtime import reconcile_runtime_leases
+
+    caps = {"native-windows": 2, "resource:ollama": 1, "resource:unreal": 1}
+    state = tmp_path / "leases.json"
+    fingerprint = lambda pid: f"p:{pid}"
+    leases = RuntimeLeasePool(caps, state, fingerprint, lambda pid: True)
+    executor = ManualExecutor(max_workers=1, thread_name_prefix="test")
+    pool = ParallelWorkerPool(max_workers_per_product=1, max_total_workers=1,
+                              executor_factory=lambda **_: executor)
+    worker = pool.submit(WorkerSlot("rocksmith", 1), lambda: None)
+    parent = leases.acquire("native-windows", worker)
+    inference = leases.acquire("resource:ollama", f"{worker}:resource:ollama")
+
+    # A second process has its own copy of the durable lease pool.
+    child = RuntimeLeasePool(caps, state, fingerprint, lambda pid: True)
+    new_parent, resources = child.transition_resources(
+        worker, parent.lease_id, {"resource:ollama": inference.lease_id},
+        ("resource:unreal",),
+    )
+    new = resources["resource:unreal"]
+    orphan = leases.acquire("resource:ollama", "rocksmith-worker-10:resource:ollama")
+
+    assert reconcile_runtime_leases(leases, pool) == [orphan.worker_id]
+    assert leases.assert_fence(worker, new_parent.lease_id)
+    assert leases.assert_fence(new.worker_id, new.lease_id)
+
+    # A completed future remains occupied until harvest.
+    executor.submissions[0][0].set_result(None)
+    assert reconcile_runtime_leases(leases, pool) == []
+    pool.harvest()
+    assert reconcile_runtime_leases(leases, pool) == sorted([worker, new.worker_id])
+    assert leases.snapshot()["leases"] == []
