@@ -1,9 +1,18 @@
 ﻿import json
 import sys
+import pytest
 from pathlib import Path
 
 import scripts.autonomous_slice_builder as builder
 import scripts.continuous_flow_supervisor as supervisor
+
+
+@pytest.fixture(autouse=True)
+def isolate_builder_runtime_globals(monkeypatch):
+    """Each in-process CLI invocation must have its own runtime state."""
+    monkeypatch.setattr(builder, "ACTIVE_RUNTIME_FENCE", None)
+    monkeypatch.setattr(builder, "ACTIVE_RESOURCE_FENCES", [])
+    monkeypatch.setattr(builder, "ACTIVE_RUNTIME_ID", "native-windows")
 
 
 def _bind_initial_lease(tmp_path, grant, worker_id):
