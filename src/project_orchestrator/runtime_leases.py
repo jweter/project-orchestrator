@@ -25,8 +25,10 @@ class RuntimeLeasePool:
         self._fingerprint=fingerprint or self._default_fingerprint
         self._pid_alive=pid_alive or self._default_pid_alive
         self._leases:dict[str,RuntimeLease]={}
-        self._load()
-        self.recover_stale()
+        # No persisted state means no stale rows to recover at startup.
+        # The first mutation still reloads under the transaction lock.
+        if self.state_path and self.state_path.exists():
+            self.recover_stale()
 
     @staticmethod
     def _default_fingerprint(pid:int)->str|None:
@@ -206,20 +208,35 @@ class RuntimeLeasePool:
         return sum(1 for x in self._leases.values() if x.runtime_id==runtime_id)
 
     def recover_stale(self)->list[str]:
+        """Recover against the current durable generation, under its transaction lock."""
+        with self._locked():
+            if self.state_path:
+                self._reload()
+            return self._recover_stale_locked()
+
+    def _recover_stale_locked(self)->list[str]:
         removed=[]
-        for worker,lease in list(self._leases.items()):
+        for worker,lease in self._leases.items():
             alive=self._pid_alive(lease.owner_pid)
             fingerprint=self._fingerprint(lease.owner_pid) if alive else None
             if not alive or fingerprint!=lease.owner_fingerprint:
-                del self._leases[worker]; removed.append(worker)
-        if removed:self._persist()
+                removed.append(worker)
+        if removed:
+            previous = self._leases.copy()
+            for worker in removed:
+                del self._leases[worker]
+            try:
+                self._persist()
+            except Exception:
+                self._leases = previous
+                raise
         return removed
 
     def acquire(self,runtime_id:str,worker_id:str,owner_pid:int|None=None)->RuntimeLease:
         with self._locked():
             if self.state_path:
                 self._reload()
-            self.recover_stale()
+            self._recover_stale_locked()
             if runtime_id not in self._capacities:
                 raise RuntimeError(f"RUNTIME_CAPACITY_UNKNOWN:{runtime_id}")
             if worker_id in self._leases:

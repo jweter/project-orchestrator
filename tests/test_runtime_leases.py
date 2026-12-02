@@ -354,3 +354,51 @@ def test_release_worker_rolls_back_failed_persistence_and_can_retry(tmp_path, mo
     assert reopened.snapshot() == snapshot
     assert pool.release_worker("w", parent.lease_id, fences)
     assert RuntimeLeasePool(caps, state, fingerprint, alive).snapshot()["leases"] == []
+
+
+
+def test_stale_recovery_cannot_overwrite_newer_phase_generation(tmp_path):
+    caps = {"native-windows": 2, "resource:ollama": 1, "resource:unreal": 1}
+    state = tmp_path / "leases.json"
+    dead = set()
+    fingerprint = lambda pid: f"p:{pid}"
+    alive = lambda pid: pid not in dead
+    supervisor = RuntimeLeasePool(caps, state, fingerprint, alive)
+    parent = supervisor.acquire("native-windows", "w", owner_pid=77)
+    resource = supervisor.acquire("resource:ollama", "w:resource:ollama", owner_pid=77)
+    supervisor.acquire("native-windows", "orphan", owner_pid=88)
+    child = RuntimeLeasePool(caps, state, fingerprint, alive)
+    replacement, resources = child.transition_resources(
+        "w", parent.lease_id, {"resource:ollama": resource.lease_id}, ("resource:unreal",),
+    )
+    dead.add(88)
+    assert supervisor.recover_stale() == ["orphan"]
+    reopened = RuntimeLeasePool(caps, state, fingerprint, alive)
+    assert reopened.assert_fence("w", replacement.lease_id)
+    new = resources["resource:unreal"]
+    assert reopened.assert_fence(new.worker_id, new.lease_id)
+    assert reopened.running("resource:ollama") == 0
+    assert reopened.running("native-windows") == 1
+
+
+def test_failed_stale_recovery_persistence_keeps_original_state(tmp_path, monkeypatch):
+    state = tmp_path / "leases.json"
+    dead = set()
+    pool = RuntimeLeasePool({"native-windows": 2}, state,
+                            lambda pid: f"p:{pid}", lambda pid: pid not in dead)
+    pool.acquire("native-windows", "orphan", owner_pid=88)
+    before = state.read_bytes()
+    snapshot = pool.snapshot()
+    dead.add(88)
+
+    def fail():
+        raise OSError("injected recovery failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pool, "_persist", fail)
+        with pytest.raises(OSError, match="injected recovery failure"):
+            pool.recover_stale()
+        assert pool.snapshot() == snapshot
+        assert state.read_bytes() == before
+    assert pool.recover_stale() == ["orphan"]
+    assert not pool.snapshot()["leases"]
