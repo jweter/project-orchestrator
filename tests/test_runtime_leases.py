@@ -196,3 +196,55 @@ def test_stale_generation_cannot_release_replacement_lease(tmp_path):
 
     assert pool.release("worker",old.lease_id) is False
     assert pool.assert_fence("worker",replacement.lease_id).lease_id == replacement.lease_id
+
+
+
+def test_atomic_resource_transition_rotates_fences_and_survives_reload(tmp_path):
+    caps = {"native-windows": 1, "resource:ollama": 1, "resource:unreal": 1}
+    state = tmp_path / "leases.json"
+    fp = lambda pid: f"p:{pid}"
+    pool = RuntimeLeasePool(caps, state, fp, lambda pid: True)
+    parent = pool.acquire("native-windows", "w", owner_pid=77)
+    old = pool.acquire("resource:ollama", "w:resource:ollama", owner_pid=77)
+    replacement, resources = pool.transition_resources(
+        "w", parent.lease_id, {"resource:ollama": old.lease_id}, ("resource:unreal",)
+    )
+    assert replacement.worker_id == parent.worker_id
+    assert replacement.lease_id != parent.lease_id
+    assert not pool.release("w", parent.lease_id)
+    assert not pool.release(old.worker_id, old.lease_id)
+    second = RuntimeLeasePool(caps, state, fp, lambda pid: True)
+    assert second.assert_fence("w", replacement.lease_id) == replacement
+    assert second.assert_fence("w:resource:unreal", resources["resource:unreal"].lease_id)
+    assert second.snapshot()["running"] == {
+        "native-windows": 1, "resource:ollama": 0, "resource:unreal": 1,
+    }
+    with pytest.raises(RuntimeError, match="FENCE_REJECTED"):
+        second.transition_resources("w", parent.lease_id, {}, ())
+
+
+def test_atomic_transition_denial_preserves_all_leases(tmp_path):
+    caps = {"native-windows": 1, "resource:ollama": 1, "resource:unreal": 1}
+    state = tmp_path / "leases.json"
+    pool = RuntimeLeasePool(caps, state, lambda pid: f"p:{pid}", lambda pid: True)
+    parent = pool.acquire("native-windows", "w", owner_pid=77)
+    old = pool.acquire("resource:ollama", "w:resource:ollama", owner_pid=77)
+    pool.acquire("resource:unreal", "other:resource:unreal", owner_pid=88)
+    before = state.read_bytes()
+    for tokens, requested, error in [
+        ({}, (), "RESOURCE_FENCE_REJECTED"),
+        ({"resource:ollama": "stale"}, (), "RESOURCE_FENCE_REJECTED"),
+        ({"resource:ollama": old.lease_id}, ("resource:unreal",), "RUNTIME_SATURATED"),
+        ({"resource:ollama": old.lease_id}, ("native-windows",), "RUNTIME_CAPACITY_UNKNOWN"),
+    ]:
+        with pytest.raises(RuntimeError, match=error):
+            pool.transition_resources("w", parent.lease_id, tokens, requested)
+        assert state.read_bytes() == before
+        assert pool.assert_fence(old.worker_id, old.lease_id) == old
+
+
+def test_atomic_transition_requires_durable_lock(tmp_path):
+    pool = RuntimeLeasePool({"native-windows": 1})
+    parent = pool.acquire("native-windows", "w")
+    with pytest.raises(RuntimeError, match="REQUIRES_DURABLE_STATE"):
+        pool.transition_resources("w", parent.lease_id, {}, ())
