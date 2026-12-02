@@ -205,6 +205,35 @@ def persist_planner_decision(
     )
 
 
+def _repository_claim_history(state_root: Path) -> dict[str, datetime]:
+    """Use actual claims, not speculative planner selections, as service history."""
+    try:
+        payload = json.loads(
+            (state_root / "hands-off-grant-lifecycle.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError, TypeError):
+        return {}
+    grants = payload.get("grants") if isinstance(payload, dict) else None
+    if not isinstance(grants, dict):
+        return {}
+    latest: dict[str, datetime] = {}
+    for record in grants.values():
+        if not isinstance(record, dict):
+            continue
+        repo = record.get("repository")
+        if not isinstance(repo, str):
+            continue
+        try:
+            claimed = datetime.fromisoformat(record.get("claimed_at"))
+        except (TypeError, ValueError):
+            continue
+        if claimed.tzinfo is None:
+            claimed = claimed.replace(tzinfo=UTC)
+        if repo not in latest or claimed > latest[repo]:
+            latest[repo] = claimed
+    return latest
+
+
 def ready_task_batch(
     state_root: Path,
     activation: dict,
@@ -354,19 +383,41 @@ def ready_task_batch(
             "recorded_at_utc": datetime.now(UTC).isoformat(),
         },
     )
+    history = _repository_claim_history(state_root)
+    never_served = datetime.min.replace(tzinfo=UTC)
     candidates.sort(
         key=lambda item: (
             task_outcome_priority(state_root, item[2]),
+            history.get(item[0], never_served),
             item[0],
             item[2].get("slice_id", ""),
         )
     )
     selected: list[tuple[str, str, dict]] = []
-    for candidate in candidates:
-        repo, head, task = candidate
-        if any(repo == r and slice_paths_conflict(task, other) for r, _, other in selected):
-            continue
-        selected.append(candidate)
+    if limit <= 0:
+        persist_planner_decision(state_root, product, candidates, selected)
+        return selected
+    # Keep learned priority primary; within one priority band, allocate one
+    # conflict-free slice per repository per round before assigning seconds.
+    from itertools import groupby
+
+    for _, group in groupby(candidates, key=lambda item: task_outcome_priority(state_root, item[2])):
+        pending = list(group)
+        while pending and len(selected) < limit:
+            served: set[str] = set()
+            deferred: list[tuple[str, str, dict]] = []
+            for candidate in pending:
+                repo, head, task = candidate
+                if any(repo == r and slice_paths_conflict(task, other) for r, _, other in selected):
+                    continue
+                if repo in served:
+                    deferred.append(candidate)
+                    continue
+                selected.append(candidate)
+                served.add(repo)
+                if len(selected) >= limit:
+                    break
+            pending = deferred
         if len(selected) >= limit:
             break
     persist_planner_decision(state_root, product, candidates, selected)

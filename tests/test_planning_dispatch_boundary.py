@@ -34,3 +34,49 @@ def test_supervisor_no_longer_owns_planner_algorithms():
 def test_product_repository_mapping_has_single_owner():
     assert supervisor.PRODUCT_BY_REPOSITORY is planning.PRODUCT_BY_REPOSITORY
     assert supervisor.product_for_repository("jweter/knowledge-engine-ai") == "knowledge-engine"
+
+
+
+def _repository_batch(tmp_path, grants, limit, monkeypatch, blocked=()):
+    import json
+
+    repos = ["jweter/knowledge-engine-" + name for name in ("ai", "core", "web")]
+    graphs = tmp_path / "capability-graphs"
+    graphs.mkdir(exist_ok=True)
+    for repo in repos:
+        (graphs / (repo.replace("/", "__") + ".json")).write_text("{}")
+    (tmp_path / "hands-off-grant-lifecycle.json").write_text(json.dumps({"grants": grants}))
+    activation = {"products": {"knowledge-engine": {"repositories": dict.fromkeys(repos, "a" * 40)}}}
+
+    def derive(payload, *, repository, exact_head):
+        return {"status": "READY", "slices": [
+            {"repository": repository, "slice_id": f"s{n}", "task_class": "code",
+             "allowed_paths": [f"src/{n}.py"]}
+            for n in (1, 2, 3)
+        ]}
+
+    monkeypatch.setattr(planning, "task_outcome_priority", lambda state, task: (0.0, 0, "code"))
+    return planning.ready_task_batch(
+        tmp_path, activation, "knowledge-engine", limit, derive_slices_fn=derive,
+        conflict_check_fn=lambda state, repo, task: {"grant_id": "held"} if repo in blocked else None,
+    )
+
+
+def test_parallel_batch_rotates_repositories_using_actual_claim_history(tmp_path, monkeypatch):
+    ai, core, web = ["jweter/knowledge-engine-" + name for name in ("ai", "core", "web")]
+    claims = {
+        "a": {"repository": ai, "claimed_at": "2026-12-02T10:00:00Z"},
+        "b": {"repository": core, "claimed_at": "2026-12-02T09:00:00Z"},
+        "c": {"repository": web, "issued_at": "2026-12-02T11:00:00Z"},
+    }
+    for _ in range(2):  # planning itself must not consume fairness history
+        assert [r for r, _, _ in _repository_batch(tmp_path, claims, 1, monkeypatch)] == [web]
+    claims["c"]["claimed_at"] = "2026-12-02T11:00:00Z"
+    assert [r for r, _, _ in _repository_batch(tmp_path, claims, 4, monkeypatch)] == [core, ai, web, core]
+
+
+def test_parallel_batch_skips_owned_repository_without_wasting_capacity(tmp_path, monkeypatch):
+    ai, core, web = ["jweter/knowledge-engine-" + name for name in ("ai", "core", "web")]
+    selected = _repository_batch(tmp_path, {}, 4, monkeypatch, blocked=(core,))
+    assert [r for r, _, _ in selected] == [ai, web, ai, web]
+    assert _repository_batch(tmp_path, {}, 0, monkeypatch) == []
