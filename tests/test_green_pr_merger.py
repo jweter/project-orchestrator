@@ -1,7 +1,7 @@
 from scripts.green_pr_merger import decide
 
 def pr(**kw):
-    x={"isDraft":False,"author":{"login":"jweter"},"mergeStateStatus":"CLEAN",
+    x={"isDraft":False,"baseRefName":"main","author":{"login":"jweter"},"mergeStateStatus":"CLEAN",
        "reviewDecision":"","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}
     x.update(kw); return x
 
@@ -496,3 +496,16 @@ def test_prior_head_approval_does_not_satisfy_exact_head_gate(monkeypatch):
     assert not merger.independent_exact_head_review(
         "o/r", 1, "a" * 40, "jweter", [old_approval, newer_comment]
     )
+
+
+def test_stacked_child_cannot_be_promoted_or_merged():
+    for allow_draft in (False, True):
+        result = decide(pr(baseRefName="chatgpt/parent"), allow_draft=allow_draft)
+        assert not result.eligible
+        assert result.reason == "BASE_NOT_MAIN"
+
+
+def test_missing_base_identity_fails_closed():
+    candidate = pr()
+    del candidate["baseRefName"]
+    assert decide(candidate).reason == "BASE_NOT_MAIN"
