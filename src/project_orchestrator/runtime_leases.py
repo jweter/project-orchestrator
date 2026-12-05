@@ -265,6 +265,8 @@ class RuntimeLeasePool:
             raise RuntimeError("RUNTIME_WORKER_IDENTITY_INVALID")
         if len(set(resources)) != len(resources):
             raise RuntimeError("RUNTIME_RESOURCE_DUPLICATE")
+        if any(not rid.startswith("resource:") for rid in resources):
+            raise RuntimeError("RUNTIME_RESOURCE_IDENTITY_INVALID")
         with self._locked():
             if self.state_path:
                 self._reload()
@@ -277,7 +279,7 @@ class RuntimeLeasePool:
             if worker_id in live or any(key.startswith(f"{worker_id}:resource:") for key in live):
                 raise RuntimeError(f"RUNTIME_LEASE_ALREADY_HELD:{worker_id}")
             for rid in (runtime_id, *resources):
-                if rid not in self._capacities or (rid != runtime_id and not rid.startswith("resource:")):
+                if rid not in self._capacities:
                     raise RuntimeError(f"RUNTIME_CAPACITY_UNKNOWN:{rid}")
                 if sum(lease.runtime_id == rid for lease in live.values()) >= self._capacities[rid]:
                     raise RuntimeError(f"RUNTIME_SATURATED:{rid}")
