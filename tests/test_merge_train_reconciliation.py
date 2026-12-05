@@ -174,6 +174,37 @@ def test_gitlink_changes_preserved_despite_inherited_diff_configuration(stack, f
         prove(repo, **args)
 
 
+@pytest.mark.parametrize("settings", [
+    {"color.ui": "always"},
+    {"diff.noprefix": "true"},
+    {"diff.mnemonicPrefix": "true"},
+    {"diff.context": "0"},
+    {"diff.outputIndicatorNew": ">", "diff.outputIndicatorOld": "<",
+     "diff.outputIndicatorContext": "."},
+    {"color.ui": "always", "diff.noprefix": "true", "diff.context": "0"},
+])
+def test_reconciliation_ignores_patch_presentation_config(stack, settings):
+    repo, args = stack
+    baseline = prove(repo, **args)
+    for key, value in settings.items():
+        git(repo, "config", key, value)
+    assert prove(repo, **args) == baseline
+
+
+@pytest.mark.parametrize("target", ["child_head", "parent_head", "parent_merge", "main_head"])
+def test_reconciliation_uses_real_objects_despite_replace_refs(stack, target):
+    repo, args = stack
+    baseline = prove(repo, **args)
+    git(repo, "checkout", "--detach", args[target])
+    replacement = commit(repo, "game.txt", "replacement content\n")
+    git(repo, "replace", args[target], replacement)
+    assert prove(repo, **args) == baseline
+    assert subprocess.check_output(
+        ["git", "--no-replace-objects", "-C", str(repo), "show",
+         baseline.candidate_tree + ":game.txt"],
+    ) == b"parent\nchild\n"
+
+
 @pytest.fixture
 def bare_stack(stack, tmp_path):
     repo, args = stack
