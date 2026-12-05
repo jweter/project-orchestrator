@@ -244,7 +244,7 @@ def merge(repo:str,pr:dict[str,Any],dry_run:bool=False)->dict[str,Any]:
     decision=decide(pr,blocking_findings=findings,age_seconds=_age_seconds(str(pr["createdAt"])),review_settled=review_settled(repo,int(pr["number"]),head,str(pr["createdAt"])),repository=repo)
     result={"repository":repo,"pr":pr["number"],"head":head,"decision":decision.reason,"merged":False}
     if not decision.eligible or dry_run:return result
-    cmd=["gh","pr","merge",str(pr["number"]),"--repo",repo,"--squash","--delete-branch","--match-head-commit",head]
+    cmd=["gh","pr","merge",str(pr["number"]),"--repo",repo,"--squash","--match-head-commit",head]
     proc=subprocess.run(cmd,text=True,encoding="utf-8",errors="replace",capture_output=True,check=False)
     result["merged"]=proc.returncode==0
     result["merge_result"]="SUCCESS" if proc.returncode==0 else "FAILED"
