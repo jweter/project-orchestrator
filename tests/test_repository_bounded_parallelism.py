@@ -168,7 +168,7 @@ def test_failed_worker_start_does_not_consume_runner_capacity(tmp_path, monkeypa
         RunnerManifest("aider-ollama", frozenset({"code", "local", "windows", "offline"}), 1, 30),
     ])
     if failure == "lease":
-        original_acquire = leases.acquire
+        original_acquire = leases.acquire_worker
         calls = []
 
         def fail_first_lease(*args, **kwargs):
@@ -177,7 +177,7 @@ def test_failed_worker_start_does_not_consume_runner_capacity(tmp_path, monkeypa
                 raise RuntimeError("RUNTIME_LEASE_UNAVAILABLE")
             return original_acquire(*args, **kwargs)
 
-        monkeypatch.setattr(leases, "acquire", fail_first_lease)
+        monkeypatch.setattr(leases, "acquire_worker", fail_first_lease)
     else:
         original_submit = pool.submit
         calls = []
