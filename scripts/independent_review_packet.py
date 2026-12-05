@@ -1,4 +1,4 @@
-﻿"""Read-only exact-head review packet for a genuinely separate reviewer.
+"""Read-only exact-head review packet for a genuinely separate reviewer.
 
 No model invocation, review submission, merge authority or protection changes.
 Use a full local repository containing the observed base and head commits.
@@ -64,18 +64,25 @@ def build_packet(repo: str, number: int, root: Path) -> dict[str, Any]:
         raise ValueError("REVIEW_MERGE_BASE_UNVERIFIED")
     patch = _git(root, "-c", "core.quotePath=true", "diff", "--no-color",
                  "--no-ext-diff", "--no-textconv", "--no-renames", "--full-index",
-                 "--binary", "--submodule=short", ancestor, head, "--")
+                 "--binary", "--submodule=short", "--ignore-submodules=none",
+                 "--default-prefix", "--no-relative", "--unified=3", ancestor, head, "--")
     if not patch or len(patch) > MAX_PATCH_BYTES:
         raise ValueError("REVIEW_PATCH_EMPTY_OR_TOO_LARGE")
     # Do not silently discard bytes, binary hunks, or undecodable content.
     patch_text = patch.decode("utf-8", errors="strict")
+    raw_paths = _git(root, "diff", "--name-only", "-z", "--no-renames",
+                     "--ignore-submodules=none", "--no-relative", ancestor, head, "--")
+    changed_paths = [path.decode("utf-8", errors="strict")
+                     for path in raw_paths.split(b"\0") if path]
+    if not changed_paths:
+        raise ValueError("REVIEW_PATHS_MISSING")
     if _identity(repo, number) != before:
         raise ValueError("REVIEW_IDENTITY_CHANGED")
     return {
         "schema_version": 1, "repository": repo, "pr": number,
         "base_sha": base, "head_sha": head, "merge_base_sha": ancestor,
         "author_login": author, "patch_sha256": hashlib.sha256(patch).hexdigest(),
-        "patch_bytes": len(patch), "patch": patch_text,
+        "patch_bytes": len(patch), "patch": patch_text, "changed_paths": changed_paths,
         "checklist": list(CHECKLIST), "status": "INDEPENDENT_REVIEW_REQUIRED",
         "advisory_only": True, "merge_authorized": False,
     }

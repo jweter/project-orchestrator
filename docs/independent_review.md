@@ -1,4 +1,4 @@
-﻿# Independent review during Codex unavailability
+# Independent review during Codex unavailability
 
 This is an advisory workflow, not a replacement for any required GitHub or
 owner review gate. Do not request another Codex review simply because it
@@ -23,3 +23,13 @@ Qualification: exercise stale head/base, incomplete history, oversized patch
 and self-review rejection; then compare independent review outcomes against
 known historical findings and clean changes. Synthetic fixtures are not
 evidence of live reviewer independence or equivalent detection performance.
+
+## Structured report intake
+
+Use `scripts.independent_review_report.validate_report(packet, report)` with a
+fresh packet and a report carrying the matching repository, PR, base/head SHAs
+and patch digest. Include reviewer_login, reviewed_paths, findings (severity,
+path, description, evidence) and tests (command, result, evidence). Missing
+coverage, failed/unrun tests and findings cannot produce a clean candidate.
+Even a clean candidate is unverified advisory evidence, not an authenticated
+review or approval. Never treat the claimed reviewer identity as trusted.

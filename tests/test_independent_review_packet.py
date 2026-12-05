@@ -1,4 +1,4 @@
-﻿"""Review preparation cannot issue approval or silently use stale evidence."""
+"""Review preparation cannot issue approval or silently use stale evidence."""
 import hashlib
 import subprocess
 
@@ -37,6 +37,7 @@ def test_packet_preserves_exact_patch_and_never_grants_authority(history):
     assert result["head_sha"] == pr["head"]["sha"]
     assert result["merge_base_sha"] == pr["base"]["sha"]
     assert "+value = 2" in result["patch"]
+    assert result["changed_paths"] == ["example.py"]
     assert result["patch_sha256"] == hashlib.sha256(result["patch"].encode()).hexdigest()
     assert result["merge_authorized"] is False
     assert result["advisory_only"] is True
@@ -68,3 +69,15 @@ def test_shallow_history_is_rejected(history, monkeypatch):
     monkeypatch.setattr(packet, "_git", lambda *args: b"true\n")
     with pytest.raises(ValueError, match="HISTORY_INCOMPLETE"):
         packet.build_packet(REPO, 1, history[0])
+
+def test_inherited_submodule_ignore_cannot_hide_gitlink(history):
+    root, pr = history
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(root), *args]).decode().strip()
+    git("config", "diff.ignoreSubmodules", "all")
+    git("update-index", "--add", "--cacheinfo", "160000," + pr["base"]["sha"] + ",module")
+    git("commit", "-qm", "add gitlink")
+    pr["head"]["sha"] = git("rev-parse", "HEAD")
+    result = packet.build_packet(REPO, 1, root)
+    assert "module" in result["changed_paths"]
+    assert "Subproject commit " + pr["base"]["sha"] in result["patch"]
