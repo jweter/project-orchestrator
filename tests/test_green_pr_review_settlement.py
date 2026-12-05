@@ -71,7 +71,7 @@ def test_stale_head_comment_does_not_delay_current_head(monkeypatch):
 
 
 def test_decision_rejects_unsettled_review_even_when_ci_green():
-    pr={"isDraft":False,"author":{"login":"jweter"},"mergeStateStatus":"CLEAN",
+    pr={"isDraft":False,"baseRefName":"main","author":{"login":"jweter"},"mergeStateStatus":"CLEAN",
         "reviewDecision":"","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}
     decision=merger.decide(pr,age_seconds=600,review_settled=False)
     assert not decision.eligible
