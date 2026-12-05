@@ -25,6 +25,7 @@ class MergeDecision:
 
 def decide(pr:dict[str,Any], *, blocking_findings:bool=False, age_seconds:float=9999, review_settled:bool=True, allow_draft:bool=False, repository:str="")->MergeDecision:
     if pr.get("isDraft") and not allow_draft: return MergeDecision(False,"DRAFT")
+    if pr.get("baseRefName")!="main": return MergeDecision(False,"BASE_NOT_MAIN")
     if pr.get("author",{}).get("login") not in ALLOWED_AUTHORS: return MergeDecision(False,"AUTHOR_NOT_ALLOWED")
     if age_seconds < MIN_PR_AGE_SECONDS: return MergeDecision(False,"PR_AGE_WINDOW")
     if not review_settled: return MergeDecision(False,"REVIEW_SETTLE_WINDOW")
@@ -67,7 +68,7 @@ def gh_paginated(endpoint:str)->list[dict[str,Any]]:
     return [item for page in pages if isinstance(page,list) for item in page if isinstance(item,dict)]
 
 def open_prs(repo:str)->list[dict[str,Any]]:
-    fields="number,title,isDraft,headRefOid,mergeStateStatus,reviewDecision,statusCheckRollup,createdAt,author"
+    fields="number,title,isDraft,headRefOid,baseRefName,mergeStateStatus,reviewDecision,statusCheckRollup,createdAt,author"
     return gh_json(["pr","list","--repo",repo,"--state","open","--json",fields,"--limit","100"])
 
 def _age_seconds(created_at:str)->float:
@@ -243,7 +244,7 @@ def merge(repo:str,pr:dict[str,Any],dry_run:bool=False)->dict[str,Any]:
     decision=decide(pr,blocking_findings=findings,age_seconds=_age_seconds(str(pr["createdAt"])),review_settled=review_settled(repo,int(pr["number"]),head,str(pr["createdAt"])),repository=repo)
     result={"repository":repo,"pr":pr["number"],"head":head,"decision":decision.reason,"merged":False}
     if not decision.eligible or dry_run:return result
-    cmd=["gh","pr","merge",str(pr["number"]),"--repo",repo,"--squash","--delete-branch","--match-head-commit",head]
+    cmd=["gh","pr","merge",str(pr["number"]),"--repo",repo,"--squash","--match-head-commit",head]
     proc=subprocess.run(cmd,text=True,encoding="utf-8",errors="replace",capture_output=True,check=False)
     result["merged"]=proc.returncode==0
     result["merge_result"]="SUCCESS" if proc.returncode==0 else "FAILED"
@@ -268,7 +269,7 @@ def cycle(dry_run:bool=False)->list[dict[str,Any]]:
                     # merge decision so a stale draft snapshot can never authorize merge.
                     if promotion.get("promoted") and not dry_run:
                         refreshed=gh_json(["pr","view",str(pr["number"]),"--repo",repo,"--json",
-                            "number,isDraft,headRefOid,mergeStateStatus,reviewDecision,statusCheckRollup,createdAt,author"])
+                            "number,isDraft,headRefOid,baseRefName,mergeStateStatus,reviewDecision,statusCheckRollup,createdAt,author"])
                         results.append(merge(repo,refreshed,dry_run))
                 else:
                     results.append(merge(repo,pr,dry_run))

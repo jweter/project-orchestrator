@@ -19,6 +19,7 @@ for _root in (str(_repo_root), str(_repo_root / "src")):
 
 from project_orchestrator import iron_god_portfolio_merger as portfolio_merger  # noqa: E402
 from project_orchestrator.human_ownership import owner_control_status  # noqa: E402
+from project_orchestrator import merge_train  # noqa: E402
 
 
 def run(state_root: Path | None, dry_run: bool) -> tuple[int, dict]:
@@ -43,7 +44,14 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--state-root", type=Path, default=None)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--stack-frontier", metavar="REPOSITORY", help="Read-only dependency frontier; never merge")
     args = parser.parse_args()
+    if args.stack_frontier:
+        from dataclasses import asdict
+
+        rows = merge_train.observe(args.stack_frontier)
+        print(json.dumps({"status": "OBSERVED", "acted": False, "rows": [asdict(row) for row in rows]}, indent=2))
+        return 0
     code, payload = run(args.state_root.resolve() if args.state_root else None, args.dry_run)
     print(json.dumps(payload, indent=2, sort_keys=True))
     return code
