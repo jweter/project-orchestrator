@@ -484,12 +484,11 @@ def dispatch_parallel_builders(
 
         lease_ids: dict[str, str] = {}
         try:
-            for resource_id in resource_leases_for_task(planned_target[2], runtime_id):
-                lease = runtime_leases.acquire(
-                    resource_id, f"{slot.worker_id}:{resource_id}"
-                )
-                lease_ids[resource_id] = lease.lease_id
-            runtime_lease = runtime_leases.acquire(runtime_id, slot.worker_id)
+            runtime_lease, resources = runtime_leases.acquire_worker(
+                runtime_id, slot.worker_id,
+                resource_leases_for_task(planned_target[2], runtime_id),
+            )
+            lease_ids = {rid: lease.lease_id for rid, lease in resources.items()}
             planned_target[2]["runtime_lease_id"] = runtime_lease.lease_id
             planned_target[2]["resource_lease_ids"] = lease_ids
         except RuntimeError as exc:
@@ -500,8 +499,6 @@ def dispatch_parallel_builders(
                 "slice_id": planned_target[2].get("slice_id"),
                 "reason": str(exc).split(":", 1)[0] or "RUNTIME_LEASE_UNAVAILABLE",
             })
-            for resource_id, lease_id in lease_ids.items():
-                runtime_leases.release(f"{slot.worker_id}:{resource_id}", lease_id)
             # A rejected candidate does not spend this worker slot. Give
             # other lanes their turn, then try the next bounded candidate.
             if assigned[slot.product] < len(batch):
