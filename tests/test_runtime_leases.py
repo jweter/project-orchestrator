@@ -468,3 +468,10 @@ def test_atomic_worker_admission_two_pools_share_one_capacity(tmp_path):
     assert state.read_bytes() == before
     b.acquire_worker("native-windows", "c", ())
     assert b.running("native-windows") == 2
+
+
+def test_atomic_admission_cannot_alias_parent_as_resource(tmp_path):
+    pool = RuntimeLeasePool({"native-windows": 2}, tmp_path / "leases.json")
+    with pytest.raises(RuntimeError, match="RUNTIME_RESOURCE_IDENTITY_INVALID"):
+        pool.acquire_worker("native-windows", "w", ("native-windows",))
+    assert not pool.snapshot()["leases"]
