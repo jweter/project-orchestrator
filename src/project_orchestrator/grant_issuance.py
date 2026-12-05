@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
 from .grant_lifecycle import acquire_lifecycle_lock, release_lifecycle_lock
+from .iron_god_conflict_detector import shared_contracts_conflict
 from .state_io import atomic_json
 
 PathConflict = Callable[[dict[str, Any], dict[str, Any]], bool]
@@ -51,8 +52,10 @@ def conflicting_nonterminal_grant(
             record.get("recovery_state") in {"PENDING", "RECOVERING"}
             and bool(record.get("workspace_path"))
         )
-        if repo in record.get("authorized_repositories", []) and (
-                transport_workspace_owned or paths_conflict(execution_slice, authority)):
+        same_repo = (repo in record.get("authorized_repositories", [])
+                     or repo == record.get("repository"))
+        if shared_contracts_conflict(execution_slice, authority) or (same_repo and (
+                transport_workspace_owned or paths_conflict(execution_slice, authority))):
             return {
                 "grant_id": grant_id,
                 "state": record.get("state"),
@@ -170,7 +173,13 @@ def reserve_execution_grant(
             if existing.get("repository"):
                 existing_repos.add(existing["repository"])
             existing_slice = existing.get("execution_slice") or {}
-            if owns and repo in existing_repos and paths_conflict(execution_slice, existing_slice):
+            transport_workspace_owned = (
+                existing.get("recovery_state") in {"PENDING", "RECOVERING"}
+                and bool(existing.get("workspace_path"))
+            )
+            if owns and (shared_contracts_conflict(execution_slice, existing_slice)
+                         or (repo in existing_repos and (transport_workspace_owned
+                             or paths_conflict(execution_slice, existing_slice)))):
                 raise RuntimeError(f"EXECUTION_SLICE_ALREADY_OWNED:{existing_id}:{existing.get('state')}")
         issued = datetime.now(UTC).isoformat()
         authorized_repositories = sorted({
