@@ -19,7 +19,7 @@ for _root in (str(_repo_root), str(_repo_root / "src")):
 
 from project_orchestrator import iron_god_portfolio_merger as portfolio_merger  # noqa: E402
 from project_orchestrator.human_ownership import owner_control_status  # noqa: E402
-from project_orchestrator import merge_train, merge_train_executor  # noqa: E402
+from project_orchestrator import merge_train, merge_train_executor, merge_train_github  # noqa: E402
 
 
 def run(state_root: Path | None, dry_run: bool) -> tuple[int, dict]:
@@ -48,7 +48,27 @@ def main() -> int:
     parser.add_argument("--stage-stack-candidate", nargs=4,
                         metavar=("REPOSITORY", "BARE_CHECKOUT", "PARENT", "CHILD"),
                         help="Stage a local candidate only; no GitHub mutation")
+    parser.add_argument("--observe-stack-publication", nargs=3,
+                        metavar=("REPOSITORY", "PARENT", "CHILD"),
+                        help="Read live publication identities; never write")
     args = parser.parse_args()
+    if args.observe_stack_publication:
+        from dataclasses import asdict
+
+        if args.stack_frontier or args.stage_stack_candidate:
+            parser.error("choose exactly one stack operation")
+        repository, parent, child = args.observe_stack_publication
+        try:
+            snapshot = merge_train_github.GitHubStackObserver().stable_snapshot(
+                repository, int(parent), int(child),
+            )
+        except Exception as exc:
+            print(json.dumps({"status": "OBSERVATION_BLOCKED", "acted": False,
+                              "error_class": type(exc).__name__}))
+            return 2
+        print(json.dumps({"status": "OBSERVED", "acted": False,
+                          "snapshot": asdict(snapshot)}, indent=2))
+        return 0
     if args.stage_stack_candidate:
         from dataclasses import asdict
 
