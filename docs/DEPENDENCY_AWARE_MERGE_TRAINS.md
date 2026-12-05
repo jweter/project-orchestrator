@@ -192,3 +192,22 @@ queue wait by gate, cache hit rate and rework, rather than worker count or
 opened PRs. Reuse existing cache and verification infrastructure; cache keys
 must bind source inputs, toolchain, platform and build configuration, and
 must not substitute cached results for required exact-head CI/review.
+
+
+## Shared-contract execution grant fence (slice 9)
+
+The existing planner and locked grant reservation now enforce explicit
+`shared_contracts` declarations on execution slices across repositories.
+Names are case-insensitive; a nonempty declaration conflicts with an unknown
+one, while two undeclared legacy slices retain their existing path policy.
+Malformed declarations cannot reserve a grant even on an empty ledger.
+The reservation also preserves pending transport-workspace ownership, and
+Windows path comparison handles case aliases. The authoritative check is
+under the existing grant lifecycle lock, not just the earlier advisory
+selection. No new queue, lease store or execution authority is created.
+
+The planner does not invent declarations, dependencies, or PR identity for
+legacy tasks. Binding stack frontier observations to canonical task creation
+and supplying reviewed contract footprints remains necessary; this slice
+adds an enforceable boundary for those declarations, not a complete
+automatic stack dispatch implementation.
