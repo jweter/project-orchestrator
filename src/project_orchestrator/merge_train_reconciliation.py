@@ -32,6 +32,7 @@ class Reconciliation:
     candidate_tree: str
     delta_sha256: str
     action: str = "CANDIDATE_TREE_PROVEN_REQUIRES_FRESH_GATES"
+    historical_base: str = ""
 
 
 def _git(repo: Path, *args: str, data: bytes | None = None,
@@ -57,6 +58,41 @@ def _raw(repo: Path, old: str, new: str) -> bytes:
                 "--no-ext-diff", "--no-textconv", old, new, "--")
 
 
+def _child_base(repo: Path, parent_head: str, child_head: str,
+                pre_squash_main: str) -> str:
+    """Recover an unchanged child base from one verified reconciliation topology.
+
+    Never guess from a branch name, commit message or arbitrary common ancestor.
+    The older tip must be the first parent of the merged parent head and the
+    unique common ancestor with the child. Its second parent must already be
+    present on pre-squash main. Exact raw delta comparison later proves that
+    changes introduced by the child's old baseline are not lost or duplicated.
+    """
+    bases = _git(repo, "merge-base", "--all", parent_head, child_head).split()
+    if len(bases) != 1:
+        raise ValueError("ambiguous historical child base")
+    base = bases[0].decode("ascii")
+    if base == parent_head:
+        return base
+    lineage = _git(repo, "rev-list", "--parents", "-n", "1", parent_head).split()
+    if len(lineage) != 3 or lineage[1].decode("ascii") != base:
+        raise ValueError("child does not descend from the exact prior parent tip")
+    upstream = lineage[2].decode("ascii")
+    _git(repo, "merge-base", "--is-ancestor", upstream, pre_squash_main)
+    # A child that independently incorporates the newer upstream is ambiguous:
+    # it may contain changes other than the original slice.
+    from subprocess import CalledProcessError
+
+    try:
+        _git(repo, "merge-base", "--is-ancestor", upstream, child_head)
+    except CalledProcessError as exc:
+        if exc.returncode != 1:
+            raise
+    else:
+        raise ValueError("historical child already incorporates newer upstream")
+    return base
+
+
 def prove(repo: Path, *, parent: int, child: int, parent_head: str,
           parent_merge: str, child_head: str, main_head: str) -> Reconciliation:
     """Build an unreferenced candidate tree and require exact raw delta identity."""
@@ -68,7 +104,6 @@ def prove(repo: Path, *, parent: int, child: int, parent_head: str,
         if _git(repo, "cat-file", "-t", sha).strip() != b"commit":
             raise ValueError("identity is not a commit")
     _git(repo, "merge-base", "--is-ancestor", parent_merge, main_head)
-    _git(repo, "merge-base", "--is-ancestor", parent_head, child_head)
     lineage = _git(repo, "rev-list", "--parents", "-n", "1", parent_merge).split()
     if len(lineage) != 2:
         raise ValueError("expected a single-parent squash commit")
@@ -78,11 +113,12 @@ def prove(repo: Path, *, parent: int, child: int, parent_head: str,
     # contents or concurrent changes needing reconciliation are blocked.
     if _raw(repo, previous, parent_head) != _raw(repo, previous, parent_merge):
         raise ValueError("parent squash delta is not exactly equivalent")
-    delta = _raw(repo, parent_head, child_head)
+    historical_base = _child_base(repo, parent_head, child_head, previous)
+    delta = _raw(repo, historical_base, child_head)
     if not delta:
         raise ValueError("child has no unique tree delta")
     patch = _git(repo, "diff", "--binary", "--full-index", "--no-renames",
-                 "--no-ext-diff", "--no-textconv", parent_head, child_head, "--")
+                 "--no-ext-diff", "--no-textconv", historical_base, child_head, "--")
     with tempfile.TemporaryDirectory(prefix="merge-train-index-") as tmp:
         index = Path(tmp) / "index"
         _git(repo, "read-tree", main_head, index=index)
@@ -92,7 +128,8 @@ def prove(repo: Path, *, parent: int, child: int, parent_head: str,
     if not _SHA.fullmatch(tree) or _raw(repo, main_head, tree) != delta:
         raise ValueError("candidate changes differ from child-only delta")
     return Reconciliation(parent, child, parent_head, parent_merge, child_head,
-                          main_head, tree, hashlib.sha256(delta).hexdigest())
+                          main_head, tree, hashlib.sha256(delta).hexdigest(),
+                          historical_base=historical_base)
 
 
 def observe_and_prove(repository: str, repo: Path, parent: int, child: int) -> Reconciliation:
