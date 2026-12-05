@@ -86,3 +86,21 @@ def test_pending_transport_workspace_is_reserved_at_final_fence(tmp_path):
     path.write_text(json.dumps(ledger))
     with pytest.raises(RuntimeError, match="EXECUTION_SLICE_ALREADY_OWNED"):
         reserve(tmp_path, "second", b)
+
+
+def test_invalid_contract_cannot_reserve_empty_ledger(tmp_path):
+    with pytest.raises(RuntimeError, match="INVALID_SHARED_CONTRACT_DECLARATION"):
+        reserve(tmp_path, "first", task("jweter/repo", "bad"))
+    assert not (tmp_path / "hands-off-execution-grants" / "first.json").exists()
+
+
+def test_running_contract_remains_reserved(tmp_path):
+    a = task("jweter/knowledge-engine-core", ["api"])
+    b = task("jweter/knowledge-engine-web", ["api"])
+    reserve(tmp_path, "first", a)
+    path = tmp_path / "hands-off-grant-lifecycle.json"
+    ledger = json.loads(path.read_text())
+    ledger["grants"]["first"]["state"] = "RUNNING"
+    path.write_text(json.dumps(ledger))
+    with pytest.raises(RuntimeError, match="EXECUTION_SLICE_ALREADY_OWNED"):
+        reserve(tmp_path, "second", b)
