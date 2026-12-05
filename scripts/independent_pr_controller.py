@@ -64,7 +64,11 @@ def reconcile(repo_root: Path, state_root: Path) -> dict:
             return {"status": owner_status(state_root), "acted": False}
         # The portfolio merger verifies authorization, diff, gates and exact head, and records evidence;
         # the owner-control veto above still re-checks before every gh command it runs.
-        decisions = portfolio_merger.cycle(state_root, dry_run=False)
+        def merge_guard():
+            status = owner_status(state_root)
+            return None if status == "AUTHORIZED" else status
+
+        decisions = portfolio_merger.cycle(state_root, dry_run=False, guard=merge_guard)
         if owner_status(state_root) != "AUTHORIZED":
             return {"status": owner_status(state_root), "acted": False}
         decisions.extend(failed_pr_cycle(repo_root, state_root))
