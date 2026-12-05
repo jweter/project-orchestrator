@@ -134,3 +134,86 @@ The controller integration must supply its real observation and mutation
 adapter, prove its concurrency behavior, and exercise recovery using an
 isolated authorized test PR before any production use. Fresh exact-head native
 preflight, CI and independent review remain mandatory after publication.
+
+## Live GitHub observation (sixth slice)
+
+```powershell
+python scripts/iron_god_portfolio_merger.py --observe-stack-publication jweter/Project-Everward 621 622
+```
+
+The existing merger CLI reads two complete snapshots, including actual Git
+refs separately from PR metadata, repository IDs, exact parent merge identity,
+current default branch and explicit absence of child auto-merge. Divergence
+between a child branch and PR metadata is retained, not silently repaired.
+Incomplete, unstable or cross-repository evidence blocks the observation.
+
+This implements the read side of the publication port. Both mutation methods
+still refuse. A normal Git push protects against non-fast-forward updates but
+cannot alone guarantee the entire expected-state transaction; an unconditional
+PR retarget is not compare-and-set. Do not enable a check-then-write adapter
+as though it were atomic. Integrate existing scoped publication authority and
+an explicitly proven transport or route the remaining mutation to a guarded
+human/controller action. Fresh native preflight, CI and review remain required.
+
+## Dependency-aware worker admission (seventh slice)
+
+`merge_train_allocation.allocate` composes exact-head frontier observations
+with the existing capacity model and conflict detector. Only independently
+observed roots qualify for existing admission. Descendants wait for parents;
+missing or stale heads and incomplete footprints fail closed. Paths are
+repository-scoped, case-folded and checked for file/directory overlap;
+explicit shared contracts are portfolio-wide. Capacity is supplied by the
+existing runtime and checked separately for logical, inference, compile and
+test resources. Ranked choices respect active work and earlier selected work.
+Every active logical worker must have a complete footprint and its aggregate
+resource demand must match the occupancy snapshot. Missing scope blocks new
+admission rather than assuming independence.
+
+This is an advisory planning function. It does not claim a worker, dispatch
+work, reserve resources, modify GitHub, change limits or bypass normal
+execution authority. The caller must bind real scope declarations and exact
+frontier observations to the existing fenced admission path, recheck current
+occupancy and atomically acquire authority before execution. It cannot infer
+shared contracts from file names. A root selection is not merge readiness.
+
+
+## Atomic runtime admission (slice 8)
+
+The existing parallel dispatcher now acquires a worker's runtime lease and
+all required scarce-resource leases in one transaction under the existing
+durable lease lock. Capacity denial does not retain a partial reservation;
+other eligible work can proceed. Existing release/heartbeat fences remain
+the authority. This change does not raise any capacity or authorize a new
+task; stack-aware admission remains advisory until bound to the runtime's
+canonical scope and dependency evidence.
+
+Further throughput work should measure verified deliveries per elapsed hour,
+queue wait by gate, cache hit rate and rework, rather than worker count or
+opened PRs. Reuse existing cache and verification infrastructure; cache keys
+must bind source inputs, toolchain, platform and build configuration, and
+must not substitute cached results for required exact-head CI/review.
+
+
+## Shared-contract execution grant fence (slice 9)
+
+The existing planner and locked grant reservation now enforce explicit
+`shared_contracts` declarations on execution slices across repositories.
+Names are case-insensitive; a nonempty declaration conflicts with an unknown
+one, while two undeclared legacy slices retain their existing path policy.
+Malformed declarations cannot reserve a grant even on an empty ledger.
+The reservation also preserves pending transport-workspace ownership, and
+Windows path comparison handles case aliases. The authoritative check is
+under the existing grant lifecycle lock, not just the earlier advisory
+selection. No new queue, lease store or execution authority is created.
+
+The planner does not invent declarations, dependencies, or PR identity for
+legacy tasks. Binding stack frontier observations to canonical task creation
+and supplying reviewed contract footprints remains necessary; this slice
+adds an enforceable boundary for those declarations, not a complete
+automatic stack dispatch implementation.
+
+## Dependency impact and failure propagation (slice 10)
+
+`merge_train_priority.rank` counts downstream PRs and maximum dependency depth from the existing validated frontier. Deterministic CODE/TEST/QUALITY failures must match the current PR head. Failed ancestors block their descendants, not independent roots. Stale, environmental and unclassified failures are not repair authority.
+
+Run `python scripts/iron_god_portfolio_merger.py --stack-priority jweter/Project-Everward` for read-only live topology ranking. Wiring classified CI evidence into the repair lane remains future work. Downstream count and depth are structural indicators, not measured duration-weighted critical path. No automatic claim, merge, publication or execution occurs here.

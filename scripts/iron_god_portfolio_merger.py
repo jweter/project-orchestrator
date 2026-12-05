@@ -19,7 +19,7 @@ for _root in (str(_repo_root), str(_repo_root / "src")):
 
 from project_orchestrator import iron_god_portfolio_merger as portfolio_merger  # noqa: E402
 from project_orchestrator.human_ownership import owner_control_status  # noqa: E402
-from project_orchestrator import merge_train, merge_train_executor  # noqa: E402
+from project_orchestrator import merge_train, merge_train_executor, merge_train_github, merge_train_priority  # noqa: E402
 
 
 def run(state_root: Path | None, dry_run: bool) -> tuple[int, dict]:
@@ -48,7 +48,44 @@ def main() -> int:
     parser.add_argument("--stage-stack-candidate", nargs=4,
                         metavar=("REPOSITORY", "BARE_CHECKOUT", "PARENT", "CHILD"),
                         help="Stage a local candidate only; no GitHub mutation")
+    parser.add_argument("--observe-stack-publication", nargs=3,
+                        metavar=("REPOSITORY", "PARENT", "CHILD"),
+                        help="Read live publication identities; never write")
+    parser.add_argument("--stack-priority", metavar="REPOSITORY", help="Read-only downstream dependency impact ranking")
     args = parser.parse_args()
+    if args.stack_priority:
+        from dataclasses import asdict
+
+        if args.stack_frontier or args.stage_stack_candidate or args.observe_stack_publication:
+            parser.error("choose exactly one stack operation")
+        if args.stack_priority not in portfolio_merger.PORTFOLIO_REPOS:
+            parser.error("repository outside authorized portfolio")
+        try:
+            rows = merge_train_priority.rank(merge_train.observe(args.stack_priority))
+        except Exception as exc:
+            print(json.dumps({"status": "OBSERVATION_BLOCKED", "acted": False,
+                              "error_class": type(exc).__name__}))
+            return 2
+        print(json.dumps({"status": "OBSERVED", "acted": False,
+                          "rows": [asdict(row) for row in rows]}, indent=2))
+        return 0
+    if args.observe_stack_publication:
+        from dataclasses import asdict
+
+        if args.stack_frontier or args.stage_stack_candidate:
+            parser.error("choose exactly one stack operation")
+        repository, parent, child = args.observe_stack_publication
+        try:
+            snapshot = merge_train_github.GitHubStackObserver().stable_snapshot(
+                repository, int(parent), int(child),
+            )
+        except Exception as exc:
+            print(json.dumps({"status": "OBSERVATION_BLOCKED", "acted": False,
+                              "error_class": type(exc).__name__}))
+            return 2
+        print(json.dumps({"status": "OBSERVED", "acted": False,
+                          "snapshot": asdict(snapshot)}, indent=2))
+        return 0
     if args.stage_stack_candidate:
         from dataclasses import asdict
 
