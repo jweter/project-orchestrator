@@ -48,3 +48,24 @@ change. Re-observe on every transition.
 
 The active portfolio merger retains its existing BASE_NOT_MAIN rule. The
 legacy green-PR merger now also refuses missing or non-main base identities.
+
+## Isolated reconciliation proof (second slice)
+
+```powershell
+python -m project_orchestrator.merge_train_reconciliation jweter/Project-Everward C:\IronGod\TestTemp\everward-proof 621 622
+```
+
+Use a complete, isolated HTTPS clone with the exact parent, child, squash and
+main commits available locally. Both GitHub snapshots must agree and identify
+a merged parent into the default branch and its direct open draft child.
+The proof verifies squash ancestry and exact parent net delta, then applies the
+binary child-only patch to a temporary index rooted at current main. It compares
+full raw blob IDs, modes and paths; no approximate patch-ID matching is used.
+The candidate tree preserves unrelated main changes. Overlapping upstream
+changes, moved/deleted refs, missing objects, empty changes or ambiguous evidence
+fail closed. This intentionally rejects some safely resolvable cases rather
+than guessing. The temporary index is removed; the unreferenced tree object
+is written to the isolated clone, not to a branch. No PR is retargeted, no
+commit is published and no current-head verification is transferred.
+A later controller slice must handle authorization, publication using a fresh
+non-rewritten branch, descendant handoff, and new full CI/review evidence.
