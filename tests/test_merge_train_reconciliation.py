@@ -172,3 +172,20 @@ def test_gitlink_changes_preserved_despite_inherited_diff_configuration(stack, f
     args["main_head"] = git(repo, "rev-parse", "HEAD")
     with pytest.raises((ValueError, subprocess.CalledProcessError)):
         prove(repo, **args)
+
+
+@pytest.mark.parametrize("settings", [
+    {"color.ui": "always"},
+    {"diff.noprefix": "true"},
+    {"diff.mnemonicPrefix": "true"},
+    {"diff.context": "0"},
+    {"diff.outputIndicatorNew": ">", "diff.outputIndicatorOld": "<",
+     "diff.outputIndicatorContext": "."},
+    {"color.ui": "always", "diff.noprefix": "true", "diff.context": "0"},
+])
+def test_reconciliation_ignores_patch_presentation_config(stack, settings):
+    repo, args = stack
+    baseline = prove(repo, **args)
+    for key, value in settings.items():
+        git(repo, "config", key, value)
+    assert prove(repo, **args) == baseline
