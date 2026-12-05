@@ -175,3 +175,39 @@ execution authority. The caller must bind real scope declarations and exact
 frontier observations to the existing fenced admission path, recheck current
 occupancy and atomically acquire authority before execution. It cannot infer
 shared contracts from file names. A root selection is not merge readiness.
+
+
+## Atomic runtime admission (slice 8)
+
+The existing parallel dispatcher now acquires a worker's runtime lease and
+all required scarce-resource leases in one transaction under the existing
+durable lease lock. Capacity denial does not retain a partial reservation;
+other eligible work can proceed. Existing release/heartbeat fences remain
+the authority. This change does not raise any capacity or authorize a new
+task; stack-aware admission remains advisory until bound to the runtime's
+canonical scope and dependency evidence.
+
+Further throughput work should measure verified deliveries per elapsed hour,
+queue wait by gate, cache hit rate and rework, rather than worker count or
+opened PRs. Reuse existing cache and verification infrastructure; cache keys
+must bind source inputs, toolchain, platform and build configuration, and
+must not substitute cached results for required exact-head CI/review.
+
+
+## Shared-contract execution grant fence (slice 9)
+
+The existing planner and locked grant reservation now enforce explicit
+`shared_contracts` declarations on execution slices across repositories.
+Names are case-insensitive; a nonempty declaration conflicts with an unknown
+one, while two undeclared legacy slices retain their existing path policy.
+Malformed declarations cannot reserve a grant even on an empty ledger.
+The reservation also preserves pending transport-workspace ownership, and
+Windows path comparison handles case aliases. The authoritative check is
+under the existing grant lifecycle lock, not just the earlier advisory
+selection. No new queue, lease store or execution authority is created.
+
+The planner does not invent declarations, dependencies, or PR identity for
+legacy tasks. Binding stack frontier observations to canonical task creation
+and supplying reviewed contract footprints remains necessary; this slice
+adds an enforceable boundary for those declarations, not a complete
+automatic stack dispatch implementation.

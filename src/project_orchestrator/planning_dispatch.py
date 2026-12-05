@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Callable
 
 from .decision_learning import planning_hint
+from .iron_god_conflict_detector import shared_contracts_conflict
 from .portfolio_advancement import build_resilient_advancement_plan
 from .state_io import atomic_json
 
@@ -59,7 +60,7 @@ def slice_paths_conflict(left: dict, right: dict) -> bool:
         return True
 
     def norm(path: object) -> str:
-        return str(path).replace("\\", "/").strip("/")
+        return path.replace("\\", "/").strip("/").casefold() if isinstance(path, str) else ""
 
     for x in map(norm, a):
         for y in map(norm, b):
@@ -408,7 +409,9 @@ def ready_task_batch(
             deferred: list[tuple[str, str, dict]] = []
             for candidate in pending:
                 repo, head, task = candidate
-                if any(repo == r and slice_paths_conflict(task, other) for r, _, other in selected):
+                if any(shared_contracts_conflict(task, other) or
+                       (repo == r and slice_paths_conflict(task, other))
+                       for r, _, other in selected):
                     continue
                 if repo in served:
                     deferred.append(candidate)

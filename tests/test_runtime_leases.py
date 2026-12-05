@@ -402,3 +402,76 @@ def test_failed_stale_recovery_persistence_keeps_original_state(tmp_path, monkey
         assert state.read_bytes() == before
     assert pool.recover_stale() == ["orphan"]
     assert not pool.snapshot()["leases"]
+
+
+def test_atomic_worker_admission_and_release(tmp_path):
+    state = tmp_path / "leases.json"
+    caps = {"native-windows": 2, "resource:ollama": 1, "resource:unreal": 1}
+    pool = RuntimeLeasePool(caps, state)
+    parent, resources = pool.acquire_worker("native-windows", "w", ("resource:ollama", "resource:unreal"))
+    fences = {lease.worker_id: lease.lease_id for lease in resources.values()}
+    second = RuntimeLeasePool(caps, state)
+    assert second.assert_fence("w", parent.lease_id) == parent
+    assert second.snapshot()["running"] == {rid: 1 for rid in caps}
+    second.heartbeat_worker("w", parent.lease_id, fences)
+    assert second.release_worker("w", parent.lease_id, fences)
+    assert not second.snapshot()["leases"]
+
+
+def test_atomic_worker_admission_denial_leaves_no_partial_resources(tmp_path):
+    state = tmp_path / "leases.json"
+    caps = {"native-windows": 2, "resource:ollama": 1, "resource:unreal": 1}
+    pool = RuntimeLeasePool(caps, state)
+    pool.acquire_worker("native-windows", "first", ("resource:unreal",))
+    before = state.read_bytes()
+    with pytest.raises(RuntimeError, match="RUNTIME_SATURATED:resource:unreal"):
+        pool.acquire_worker("native-windows", "second", ("resource:ollama", "resource:unreal"))
+    assert state.read_bytes() == before
+    assert pool.running("resource:ollama") == 0
+    pool.acquire_worker("native-windows", "third", ("resource:ollama",))
+
+
+def test_atomic_worker_admission_rolls_back_on_persistence_failure(tmp_path, monkeypatch):
+    state = tmp_path / "leases.json"
+    pool = RuntimeLeasePool({"native-windows": 2, "resource:ollama": 1}, state)
+    pool.acquire_worker("native-windows", "existing", ())
+    before = state.read_bytes()
+    snapshot = pool.snapshot()
+    def fail():
+        raise OSError("simulated storage failure")
+    monkeypatch.setattr(pool, "_persist", fail)
+    with pytest.raises(OSError):
+        pool.acquire_worker("native-windows", "new", ("resource:ollama",))
+    assert pool.snapshot() == snapshot
+    assert state.read_bytes() == before
+
+
+def test_atomic_worker_admission_rejects_orphan_child_and_duplicate_requests(tmp_path):
+    pool = RuntimeLeasePool({"native-windows": 2, "resource:ollama": 2}, tmp_path / "leases.json")
+    pool.acquire("resource:ollama", "w:resource:ollama")
+    with pytest.raises(RuntimeError, match="RUNTIME_LEASE_ALREADY_HELD"):
+        pool.acquire_worker("native-windows", "w", ())
+    with pytest.raises(RuntimeError, match="RUNTIME_RESOURCE_DUPLICATE"):
+        pool.acquire_worker("native-windows", "new", ("resource:ollama", "resource:ollama"))
+    assert pool.running("native-windows") == 0
+
+
+def test_atomic_worker_admission_two_pools_share_one_capacity(tmp_path):
+    state = tmp_path / "leases.json"
+    caps = {"native-windows": 2, "resource:ollama": 1}
+    a = RuntimeLeasePool(caps, state)
+    b = RuntimeLeasePool(caps, state)
+    a.acquire_worker("native-windows", "a", ("resource:ollama",))
+    before = state.read_bytes()
+    with pytest.raises(RuntimeError, match="RUNTIME_SATURATED:resource:ollama"):
+        b.acquire_worker("native-windows", "b", ("resource:ollama",))
+    assert state.read_bytes() == before
+    b.acquire_worker("native-windows", "c", ())
+    assert b.running("native-windows") == 2
+
+
+def test_atomic_admission_cannot_alias_parent_as_resource(tmp_path):
+    pool = RuntimeLeasePool({"native-windows": 2}, tmp_path / "leases.json")
+    with pytest.raises(RuntimeError, match="RUNTIME_RESOURCE_IDENTITY_INVALID"):
+        pool.acquire_worker("native-windows", "w", ("native-windows",))
+    assert not pool.snapshot()["leases"]

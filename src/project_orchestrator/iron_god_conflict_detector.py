@@ -86,3 +86,31 @@ def conflict_free_subset(
         if not conflicted:
             selected.append(candidate)
     return selected, reports
+
+
+def shared_contracts_conflict(left: dict, right: dict) -> bool:
+    """Compare explicit portfolio-wide contracts at the execution-grant fence.
+
+    Legacy slices with no declaration on either side retain existing path
+    policy. A slice declaring a nonempty contract may not overlap an unknown
+    declaration. An explicit empty list means no shared contract is declared.
+    Malformed declarations fail closed; declarations never expand path scope.
+    """
+    def parse(item: dict) -> frozenset[str] | None:
+        if "shared_contracts" not in item:
+            return None
+        raw = item["shared_contracts"]
+        if not isinstance(raw, list) or any(
+            not isinstance(value, str) or not value or value != value.strip()
+            for value in raw
+        ):
+            raise ValueError("INVALID_SHARED_CONTRACT_DECLARATION")
+        return frozenset(value.casefold() for value in raw)
+
+    try:
+        a, b = parse(left), parse(right)
+    except (TypeError, ValueError):
+        return True
+    if a is None or b is None:
+        return bool(a or b)
+    return bool(a & b)
