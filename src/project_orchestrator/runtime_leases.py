@@ -251,6 +251,57 @@ class RuntimeLeasePool:
             self._leases[worker_id]=lease; self._persist()
             return lease
 
+    def acquire_worker(
+        self, runtime_id: str, worker_id: str, resources: tuple[str, ...],
+        owner_pid: int | None = None,
+    ) -> tuple[RuntimeLease, dict[str, RuntimeLease]]:
+        """Admit the complete worker generation under one existing lease lock.
+
+        Never reserve a partial resource set. Stale recovery and the new
+        generation are committed together; a rejected admission preserves
+        the durable lease state. This grants capacity, not execution scope.
+        """
+        if not worker_id or ":resource:" in worker_id or runtime_id.startswith("resource:"):
+            raise RuntimeError("RUNTIME_WORKER_IDENTITY_INVALID")
+        if len(set(resources)) != len(resources):
+            raise RuntimeError("RUNTIME_RESOURCE_DUPLICATE")
+        with self._locked():
+            if self.state_path:
+                self._reload()
+            stale = {
+                key for key, lease in self._leases.items()
+                if not self._pid_alive(lease.owner_pid)
+                or self._fingerprint(lease.owner_pid) != lease.owner_fingerprint
+            }
+            live = {key: lease for key, lease in self._leases.items() if key not in stale}
+            if worker_id in live or any(key.startswith(f"{worker_id}:resource:") for key in live):
+                raise RuntimeError(f"RUNTIME_LEASE_ALREADY_HELD:{worker_id}")
+            for rid in (runtime_id, *resources):
+                if rid not in self._capacities or (rid != runtime_id and not rid.startswith("resource:")):
+                    raise RuntimeError(f"RUNTIME_CAPACITY_UNKNOWN:{rid}")
+                if sum(lease.runtime_id == rid for lease in live.values()) >= self._capacities[rid]:
+                    raise RuntimeError(f"RUNTIME_SATURATED:{rid}")
+            pid = os.getpid() if owner_pid is None else owner_pid
+            fp = self._fingerprint(pid)
+            if not fp or not self._pid_alive(pid):
+                raise RuntimeError("RUNTIME_OWNER_FINGERPRINT_UNAVAILABLE")
+            now = time.time()
+            parent = RuntimeLease(runtime_id, worker_id, pid, fp, uuid.uuid4().hex, now, now)
+            children = {
+                rid: RuntimeLease(rid, f"{worker_id}:{rid}", pid, fp, uuid.uuid4().hex, now, now)
+                for rid in resources
+            }
+            previous = self._leases.copy()
+            self._leases = live
+            self._leases[worker_id] = parent
+            self._leases.update({lease.worker_id: lease for lease in children.values()})
+            try:
+                self._persist()
+            except Exception:
+                self._leases = previous
+                raise
+            return parent, children
+
     def assert_fence(self,worker_id:str,lease_id:str)->RuntimeLease:
         """Prove the caller still owns the authoritative runtime lease."""
         with self._locked():
