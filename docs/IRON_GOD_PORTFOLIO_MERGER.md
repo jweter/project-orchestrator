@@ -85,3 +85,29 @@ are authorized by their own, stricter rule instead of being ignored:
   it appended;
 * every cited pull request must belong to the authorized portfolio and GitHub must report it `MERGED` right now. Completion
   evidence is therefore confirmed, never taken on trust.
+
+
+## Native GitHub stacked pull requests
+
+For an already-verified portfolio merge decision, the transport observes
+the pull request and its native stack through the versioned GitHub REST
+API. Only the first unmerged, main-targeting, non-draft member is eligible:
+GitHub's asynchronous merge operation includes the open downstack prefix.
+Every earlier member must already be merged, and the complete stack
+inventory and exact target head/base must agree on two observations.
+
+The existing owner guard is mandatory for native-stack writes. The
+transport refuses an enforced merge queue, submits one exact-head squash
+request with bypass disabled, and polls the request UUID without repeating
+the write. A pending, ambiguous, or mismatched receipt is not a successful
+merge; the existing ledger records the failure or pending UUID. Recovery
+must observe current GitHub state, not blindly repeat the write. A verified
+server merge receipt is additionally checked against the actual closed
+pull request and merge commit. Ordinary nonstack merges keep their
+existing transport. Neither mode changes promotion, authorization,
+review, CI, preflight, or repository-protection policies.
+
+GitHub's automatic descendant rebasing changes commit identities; each
+descendant must pass fresh verification and review before promotion.
+See https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request-asynchronously
+and https://docs.github.com/en/rest/pulls/stacks.
