@@ -90,7 +90,8 @@ def _snapshot(command: Command, repository: str, number: int, head: str,
 def merge_verified(command: Command, repository: str, number: int, head: str,
                    base: str, guard: Guard | None, *,
                    ordinary_merge: Callable[[], None],
-                   sleep: Callable[[float], None] = time.sleep) -> None:
+                   sleep: Callable[[float], None] = time.sleep,
+                   before_submit: Callable[[], None] | None = None) -> None:
     """Choose native transport only for observed native stacks; preserve gates.
 
     No retry after an ambiguous write. A pending request ID is reported to the
@@ -116,6 +117,9 @@ def merge_verified(command: Command, repository: str, number: int, head: str,
     _require(second == first and second_stack == stack, "STACK_CHANGED_BEFORE_REQUEST")
     _require(guard is not None and guard() is None, "OWNER_VETO_OR_MISSING")
     endpoint = f"repos/{repository}/pulls/{number}/merge-async"
+    if before_submit is not None:
+        before_submit()
+    _require(guard is not None and guard() is None, "OWNER_VETO_OR_MISSING")
     result = _api(command, endpoint, "-X", "PUT", "-f", f"sha={head}",
                   "-f", "merge_method=squash", "-f", "merge_action=direct_merge",
                   "-F", "bypass_rules=false")
