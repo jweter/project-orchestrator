@@ -196,3 +196,17 @@ def test_port_integration_uses_existing_guard_and_rejects_other_repositories(mon
     assert len(api.writes) == 1
     with pytest.raises(RuntimeError, match="REPOSITORY_OUTSIDE_PORTFOLIO"):
         port.merge_verified("other/repo", 7, HEAD, BASE, lambda: None)
+
+
+def test_submission_intent_is_written_before_network_and_can_block_it():
+    api = Api()
+    calls = []
+    def intent():
+        assert not api.writes
+        calls.append("intent")
+        raise RuntimeError("prior request")
+    with pytest.raises(RuntimeError, match="prior request"):
+        merge_verified(api, REPO, 7, HEAD, BASE, lambda: None,
+                       ordinary_merge=lambda: None, before_submit=intent,
+                       sleep=lambda _: None)
+    assert calls == ["intent"] and not api.writes
