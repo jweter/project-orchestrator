@@ -82,7 +82,7 @@ def test_unmerged_parent_is_rejected(stack):
 def test_child_must_descend_from_exact_parent(stack):
     repo, args = stack
     args["child_head"] = args["main_head"]
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(ValueError, match="exact prior parent tip"):
         prove(repo, **args)
 
 
@@ -277,3 +277,96 @@ def test_stage_rejects_nonbare_and_forged_proof(stack, bare_stack):
     with pytest.raises(ValueError, match="proof mismatch"):
         stage(bare, forged, guard=lambda: True, refresh=lambda: forged)
     assert not git(bare, "for-each-ref", "refs/merge-train")
+
+
+def test_ten_slice_squash_train_preserves_every_slice(tmp_path):
+    from project_orchestrator.merge_train_executor import stage
+
+    repo = tmp_path / "train"
+    repo.mkdir()
+    git(repo, "init", "-b", "main")
+    git(repo, "config", "user.name", "Test")
+    git(repo, "config", "user.email", "test@example.invalid")
+    git(repo, "config", "core.autocrlf", "false")
+    initial = commit(repo, "game.txt", "genesis\n")
+    original = [initial]
+    for number in range(1, 11):
+        git(repo, "checkout", "-b", f"slice-{number}")
+        original.append(commit(
+            repo, "game.txt", "genesis\n" + "".join(f"slice-{n}\n" for n in range(1, number + 1)),
+        ))
+    bare = tmp_path / "train.git"
+    git(repo, "clone", "--bare", str(repo), str(bare))
+    git(bare, "config", "user.name", "Test")
+    git(bare, "config", "user.email", "test@example.invalid")
+    main = initial
+    parent_head = original[1]
+    for number in range(1, 11):
+        tree = git(bare, "rev-parse", parent_head + "^{tree}")
+        merged = git(bare, "commit-tree", tree, "-p", main, "-m", f"squash slice {number}")
+        git(bare, "update-ref", "refs/heads/main", merged, main)
+        main = merged
+        assert git(bare, "show", main + ":game.txt").splitlines() == [
+            "genesis", *(f"slice-{n}" for n in range(1, number + 1)),
+        ]
+        if number == 10:
+            break
+        proof = prove(
+            bare, parent=number, child=number + 1, parent_head=parent_head,
+            parent_merge=merged, child_head=original[number + 1], main_head=main,
+        )
+        assert proof.historical_base == original[number]
+        staged = stage(bare, proof, guard=lambda: True, refresh=lambda: proof)
+        assert git(bare, "merge-base", original[number + 1], staged.commit) == original[number + 1]
+        assert git(bare, "merge-base", main, staged.commit) == main
+        git(bare, "update-ref", f"refs/heads/slice-{number + 1}", staged.commit, original[number + 1])
+        parent_head = staged.commit
+    assert git(bare, "rev-list", "--count", "main") == "11"
+
+
+def test_historical_base_preserves_unrelated_main_changes(stack):
+    from project_orchestrator.merge_train_executor import stage
+
+    repo, args = stack
+    git(repo, "checkout", "child")
+    grandchild = commit(repo, "game.txt", "parent\nchild\ngrandchild\n")
+    git(repo, "branch", "grandchild", grandchild)
+    git(repo, "checkout", "main")
+    bare = repo.parent / "historical.git"
+    git(repo, "clone", "--bare", str(repo), str(bare))
+    git(bare, "config", "user.name", "Test")
+    git(bare, "config", "user.email", "test@example.invalid")
+    proof = prove(bare, **args)
+    staged = stage(bare, proof, guard=lambda: True, refresh=lambda: proof)
+    tree = git(bare, "rev-parse", staged.commit + "^{tree}")
+    merged = git(bare, "commit-tree", tree, "-p", args["main_head"], "-m", "squash child")
+    result = prove(
+        bare, parent=2, child=3, parent_head=staged.commit,
+        parent_merge=merged, child_head=grandchild, main_head=merged,
+    )
+    assert result.historical_base == args["child_head"]
+    assert git(bare, "show", result.candidate_tree + ":unrelated.txt") == "independent"
+    assert git(bare, "show", result.candidate_tree + ":game.txt").splitlines() == [
+        "parent", "child", "grandchild",
+    ]
+
+
+def test_arbitrary_linear_parent_advance_is_blocked(stack):
+    repo, args = stack
+    git(repo, "checkout", "parent")
+    advanced = commit(repo, "extra.txt", "unrelated parent advance\n")
+    git(repo, "checkout", "main")
+    prior = git(repo, "rev-parse", "HEAD")
+    git(repo, "merge", "--squash", "parent")
+    git(repo, "commit", "-m", "squash advanced parent")
+    merged = git(repo, "rev-parse", "HEAD")
+    # Construct exact equivalent squash on top of the older parent base.
+    # The advanced parent lacks the unrelated main file, so use a fresh
+    # pre-squash ancestor for the topology rejection itself.
+    base = git(repo, "rev-parse", args["parent_head"] + "^")
+    tree = git(repo, "rev-parse", advanced + "^{tree}")
+    equivalent = git(repo, "commit-tree", tree, "-p", base, "-m", "exact squash")
+    assert prior != merged
+    with pytest.raises(ValueError, match="exact prior parent tip"):
+        prove(repo, parent=1, child=2, parent_head=advanced, parent_merge=equivalent,
+              child_head=args["child_head"], main_head=equivalent)

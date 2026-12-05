@@ -93,3 +93,20 @@ Remote publication and PR retargeting are deliberately separate from this
 step. They must enforce the existing controller's scope, leases, exact-head
 and branch rules, preserve the existing PR, and require fresh verification.
 A staged candidate is not preflight, CI, review or merge evidence.
+
+## Repeated reconciliation (fourth slice)
+
+A child may still descend from the original head of a parent that was itself
+reconciled and squash-merged. The proof accepts that historical base only when
+it is the unique merge base, the first parent of the merged parent's two-parent
+commit, and the second parent is already present on pre-squash main. A child
+that independently incorporates that upstream is rejected. Other historical
+base topologies fail closed rather than inferring a slice boundary.
+
+The full raw child-only delta is still checked against the candidate on current
+main. This protects against overlapping upstream edits or accidentally
+replaying older work. The proof includes the historical base SHA; staging
+recomputes the proof and records that identity in the candidate commit.
+A local ten-slice Git-history regression exercises nine repeated reconciliation
+transitions and ten single-parent squash commits. This is not evidence of live
+GitHub publication or permission to bypass native verification.
