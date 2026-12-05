@@ -189,3 +189,17 @@ def test_reconciliation_ignores_patch_presentation_config(stack, settings):
     for key, value in settings.items():
         git(repo, "config", key, value)
     assert prove(repo, **args) == baseline
+
+
+@pytest.mark.parametrize("target", ["child_head", "parent_head", "parent_merge", "main_head"])
+def test_reconciliation_uses_real_objects_despite_replace_refs(stack, target):
+    repo, args = stack
+    baseline = prove(repo, **args)
+    git(repo, "checkout", "--detach", args[target])
+    replacement = commit(repo, "game.txt", "replacement content\n")
+    git(repo, "replace", args[target], replacement)
+    assert prove(repo, **args) == baseline
+    assert subprocess.check_output(
+        ["git", "--no-replace-objects", "-C", str(repo), "show",
+         baseline.candidate_tree + ":game.txt"],
+    ) == b"parent\nchild\n"

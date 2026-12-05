@@ -45,7 +45,7 @@ def _git(repo: Path, *args: str, data: bytes | None = None,
     if index is not None:
         env["GIT_INDEX_FILE"] = str(index)
     return subprocess.run(
-        ["git", "-c", "core.autocrlf=false", "-C", str(repo), *args],
+        ["git", "--no-replace-objects", "-c", "core.autocrlf=false", "-C", str(repo), *args],
         input=data, capture_output=True, check=True, env=env, timeout=120,
     ).stdout
 
