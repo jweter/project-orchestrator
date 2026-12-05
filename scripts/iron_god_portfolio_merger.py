@@ -19,7 +19,7 @@ for _root in (str(_repo_root), str(_repo_root / "src")):
 
 from project_orchestrator import iron_god_portfolio_merger as portfolio_merger  # noqa: E402
 from project_orchestrator.human_ownership import owner_control_status  # noqa: E402
-from project_orchestrator import merge_train  # noqa: E402
+from project_orchestrator import merge_train, merge_train_executor  # noqa: E402
 
 
 def run(state_root: Path | None, dry_run: bool) -> tuple[int, dict]:
@@ -45,7 +45,31 @@ def main() -> int:
     parser.add_argument("--state-root", type=Path, default=None)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--stack-frontier", metavar="REPOSITORY", help="Read-only dependency frontier; never merge")
+    parser.add_argument("--stage-stack-candidate", nargs=4,
+                        metavar=("REPOSITORY", "BARE_CHECKOUT", "PARENT", "CHILD"),
+                        help="Stage a local candidate only; no GitHub mutation")
     args = parser.parse_args()
+    if args.stage_stack_candidate:
+        from dataclasses import asdict
+
+        repository, checkout, parent, child = args.stage_stack_candidate
+        if args.dry_run or args.stack_frontier or args.state_root is None:
+            parser.error("candidate staging requires state root and cannot be combined with observation")
+        if repository not in portfolio_merger.PORTFOLIO_REPOS:
+            parser.error("repository outside authorized portfolio")
+        state_root = args.state_root.resolve()
+        try:
+            result = merge_train_executor.stage_observed(
+                repository, Path(checkout).resolve(), int(parent), int(child),
+                guard=lambda: owner_control_status(state_root) == "AUTHORIZED",
+            )
+        except Exception as exc:
+            print(json.dumps({"status": "STAGING_BLOCKED", "acted": False,
+                              "error_class": type(exc).__name__}))
+            return 2
+        print(json.dumps({"status": result.status, "acted": False,
+                          "local_staged": True, "candidate": asdict(result)}, indent=2))
+        return 0
     if args.stack_frontier:
         from dataclasses import asdict
 

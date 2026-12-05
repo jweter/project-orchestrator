@@ -35,7 +35,7 @@ class Reconciliation:
 
 
 def _git(repo: Path, *args: str, data: bytes | None = None,
-         index: Path | None = None) -> bytes:
+         index: Path | None = None, identity: dict[str, str] | None = None) -> bytes:
     env = os.environ.copy()
     # Do not inherit an external index/object database or repository override.
     for key in ("GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE",
@@ -44,6 +44,8 @@ def _git(repo: Path, *args: str, data: bytes | None = None,
         env.pop(key, None)
     if index is not None:
         env["GIT_INDEX_FILE"] = str(index)
+    if identity is not None:
+        env.update(identity)
     return subprocess.run(
         ["git", "--no-replace-objects", "-c", "core.autocrlf=false", "-C", str(repo), *args],
         input=data, capture_output=True, check=True, env=env, timeout=120,

@@ -69,3 +69,27 @@ is written to the isolated clone, not to a branch. No PR is retargeted, no
 commit is published and no current-head verification is transferred.
 A later controller slice must handle authorization, publication using a fresh
 non-rewritten branch, descendant handoff, and new full CI/review evidence.
+
+## Guarded local staging (third slice)
+
+The existing portfolio merger CLI can stage an exact candidate in a dedicated
+bare clone (not a mirror or an installed runtime checkout):
+
+```powershell
+python scripts/iron_god_portfolio_merger.py --state-root PATH_TO_EXISTING_FLOW_STATE --stage-stack-candidate jweter/Project-Everward PATH_TO_ISOLATED_BARE_CLONE 621 622
+```
+
+This is a local-only execution step. It rechecks existing owner authority,
+re-observes the live parent and child, proves the tree again, and constructs a
+commit with both the original child and the current default head as parents.
+Thus both histories survive and a future normal fast-forward update of the
+child would retain its existing PR and unique commits. The staged ref is in
+`refs/merge-train/candidates/`, not `refs/heads/`; creation is an atomic
+compare-and-set, and repeated identical runs are idempotent. A collision,
+authority loss, changed snapshot or non-bare clone blocks staging. No refs on
+GitHub are changed. Do not push staging refs or mirror this clone.
+
+Remote publication and PR retargeting are deliberately separate from this
+step. They must enforce the existing controller's scope, leases, exact-head
+and branch rules, preserve the existing PR, and require fresh verification.
+A staged candidate is not preflight, CI, review or merge evidence.

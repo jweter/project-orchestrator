@@ -203,3 +203,77 @@ def test_reconciliation_uses_real_objects_despite_replace_refs(stack, target):
         ["git", "--no-replace-objects", "-C", str(repo), "show",
          baseline.candidate_tree + ":game.txt"],
     ) == b"parent\nchild\n"
+
+
+@pytest.fixture
+def bare_stack(stack, tmp_path):
+    repo, args = stack
+    bare = tmp_path / "isolated.git"
+    git(repo, "clone", "--bare", str(repo), str(bare))
+    return bare, prove(bare, **args)
+
+
+def test_stage_candidate_preserves_heads_and_is_idempotent(bare_stack):
+    from project_orchestrator.merge_train_executor import stage
+
+    bare, proof = bare_stack
+    heads = git(bare, "for-each-ref", "refs/heads")
+    result = stage(bare, proof, guard=lambda: True, refresh=lambda: proof)
+    assert result.status == "LOCAL_CANDIDATE_REQUIRES_FRESH_GATES"
+    assert git(bare, "rev-parse", result.staging_ref) == result.commit
+    assert git(bare, "rev-list", "--parents", "-n", "1", result.commit).split() == [
+        result.commit, proof.child_head, proof.main_head,
+    ]
+    assert git(bare, "merge-base", proof.main_head, result.commit) == proof.main_head
+    assert git(bare, "show", result.commit + ":game.txt") == "parent\nchild"
+    assert git(bare, "show", result.commit + ":unrelated.txt") == "independent"
+    assert git(bare, "for-each-ref", "refs/heads") == heads
+    assert stage(bare, proof, guard=lambda: True, refresh=lambda: proof) == result
+
+
+def test_stage_denied_and_revoked_never_create_ref(bare_stack):
+    from project_orchestrator.merge_train_executor import stage
+
+    bare, proof = bare_stack
+    with pytest.raises(PermissionError):
+        stage(bare, proof, guard=lambda: False, refresh=lambda: proof)
+    decisions = iter([True, True, False])
+    with pytest.raises(PermissionError):
+        stage(bare, proof, guard=lambda: next(decisions), refresh=lambda: proof)
+    assert not git(bare, "for-each-ref", "refs/merge-train")
+
+
+def test_stage_rejects_drift_before_ref_write(bare_stack):
+    from dataclasses import replace
+    from project_orchestrator.merge_train_executor import stage
+
+    bare, proof = bare_stack
+    observations = iter([proof, replace(proof, main_head="f" * 40)])
+    with pytest.raises(ValueError, match="changed before local staging"):
+        stage(bare, proof, guard=lambda: True, refresh=lambda: next(observations))
+    assert not git(bare, "for-each-ref", "refs/merge-train")
+
+
+def test_stage_never_overwrites_existing_candidate_ref(bare_stack):
+    from project_orchestrator.merge_train_executor import stage
+
+    bare, proof = bare_stack
+    ref = f"refs/merge-train/candidates/{proof.child}/{proof.child_head}/{proof.main_head}"
+    git(bare, "update-ref", ref, proof.child_head)
+    with pytest.raises(ValueError, match="collision"):
+        stage(bare, proof, guard=lambda: True, refresh=lambda: proof)
+    assert git(bare, "rev-parse", ref) == proof.child_head
+
+
+def test_stage_rejects_nonbare_and_forged_proof(stack, bare_stack):
+    from dataclasses import replace
+    from project_orchestrator.merge_train_executor import stage
+
+    repo, _ = stack
+    bare, proof = bare_stack
+    with pytest.raises(ValueError, match="isolated bare"):
+        stage(repo, proof, guard=lambda: True, refresh=lambda: proof)
+    forged = replace(proof, delta_sha256="f" * 64)
+    with pytest.raises(ValueError, match="proof mismatch"):
+        stage(bare, forged, guard=lambda: True, refresh=lambda: forged)
+    assert not git(bare, "for-each-ref", "refs/merge-train")
