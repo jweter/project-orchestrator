@@ -52,7 +52,7 @@ def stage(repo: Path, evidence: Reconciliation, *, guard: Callable[[], bool],
         f"Child delta SHA256: {evidence.delta_sha256}\n"
     ).encode()
     _require_guard(guard)
-    commit = _git(repo, "-c", "commit.gpgsign=false", "commit-tree",
+    commit = _git(repo, "commit-tree",
                   evidence.candidate_tree, "-p", evidence.child_head,
                   "-p", evidence.main_head, data=message, identity=identity).decode().strip()
     parents = _git(repo, "rev-list", "--parents", "-n", "1", commit).decode().split()
@@ -87,6 +87,8 @@ def stage_observed(repository: str, repo: Path, parent: int, child: int, *,
                    guard: Callable[[], bool]) -> StagedCandidate:
     """Use current GitHub evidence, not a user-supplied proof or cached head."""
     _require_guard(guard)
+    if _git(repo, "rev-parse", "--is-bare-repository").strip() != b"true":
+        raise ValueError("staging requires an isolated bare checkout")
 
     def refresh() -> Reconciliation:
         return observe_and_prove(repository, repo, parent, child)
