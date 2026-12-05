@@ -290,7 +290,7 @@ def test_rejected_candidate_reuses_single_slot_for_ready_sibling(tmp_path, monke
     ])
 
     if failure in {"lease", "submit"}:
-        owner, method = (leases, "acquire") if failure == "lease" else (pool, "submit")
+        owner, method = (leases, "acquire_worker") if failure == "lease" else (pool, "submit")
         original = getattr(owner, method)
         attempts = []
 
