@@ -311,3 +311,132 @@ def test_arbitrary_linear_parent_advance_is_blocked(stack):
     with pytest.raises(ValueError, match="exact prior parent tip"):
         prove(repo, parent=1, child=2, parent_head=advanced, parent_merge=equivalent,
               child_head=args["child_head"], main_head=equivalent)
+
+
+@pytest.fixture
+def publication(bare_stack):
+    from project_orchestrator.merge_train_executor import stage
+    from project_orchestrator.merge_train_publication import RemoteState, Target
+
+    bare, proof = bare_stack
+    repository = "jweter/Project-Everward"
+    git(bare, "remote", "set-url", "origin", f"https://github.com/{repository}.git")
+    staged = stage(bare, proof, guard=lambda: True, refresh=lambda: proof)
+    target = Target(repository, "main", "parent", "child", staged)
+    snapshot = RemoteState(
+        repository, proof.parent, proof.child, "main", "parent", "child",
+        proof.parent_head, proof.parent_merge, proof.main_head,
+        proof.child_head, proof.child_head, "parent", True, True, True,
+    )
+    return bare, target, snapshot
+
+
+class FakePublicationPort:
+    def __init__(self, snapshot):
+        self.snapshot = snapshot
+        self.calls = []
+        self.interrupt = False
+        self.stale_metadata = False
+
+    def observe(self, target):
+        return self.snapshot
+
+    def fast_forward(self, target, expected):
+        from dataclasses import replace
+        assert self.snapshot == expected
+        self.calls.append("fast_forward")
+        self.snapshot = replace(
+            self.snapshot, branch_head=target.staged.commit,
+            pr_head=self.snapshot.pr_head if self.stale_metadata else target.staged.commit,
+        )
+        if self.interrupt:
+            raise ConnectionError("lost response after push")
+
+    def retarget(self, target, expected):
+        from dataclasses import replace
+        assert self.snapshot == expected
+        self.calls.append("retarget")
+        self.snapshot = replace(self.snapshot, pr_base=target.default_branch)
+        if self.interrupt:
+            raise ConnectionError("lost response after retarget")
+
+
+def test_publication_reobserves_after_interruption(publication):
+    from project_orchestrator.merge_train_publication import advance
+
+    bare, target, snapshot = publication
+    port = FakePublicationPort(snapshot)
+    port.interrupt = True
+    result = advance(bare, target, port, authority=lambda *args: True)
+    assert result.state == "REOBSERVE_REQUIRED"
+    assert result.attempted == "FAST_FORWARD_REQUIRED"
+    assert port.calls == ["fast_forward"]
+    # A second lost response is also recovered from the live state.
+    result = advance(bare, target, port, authority=lambda *args: True)
+    assert result.attempted == "RETARGET_REQUIRED"
+    assert result.state == "REOBSERVE_REQUIRED"
+    result = advance(bare, target, port, authority=lambda *args: True)
+    assert result.state == "PUBLISHED_REQUIRES_FRESH_GATES"
+    assert result.attempted is None
+    assert port.calls == ["fast_forward", "retarget"]
+
+
+def test_publication_waits_for_stale_metadata(publication):
+    from dataclasses import replace
+    from project_orchestrator.merge_train_publication import advance
+
+    bare, target, snapshot = publication
+    port = FakePublicationPort(snapshot)
+    port.stale_metadata = True
+    assert advance(bare, target, port, authority=lambda *args: True).state == "WAIT_PR_METADATA"
+    assert advance(bare, target, port, authority=lambda *args: True).state == "WAIT_PR_METADATA"
+    assert port.calls == ["fast_forward"]
+    port.snapshot = replace(port.snapshot, pr_head=target.staged.commit)
+    assert advance(bare, target, port, authority=lambda *args: True).state == "PUBLISHED_REQUIRES_FRESH_GATES"
+    assert port.calls == ["fast_forward", "retarget"]
+
+
+def test_publication_denied_revoked_and_changed_snapshots(publication):
+    from dataclasses import replace
+    from project_orchestrator.merge_train_publication import advance
+
+    bare, target, snapshot = publication
+    port = FakePublicationPort(snapshot)
+    assert advance(bare, target, port, authority=lambda *args: False).state == "BLOCK_AUTHORITY"
+    grants = iter([True, False])
+    assert advance(bare, target, port, authority=lambda *args: next(grants)).state == "BLOCK_AUTHORITY"
+    changed = replace(snapshot, main_head="f" * 40)
+    observations = iter([snapshot, changed])
+    port.observe = lambda target: next(observations)
+    assert advance(bare, target, port, authority=lambda *args: True).state == "REOBSERVE_REQUIRED"
+    assert port.calls == []
+
+
+def test_publication_blocks_unexpected_ref_or_base_or_scope(publication):
+    from dataclasses import replace
+    from project_orchestrator.merge_train_publication import advance
+
+    bare, target, snapshot = publication
+    for change in (
+        {"branch_head": "f" * 40}, {"pr_base": "main"},
+        {"main_head": "e" * 40}, {"child_open_draft": False},
+        {"same_repository": False}, {"parent_merged_to_default": False},
+        {"repository": "other/repo"}, {"child": 99},
+    ):
+        port = FakePublicationPort(replace(snapshot, **change))
+        result = advance(bare, target, port, authority=lambda *args: True)
+        assert result.state.startswith("BLOCK_"), change
+        assert not port.calls
+
+
+def test_publication_blocks_tampered_stage_or_wrong_origin(publication):
+    from project_orchestrator.merge_train_publication import advance
+
+    bare, target, snapshot = publication
+    port = FakePublicationPort(snapshot)
+    git(bare, "remote", "set-url", "origin", "https://github.com/other/repo.git")
+    assert advance(bare, target, port, authority=lambda *args: True).state == "BLOCK_OBSERVATION_OR_PROOF"
+    git(bare, "remote", "set-url", "origin", "https://github.com/jweter/Project-Everward.git")
+    git(bare, "update-ref", target.staged.staging_ref, target.staged.proof.child_head)
+    assert advance(bare, target, port, authority=lambda *args: True).state == "BLOCK_OBSERVATION_OR_PROOF"
+    assert not port.calls
