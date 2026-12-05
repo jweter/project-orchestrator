@@ -211,3 +211,9 @@ legacy tasks. Binding stack frontier observations to canonical task creation
 and supplying reviewed contract footprints remains necessary; this slice
 adds an enforceable boundary for those declarations, not a complete
 automatic stack dispatch implementation.
+
+## Dependency impact and failure propagation (slice 10)
+
+`merge_train_priority.rank` counts downstream PRs and maximum dependency depth from the existing validated frontier. Deterministic CODE/TEST/QUALITY failures must match the current PR head. Failed ancestors block their descendants, not independent roots. Stale, environmental and unclassified failures are not repair authority.
+
+Run `python scripts/iron_god_portfolio_merger.py --stack-priority jweter/Project-Everward` for read-only live topology ranking. Wiring classified CI evidence into the repair lane remains future work. Downstream count and depth are structural indicators, not measured duration-weighted critical path. No automatic claim, merge, publication or execution occurs here.
