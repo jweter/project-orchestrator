@@ -154,3 +154,24 @@ PR retarget is not compare-and-set. Do not enable a check-then-write adapter
 as though it were atomic. Integrate existing scoped publication authority and
 an explicitly proven transport or route the remaining mutation to a guarded
 human/controller action. Fresh native preflight, CI and review remain required.
+
+## Dependency-aware worker admission (seventh slice)
+
+`merge_train_allocation.allocate` composes exact-head frontier observations
+with the existing capacity model and conflict detector. Only independently
+observed roots qualify for existing admission. Descendants wait for parents;
+missing or stale heads and incomplete footprints fail closed. Paths are
+repository-scoped, case-folded and checked for file/directory overlap;
+explicit shared contracts are portfolio-wide. Capacity is supplied by the
+existing runtime and checked separately for logical, inference, compile and
+test resources. Ranked choices respect active work and earlier selected work.
+Every active logical worker must have a complete footprint and its aggregate
+resource demand must match the occupancy snapshot. Missing scope blocks new
+admission rather than assuming independence.
+
+This is an advisory planning function. It does not claim a worker, dispatch
+work, reserve resources, modify GitHub, change limits or bypass normal
+execution authority. The caller must bind real scope declarations and exact
+frontier observations to the existing fenced admission path, recheck current
+occupancy and atomically acquire authority before execution. It cannot infer
+shared contracts from file names. A root selection is not merge readiness.
