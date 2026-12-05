@@ -38,7 +38,7 @@ def conflicting_nonterminal_grant(
     for grant_id, record in grants.items():
         if not isinstance(record, dict):
             continue
-        owns = (record.get("state") in {"ISSUED", "CLAIMED", "QUARANTINED"}
+        owns = (record.get("state") in {"ISSUED", "CLAIMED", "RUNNING", "QUARANTINED"}
                 or record.get("recovery_state") in {"PENDING", "RECOVERING", "QUARANTINED"}
                 or bool(record.get("recovery_generation")))
         if not owns:
@@ -153,6 +153,8 @@ def reserve_execution_grant(
     issuer: dict[str, Any],
     paths_conflict: PathConflict,
 ) -> Path:
+    if shared_contracts_conflict(execution_slice, {"shared_contracts": []}):
+        raise RuntimeError("INVALID_SHARED_CONTRACT_DECLARATION")
     grant_id = str(grant["grant_id"])
     path = state_root / "hands-off-execution-grants" / f"{grant_id}.json"
     lifecycle = state_root / "hands-off-grant-lifecycle.json"
@@ -166,7 +168,7 @@ def reserve_execution_grant(
         for existing_id, existing in grants.items():
             if not isinstance(existing, dict):
                 continue
-            owns = (existing.get("state") in {"ISSUED", "CLAIMED", "QUARANTINED"}
+            owns = (existing.get("state") in {"ISSUED", "CLAIMED", "RUNNING", "QUARANTINED"}
                     or existing.get("recovery_state") in {"PENDING", "RECOVERING", "QUARANTINED"}
                     or bool(existing.get("recovery_generation")))
             existing_repos = set(existing.get("authorized_repositories", []))
