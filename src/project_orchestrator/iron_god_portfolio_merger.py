@@ -856,6 +856,21 @@ def process(port: Port, ledger: Ledger | None, repo: str, summary: dict[str, Any
         row["decision"] = vetoed
         return row
     if verdict.action == PROMOTE:
+        # Promotion is a mutation too. Re-gather exact-head scope, checks,
+        # review findings and base before changing draft status.
+        fresh = next((s for s in port.list_open(repo)
+                      if int(s.get("number", -1)) == facts["number"]), None)
+        if fresh is None or fresh.get("headRefOid") != facts["head"]:
+            row["decision"] = "HEAD_CHANGED_BEFORE_PROMOTION"
+            return row
+        current = _apply_exceptions(gather(port, repo, fresh), exceptions)
+        second, _ = _advise(advisor, current, evaluate(current, now=clock()))
+        if guard is not None and (vetoed := guard()):
+            row["decision"] = vetoed
+            return row
+        if second.action != PROMOTE or current.get("main_sha") != facts.get("main_sha"):
+            row.update(decision="PROMOTION_REVALIDATION_BLOCKED", reasons=list(second.reasons))
+            return row
         try:
             port.mark_ready(repo, facts["number"])
         except RuntimeError as exc:
