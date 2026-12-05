@@ -134,3 +134,23 @@ The controller integration must supply its real observation and mutation
 adapter, prove its concurrency behavior, and exercise recovery using an
 isolated authorized test PR before any production use. Fresh exact-head native
 preflight, CI and independent review remain mandatory after publication.
+
+## Live GitHub observation (sixth slice)
+
+```powershell
+python scripts/iron_god_portfolio_merger.py --observe-stack-publication jweter/Project-Everward 621 622
+```
+
+The existing merger CLI reads two complete snapshots, including actual Git
+refs separately from PR metadata, repository IDs, exact parent merge identity,
+current default branch and explicit absence of child auto-merge. Divergence
+between a child branch and PR metadata is retained, not silently repaired.
+Incomplete, unstable or cross-repository evidence blocks the observation.
+
+This implements the read side of the publication port. Both mutation methods
+still refuse. A normal Git push protects against non-fast-forward updates but
+cannot alone guarantee the entire expected-state transaction; an unconditional
+PR retarget is not compare-and-set. Do not enable a check-then-write adapter
+as though it were atomic. Integrate existing scoped publication authority and
+an explicitly proven transport or route the remaining mutation to a guarded
+human/controller action. Fresh native preflight, CI and review remain required.
