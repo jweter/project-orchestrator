@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "gitlink-visibility",
+      "repository": "jweter/project-orchestrator",
+      "pr": 833,
+      "source": "https://github.com/jweter/project-orchestrator/pull/833#discussion_r4809060328",
+      "before": "e6ad6287f7728eb01c0f7dca090734eed3179f3d",
+      "after": "ee8002d8d0cceb574b8f6d37fcf35f401126dc5d",
+      "path": "src/project_orchestrator/merge_train_reconciliation.py",
+      "severity": "P2",
+      "target": "Inherited submodule diff settings can omit unique gitlink changes."
+    },
+    {
+      "id": "patch-presentation",
+      "repository": "jweter/project-orchestrator",
+      "pr": 833,
+      "source": "https://github.com/jweter/project-orchestrator/pull/833#discussion_r4810603017",
+      "before": "ee8002d8d0cceb574b8f6d37fcf35f401126dc5d",
+      "after": "05ea562bdd956b53f4c6112d9c175378ecdedb0d",
+      "path": "src/project_orchestrator/merge_train_reconciliation.py",
+      "severity": "P2",
+      "target": "Inherited color or prefix settings can make valid patches fail to apply."
+    },
+    {
+      "id": "replacement-objects",
+      "repository": "jweter/project-orchestrator",
+      "pr": 833,
+      "source": "https://github.com/jweter/project-orchestrator/pull/833#discussion_r4810647293",
+      "before": "05ea562bdd956b53f4c6112d9c175378ecdedb0d",
+      "after": "63a6a816a61e1c03420f6a0048d3b3d646df0871",
+      "path": "src/project_orchestrator/merge_train_reconciliation.py",
+      "severity": "P2",
+      "target": "Git replacement refs can invalidate observed commit and tree equivalence."
+    },
+    {
+      "id": "checkpoint-rock-radius",
+      "repository": "jweter/Project-Everward",
+      "pr": 627,
+      "source": "https://github.com/jweter/Project-Everward/pull/627#discussion_r4809108867",
+      "before": "e1cf0fa5087848c0bec2c4de22aa3e1e834449f2",
+      "after": "6d18680141e2199a603d7684a91cd3f0836d8a5c",
+      "path": "tools/godot/world-spike/earned_eye/earned_eye.gd",
+      "severity": "P2",
+      "target": "Restored native obstacle radius can differ from authored visual geometry."
+    },
+    {
+      "id": "checkpoint-extra-body",
+      "repository": "jweter/Project-Everward",
+      "pr": 627,
+      "source": "https://github.com/jweter/Project-Everward/pull/627#discussion_r4810671482",
+      "before": "578e91e4131d5f9b623f0b8ee430a187ff98f9f5",
+      "after": "62c2761478d10d49abab3ad1ac40a8663495226f",
+      "path": "tools/godot/world-spike/earned_eye/earned_eye.gd",
+      "severity": "P2",
+      "target": "Unexpected native collision bodies can restore without visible geometry."
+    }
+  ]
+}
