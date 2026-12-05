@@ -123,6 +123,9 @@ def verify_staging(repo: Path, target: Target) -> None:
     p = staged.proof
     if _git(repo, "rev-parse", "--is-bare-repository").strip() != b"true":
         raise ValueError("publication requires dedicated bare clone")
+    remote = _git(repo, "remote", "get-url", "origin").decode().strip()
+    if remote.removesuffix(".git").lower() != f"https://github.com/{target.repository}".lower():
+        raise ValueError("staging origin differs from publication repository")
     for branch in (target.default_branch, target.parent_branch, target.child_branch):
         _git(repo, "check-ref-format", "refs/heads/" + branch)
     if not _SHA.fullmatch(staged.commit):
