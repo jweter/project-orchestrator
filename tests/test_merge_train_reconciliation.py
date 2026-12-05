@@ -146,6 +146,34 @@ def test_live_snapshot_change_and_non_draft_block(stack, monkeypatch):
         module.observe_and_prove("owner/repo", repo, 1, 2)
 
 
+@pytest.mark.parametrize("format", ["log", "diff", "short"])
+def test_gitlink_changes_preserved_despite_inherited_diff_configuration(stack, format):
+    repo, args = stack
+    # Use existing real commit IDs as gitlink targets; no network or
+    # submodule checkout is required to verify the exact tree object.
+    old_link = args["parent_head"]
+    new_link = args["child_head"]
+    git(repo, "checkout", "child")
+    git(repo, "update-index", "--add", "--cacheinfo", "160000," + new_link + ",vendor")
+    git(repo, "commit", "-m", "child adds gitlink")
+    args["child_head"] = git(repo, "rev-parse", "HEAD")
+    git(repo, "config", "diff.ignoreSubmodules", "all")
+    git(repo, "config", "diff.submodule", format)
+    result = prove(repo, **args)
+    assert git(repo, "ls-tree", result.candidate_tree, "vendor") == (
+        "160000 commit " + new_link + "\tvendor"
+    )
+    assert git(repo, "show", result.candidate_tree + ":game.txt") == "parent\nchild"
+    # A gitlink change already on main is not interchangeable with the
+    # child addition, even if the global diff setting hides it.
+    git(repo, "checkout", "main")
+    git(repo, "update-index", "--add", "--cacheinfo", "160000," + old_link + ",vendor")
+    git(repo, "commit", "-m", "independent conflicting gitlink")
+    args["main_head"] = git(repo, "rev-parse", "HEAD")
+    with pytest.raises((ValueError, subprocess.CalledProcessError)):
+        prove(repo, **args)
+
+
 @pytest.fixture
 def bare_stack(stack, tmp_path):
     repo, args = stack

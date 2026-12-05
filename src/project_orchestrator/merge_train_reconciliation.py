@@ -54,7 +54,7 @@ def _git(repo: Path, *args: str, data: bytes | None = None,
 
 def _raw(repo: Path, old: str, new: str) -> bytes:
     return _git(repo, "diff", "--raw", "-z", "--no-renames", "--no-abbrev",
-                "--no-ext-diff", "--no-textconv", old, new, "--")
+                "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", old, new, "--")
 
 
 def prove(repo: Path, *, parent: int, child: int, parent_head: str,
@@ -82,7 +82,8 @@ def prove(repo: Path, *, parent: int, child: int, parent_head: str,
     if not delta:
         raise ValueError("child has no unique tree delta")
     patch = _git(repo, "diff", "--binary", "--full-index", "--no-renames",
-                 "--no-ext-diff", "--no-textconv", parent_head, child_head, "--")
+                 "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+                 "--submodule=short", parent_head, child_head, "--")
     with tempfile.TemporaryDirectory(prefix="merge-train-index-") as tmp:
         index = Path(tmp) / "index"
         _git(repo, "read-tree", main_head, index=index)
