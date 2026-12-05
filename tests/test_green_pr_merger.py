@@ -509,3 +509,21 @@ def test_missing_base_identity_fails_closed():
     candidate = pr()
     del candidate["baseRefName"]
     assert decide(candidate).reason == "BASE_NOT_MAIN"
+
+
+def test_merge_preserves_parent_branch_for_dependent_slices(monkeypatch):
+    import scripts.green_pr_merger as merger
+
+    candidate = pr(number=621, headRefOid="a" * 40, createdAt="2020-01-01T00:00:00Z")
+    monkeypatch.setattr(merger, "blocking_review_findings", lambda *args: False)
+    monkeypatch.setattr(merger, "review_settled", lambda *args: True)
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return type("Result", (), {"returncode": 0})()
+
+    monkeypatch.setattr(merger.subprocess, "run", run)
+    assert merger.merge("jweter/Project-Everward", candidate)["merged"]
+    assert "--delete-branch" not in commands[0]
+    assert commands[0][-2:] == ["--match-head-commit", "a" * 40]
