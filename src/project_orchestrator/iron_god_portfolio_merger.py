@@ -666,11 +666,13 @@ class GhPort:
         self._gh(["pr", "merge", str(number), "--repo", repo, "--squash", "--match-head-commit", head])
 
     def merge_verified(self, repo: str, number: int, head: str, base: str,
-                       guard: Callable[[], str | None] | None) -> None:
+                       guard: Callable[[], str | None] | None,
+                       before_submit: Callable[[], None] | None = None) -> None:
         if repo not in PORTFOLIO_REPOS:
             raise RuntimeError("STACK_MERGE_BLOCKED:REPOSITORY_OUTSIDE_PORTFOLIO")
         merge_verified_transport(self._gh, repo, number, head, base, guard,
-                                 ordinary_merge=lambda: self.merge(repo, number, head))
+                                 ordinary_merge=lambda: self.merge(repo, number, head),
+                                 before_submit=before_submit)
 
     # The scope gate runs with a read-only token that cannot read checks or commit statuses, and GitHub fails the whole
     # request when one requested field is not permitted. It judges authorization only, so it asks for no verification data.
@@ -745,6 +747,26 @@ class Ledger:
             return {str(k): str(v) for k, v in value.items()} if isinstance(value, dict) else {}
         except (OSError, ValueError):
             return {}
+
+    def native_attempt_started(self, repository: str, number: int, head: str) -> bool:
+        # A pre-write receipt in the existing append-only ledger is a
+        # persistent uncertainty fence, including across process restarts.
+        # Do not treat a lost response as permission to repeat a write.
+        if not self.log.exists():
+            return False
+        try:
+            with self.log.open(encoding="utf-8") as handle:
+                for line in handle:
+                    entry = json.loads(line)
+                    if not isinstance(entry, dict):
+                        raise ValueError("invalid ledger entry")
+                    if (entry.get("repository"), entry.get("pr"), entry.get("head"), entry.get("action")) == (
+                        repository, number, head, "NATIVE_STACK_REQUEST_STARTED"
+                    ):
+                        return True
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("STACK_MERGE_BLOCKED:LEDGER_UNREADABLE") from exc
+        return False
 
     def record(self, entry: dict[str, Any]) -> bool:
         action = str(entry["action"])
@@ -899,7 +921,14 @@ def process(port: Port, ledger: Ledger | None, repo: str, summary: dict[str, Any
         return row
     try:
         if isinstance(port, GhPort):
-            port.merge_verified(repo, facts["number"], facts["head"], again["main_sha"], guard)
+            def before_native_submit() -> None:
+                if ledger is None:
+                    raise RuntimeError("STACK_MERGE_BLOCKED:LEDGER_REQUIRED")
+                if ledger.native_attempt_started(repo, facts["number"], facts["head"]):
+                    raise RuntimeError("STACK_MERGE_BLOCKED:PRIOR_REQUEST_REQUIRES_REOBSERVATION")
+                ledger.record(_entry(again, second, "NATIVE_STACK_REQUEST_STARTED"))
+            port.merge_verified(repo, facts["number"], facts["head"], again["main_sha"], guard,
+                                before_submit=before_native_submit)
         else:
             port.merge(repo, facts["number"], facts["head"])
         info = port.merged_info(repo, facts["number"])
