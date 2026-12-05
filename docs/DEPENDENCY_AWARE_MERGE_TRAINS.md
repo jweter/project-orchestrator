@@ -110,3 +110,27 @@ recomputes the proof and records that identity in the candidate commit.
 A local ten-slice Git-history regression exercises nine repeated reconciliation
 transitions and ten single-parent squash commits. This is not evidence of live
 GitHub publication or permission to bypass native verification.
+
+## Publication transaction and interruption recovery (fifth slice)
+
+The one-step publication contract is an extension point for the existing
+controller, not a new scheduler or queue. It re-observes live branch and PR
+identities separately, re-proves the locally staged candidate, and checks the
+existing authority both before verification and immediately before a write.
+Each call attempts at most one write: normal fast-forward or PR retarget.
+After a write it reads again, including after an interrupted response on the
+next call. A remote branch at the candidate SHA with lagging PR metadata is
+WAIT_PR_METADATA; never repeat the push on that evidence. Completed head and
+base alignment is PUBLISHED_REQUIRES_FRESH_GATES, not merge-ready.
+
+The port must provide expected-identity mutation and bind the existing owner,
+execution grant, repository and lane/lease authority. A transport unable to
+ensure these conditions must refuse. In particular, an unconditional GitHub
+PR base edit must not be treated as an atomic compare-and-set. No live adapter
+is enabled by this slice; the tests exercise an injected port. No force-push,
+branch deletion, promotion, merge, auto-merge or protection change is permitted.
+
+The controller integration must supply its real observation and mutation
+adapter, prove its concurrency behavior, and exercise recovery using an
+isolated authorized test PR before any production use. Fresh exact-head native
+preflight, CI and independent review remain mandatory after publication.
