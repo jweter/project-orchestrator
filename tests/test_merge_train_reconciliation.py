@@ -12,7 +12,7 @@ def git(repo, *args):
 
 
 def commit(repo, name, text):
-    (repo / name).write_text(text, encoding="utf-8")
+    (repo / name).write_bytes(text.encode("utf-8"))
     git(repo, "add", name)
     git(repo, "commit", "-m", name)
     return git(repo, "rev-parse", "HEAD")
