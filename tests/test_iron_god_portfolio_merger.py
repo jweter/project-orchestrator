@@ -781,3 +781,31 @@ def test_an_unsigned_or_forged_exception_grants_nothing_even_when_every_field_is
     (directory / pm.EXCEPTIONS_FILE).write_text(json.dumps(forged), encoding="utf-8")
     assert pm.load_exceptions(tmp_path, signed_by_owner) == [grant()]
     assert pm.load_exceptions(tmp_path) == []  # the real verifier: no owner key under tmp_path -> nothing is authority
+
+
+@pytest.mark.parametrize("changes", [
+    {"headRefOid": "d" * 40}, {"baseRefName": "other"},
+    {"statusCheckRollup": checks(conclusion="FAILURE")},
+])
+def test_promotion_revalidates_current_head_and_gates(tmp_path, changes):
+    port = FakePort()
+    port.pulls[REPO] = [FakePort.summary(isDraft=True)]
+    port.on_relist = lambda p: p.pulls[REPO][0].update(**changes)
+    (row,) = run(tmp_path, port)
+    assert not row["promoted"]
+    assert not any(c[0] == "ready" for c in port.calls)
+
+
+def test_native_request_intent_survives_controller_restart(tmp_path):
+    first = pm.Ledger(tmp_path)
+    assert not first.native_attempt_started(REPO, 7, HEAD)
+    first.record({"repository": REPO, "pr": 7, "head": HEAD,
+                  "action": "NATIVE_STACK_REQUEST_STARTED", "reasons": []})
+    second = pm.Ledger(tmp_path)
+    assert second.native_attempt_started(REPO, 7, HEAD)
+    assert not second.native_attempt_started(REPO, 7, "f" * 40)
+    assert not second.native_attempt_started(REPO, 8, HEAD)
+    with second.log.open("a", encoding="utf-8") as handle:
+        handle.write("malformed\\n")
+    with pytest.raises(RuntimeError, match="LEDGER_UNREADABLE"):
+        second.native_attempt_started(REPO, 8, HEAD)
