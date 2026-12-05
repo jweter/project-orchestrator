@@ -48,6 +48,7 @@ def stage(repo: Path, evidence: Reconciliation, *, guard: Callable[[], bool],
     message = (
         f"Reconcile stack child #{evidence.child} after parent #{evidence.parent}\n\n"
         f"Child head: {evidence.child_head}\n"
+        f"Historical base: {evidence.historical_base}\n"
         f"Main head: {evidence.main_head}\n"
         f"Child delta SHA256: {evidence.delta_sha256}\n"
     ).encode()
