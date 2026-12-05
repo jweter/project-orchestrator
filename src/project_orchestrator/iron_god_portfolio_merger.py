@@ -41,6 +41,7 @@ from .iron_god_capable_builder import GRAPH_PATH
 from .iron_god_roadmap_progress import TITLE_PREFIX as PROGRESS_TITLE_PREFIX
 from .iron_god_roadmap_refill import DEFAULT_FORBIDDEN, PLANNING_SLICE, _matches, id_prefix, item_id
 from .state_io import atomic_json
+from .native_stack_merge import merge_verified as merge_verified_transport
 
 POLICY_VERSION = "portfolio-merger/1"
 
@@ -664,6 +665,13 @@ class GhPort:
     def merge(self, repo: str, number: int, head: str) -> None:
         self._gh(["pr", "merge", str(number), "--repo", repo, "--squash", "--match-head-commit", head])
 
+    def merge_verified(self, repo: str, number: int, head: str, base: str,
+                       guard: Callable[[], str | None] | None) -> None:
+        if repo not in PORTFOLIO_REPOS:
+            raise RuntimeError("STACK_MERGE_BLOCKED:REPOSITORY_OUTSIDE_PORTFOLIO")
+        merge_verified_transport(self._gh, repo, number, head, base, guard,
+                                 ordinary_merge=lambda: self.merge(repo, number, head))
+
     # The scope gate runs with a read-only token that cannot read checks or commit statuses, and GitHub fails the whole
     # request when one requested field is not permitted. It judges authorization only, so it asks for no verification data.
     SCOPE_FIELDS = "number,title,isDraft,headRefOid,baseRefName,author,createdAt,state"
@@ -875,7 +883,10 @@ def process(port: Port, ledger: Ledger | None, repo: str, summary: dict[str, Any
             ledger.record(_entry(again, second, second.action))
         return row
     try:
-        port.merge(repo, facts["number"], facts["head"])
+        if isinstance(port, GhPort):
+            port.merge_verified(repo, facts["number"], facts["head"], again["main_sha"], guard)
+        else:
+            port.merge(repo, facts["number"], facts["head"])
         info = port.merged_info(repo, facts["number"])
     except RuntimeError as exc:
         row["decision"] = "MERGE_FAILED"
