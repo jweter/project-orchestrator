@@ -33,3 +33,28 @@ path, description, evidence) and tests (command, result, evidence). Missing
 coverage, failed/unrun tests and findings cannot produce a clean candidate.
 Even a clean candidate is unverified advisory evidence, not an authenticated
 review or approval. Never treat the claimed reviewer identity as trusted.
+
+
+## Historical benchmark (advisory)
+
+The evaluator-held corpus in `scripts/independent_review_cases.json` records
+five historical P2 defects and the verified immediate before/after commit
+identities of their repair commits. Sources are the original GitHub findings.
+Do not show the answer key, repair commits, or review comments to the reviewer
+during a blinded run. Supply separately isolated exact-commit source context
+and the actual change under review; randomize order and blind pair labels.
+The evaluator should retain immutable original reviewer outputs, record elapsed
+time and resource measurements separately, and adjudicate each target as
+detected or not detected with evidence. An after case is negative only for its
+named repaired defect; unrelated valid findings are not false positives.
+
+`python -m scripts.independent_review_benchmark batch.json` accepts schema
+version 1, the SHA-256 of the canonical JSON corpus (sorted keys, compact
+separators, UTF-8), distinct reviewer and adjudicator claims, and observations
+with case_id, side, commit_sha, target_detected (boolean) and evidence. Missing,
+duplicate or stale observations cannot produce a complete score. Scores are
+descriptive; the five pairs are a small convenience sample of P2 findings,
+not a representative qualification set, and identity claims are unverified.
+No reviewer execution, approval, acceptance threshold or policy activation is
+implemented here. Real independent review, a broader held-out corpus including
+critical defects, and separately approved acceptance criteria remain required.
