@@ -29,7 +29,7 @@ from .scheduler_policy import scheduler_context
 from .regression_prevention import build_prevention_plan
 from .repair import build_repair_plan, execute_repair_plan, load_control_plane
 from .risk_predictor import build_pre_change_risk_profile
-from .self_improvement import build_fix_it_ci_plan, build_self_improvement_proposals
+from .self_improvement import build_fix_it_ci_plan, build_self_improvement_proposals, collect_ci_experiment_trials
 from .scheduler_report import build_scheduler_executive_report
 from .specialist_lanes import build_lane_plan, validate_lane_result
 from .steward import assess_machine_health
@@ -378,6 +378,13 @@ def fix_it_ci_plan(repository: str, run_ids: list[int], target_seconds: int) -> 
     return 0
 
 
+def fix_it_ci_collect(request_path: Path) -> int:
+    request = json.loads(request_path.read_text(encoding="utf-8"))
+    result = collect_ci_experiment_trials(UrllibGitHubTransport.from_environment(), request)
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
 def process_experiment_create(proposal_path: Path, target_metrics: list[str], baseline_refs: list[str]) -> int:
     proposal = json.loads(proposal_path.read_text(encoding="utf-8"))
     store = load_process_experiment_store(DEFAULT_PROCESS_EXPERIMENTS)
@@ -635,6 +642,8 @@ def main(argv: list[str] | None = None) -> int:
     fix_it_parser.add_argument("--repository", choices=sorted(COLLECTIBLE_REPOSITORIES), required=True)
     fix_it_parser.add_argument("--run", action="append", dest="run_ids", type=int, required=True)
     fix_it_parser.add_argument("--target-seconds", type=int, default=300)
+    fix_it_collect_parser = sub.add_parser("fix-it-ci-collect")
+    fix_it_collect_parser.add_argument("request", type=Path)
     process_create_parser = sub.add_parser("process-experiment-create")
     process_create_parser.add_argument("proposal", type=Path)
     process_create_parser.add_argument("--target-metric", action="append", dest="target_metrics", required=True)
@@ -745,6 +754,8 @@ def main(argv: list[str] | None = None) -> int:
         return self_improvement_plan(args.events, args.minimum_recurrence)
     if args.command == "fix-it-ci-plan":
         return fix_it_ci_plan(args.repository, args.run_ids, args.target_seconds)
+    if args.command == "fix-it-ci-collect":
+        return fix_it_ci_collect(args.request)
     if args.command == "process-experiment-create":
         return process_experiment_create(args.proposal, args.target_metrics, args.baseline_refs)
     if args.command == "process-experiment-activate":
