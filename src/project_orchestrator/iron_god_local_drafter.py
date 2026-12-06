@@ -41,7 +41,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .iron_god_local_model import is_memory_wait
+from .iron_god_local_model import OllamaClient, bare_name, is_memory_wait, require_installed_model
 from . import iron_god_roadmap_refill as refill
 from .state_io import atomic_json
 
@@ -174,6 +174,47 @@ def _refused_for_released_name(lane_root: Path, row: dict[str, Any]) -> bool:
 def spent_attempts(lane_root: Path, rows: list[dict[str, Any]]) -> int:
     """Draft jobs that count against MAX_ATTEMPTS: not an owner takeover, not a refusal for a since-released name."""
     return sum(1 for row in rows if not _interrupted(row) and not _refused_for_released_name(lane_root, row))
+
+
+# Exact legacy Windows refusal, recorded by the local draft author before a plan exists.
+_OLLAMA_REFUSAL = "ConnectionRefusedError: [WinError 10061] No connection could be made because the target machine actively refused it"
+
+
+def _preplan_ollama_refusal(lane_root: Path, row: dict[str, Any]) -> bool:
+    if row.get("stage") != "FAILED" or row.get("reason") != _OLLAMA_REFUSAL:
+        return False
+    try:
+        path = lane_root / RESULTS / f"{row['id']}.a{int(row['attempt'])}.json"
+        if Path(row["result"]).resolve() != path.resolve():
+            return False
+        result = json.loads(path.read_text(encoding="utf-8"))
+        return (isinstance(result, dict) and result.get("ok") is False
+                and result.get("id") == row["id"] and result.get("base") == row.get("base")
+                and result.get("reason") == _OLLAMA_REFUSAL
+                and "plan" not in result and "validated" not in result)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _local_endpoint_ready() -> bool:
+    client = OllamaClient()
+    if (client.host, client.port) != ("127.0.0.1", 11434):
+        return False
+    try:
+        require_installed_model(client, bare_name(None))
+    except OSError:
+        return False
+    return True
+
+
+def outage_recovery_available(lane_root: Path, rows: list[dict[str, Any]], spent: int) -> bool:
+    """One extra Level 1 draft after verified pre-plan outages; no reset of genuine failures."""
+    if spent != MAX_ATTEMPTS or any(row.get("outage_recovery") for row in rows):
+        return False
+    charged = [row for row in rows if not _interrupted(row) and not _refused_for_released_name(lane_root, row)]
+    return (len(charged) == MAX_ATTEMPTS
+            and all(_preplan_ollama_refusal(lane_root, row) for row in charged)
+            and _local_endpoint_ready())
 
 
 def _job_path(lane_root: Path, ident: str, attempt: int) -> Path:
@@ -615,9 +656,13 @@ def advance(lane_root: Path, requests: list[dict[str, Any]], clone: Path, base: 
         spent = spent_attempts(lane_root, rows)
         if attempt - spent >= MAX_INTERRUPTIONS:  # also bounds attempts voided by a released name
             continue
+        recovery = False
         if spent >= (1 if request.get("capability_level") == DIRECTED_LEVEL else MAX_ATTEMPTS):
-            # a directed draft is assembled mechanically: running it again would only repeat the verdict
-            continue  # two local attempts failed or were rejected: a stronger builder or a human decides next
+            # Only a Level 1 model draft can have this pre-plan environment failure.
+            recovery = (request.get("capability_level") == SUPPORTED_LEVEL
+                        and outage_recovery_available(lane_root, rows, spent))
+            if not recovery:
+                continue
         lease = reserve() if reserve is not None else None
         if reserve is not None and lease is None:
             continue  # the shared local model is in use
@@ -641,7 +686,7 @@ def advance(lane_root: Path, requests: list[dict[str, Any]], clone: Path, base: 
         atomic_json(_job_path(lane_root, request["id"], attempt),
                     {"id": request["id"], "repository": request["repository"], "attempt": attempt, "stage": "DRAFTING",
                      "started_at": now(), "pid": pid, "result": str(result), "request_file": str(request_file),
-                     "base": base, "lease_id": lease})
+                     "base": base, "lease_id": lease, "outage_recovery": recovery})
         outcomes.append({"id": request["id"], "status": "STARTED", "attempt": attempt,
                          "repository": request["repository"]})
         break  # one local-model job at a time

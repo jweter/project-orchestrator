@@ -1098,3 +1098,50 @@ def test_the_builder_is_shown_the_newest_failures_when_a_slice_has_failed_in_mor
     draft = drafter.plan_to_draft(request, GOOD_PLAN, validated_good(world, request))
 
     assert draft["build"]["avoid"] == ["ValueError: second", "KeyError: newest"]
+
+
+def _outage_attempts(world, request, spawner, *, reason=drafter._OLLAMA_REFUSAL, include_plan=False):
+    for _ in range(drafter.MAX_ATTEMPTS):
+        drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner)
+        for job in (world["lane"] / drafter.JOBS).glob("*.json"):
+            row = json.loads(job.read_text(encoding="utf-8"))
+            if row["stage"] == "DRAFTING":
+                result = {"ok": False, "id": row["id"], "base": row["base"], "reason": reason}
+                if include_plan:
+                    result["plan"] = {}
+                path = Path(row["result"])
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(result), encoding="utf-8")
+        drafter.harvest(world["lane"])
+
+
+def test_recovered_ollama_unlocks_one_exhausted_draft_without_rewriting_history(world, monkeypatch):
+    request = request_of(world)
+    spawner = Spawner()
+    monkeypatch.setattr(drafter, "_local_endpoint_ready", lambda: False)
+    _outage_attempts(world, request, spawner)
+    originals = {p: p.read_bytes() for p in (world["lane"] / drafter.JOBS).glob("*.json")}
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner) == []
+    monkeypatch.setattr(drafter, "_local_endpoint_ready", lambda: True)
+    # A current owner/lease admission still has to permit the recovery attempt.
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner,
+                           reserve=lambda: None) == []
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner)[0]["status"] == "STARTED"
+    assert all(p.read_bytes() == data for p, data in originals.items())
+    _finish_pending(world, drafter._OLLAMA_REFUSAL)
+    drafter.harvest(world["lane"])
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner) == []
+    assert len(spawner.launched) == drafter.MAX_ATTEMPTS + 1
+
+
+@pytest.mark.parametrize("reason,include_plan", [
+    ("PlanRejected: real code failure", False),
+    (drafter._OLLAMA_REFUSAL, True),
+])
+def test_outage_recovery_does_not_refund_real_or_postplan_failures(world, monkeypatch, reason, include_plan):
+    request = request_of(world)
+    spawner = Spawner()
+    _outage_attempts(world, request, spawner, reason=reason, include_plan=include_plan)
+    monkeypatch.setattr(drafter, "_local_endpoint_ready", lambda: True)
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner) == []
+    assert len(spawner.launched) == drafter.MAX_ATTEMPTS
