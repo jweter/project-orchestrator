@@ -246,6 +246,7 @@ def _record_item_unlocked(lane_root: Path, item_id: str, *, packet_id: str, outc
     # memory brake cancelled, is refunded the same way (same bound).
     if outcome.startswith("ENVIRONMENT_FAILURE") and (
         "AUTHORITY_REVOKED" in outcome or _memory_wait(outcome) or outcome == LOCAL_OLLAMA_REFUSAL
+        or outcome.startswith("ENVIRONMENT_FAILURE: CORE_FIXTURE_DEPENDENCY_BLOCKED_BEFORE_BUILD:")
     ):
         environmental.append(packet_id)
     row["environment_packets"] = environmental

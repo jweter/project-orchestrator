@@ -824,7 +824,8 @@ def git_pin_reinstall_argv(python: str, pins: list[str]) -> tuple[str, ...] | No
             *git_pins)
 
 
-def repository_environment(worktree: Path, check: Callable[[], None]) -> dict[str, Any]:
+def repository_environment(worktree: Path, check: Callable[[], None], *,
+                           environment_dir: Path | None = None) -> dict[str, Any]:
     """A persistent installed environment per repository, shared by every turn's worktree.
 
     A fresh worktree has no virtualenv, so a Poetry or uv preflight would create an
@@ -833,13 +834,15 @@ def repository_environment(worktree: Path, check: Callable[[], None]) -> dict[st
     """
     import hashlib
 
-    common = _git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
-    clone = Path(common).parent
+    if environment_dir is None:
+        common = _git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+        clone = Path(common).parent
+        environment_dir = clone.parent / ".envs" / clone.name
     kind = "poetry" if (worktree / "poetry.lock").is_file() else "uv" if (worktree / "uv.lock").is_file() else None
     record: dict[str, Any] = {"kind": kind or "system", "overrides": {}, "python": sys.executable}
     if kind is None:
         return record
-    envdir = clone.parent / ".envs" / clone.name
+    envdir = environment_dir
     scripts = envdir / ("Scripts" if os.name == "nt" else "bin")
     python = scripts / ("python.exe" if os.name == "nt" else "python")
     digest = hashlib.sha256(ENV_RECIPE.encode() + b"".join(
@@ -892,6 +895,131 @@ def repository_environment(worktree: Path, check: Callable[[], None]) -> dict[st
     return record
 
 
+CORE_FIXTURE_TESTS = ("tests/test_online_research_live_fixture.py", "tests/test_online_evidence_live_fixture.py")
+CORE_FIXTURE_COMMANDS = ("online-evidence-fixture-server", "online-research", "online-evidence-validate")
+
+
+def core_fixture_required(worktree: Path) -> bool:
+    """Only repositories with the real cross-repository fixture contract need Core's CLI."""
+    return any((worktree / name).is_file() for name in CORE_FIXTURE_TESTS)
+
+
+def core_fixture_dependency_problem(worktree: Path, env: dict[str, str],
+                                    check: Callable[[], None]) -> str | None:
+    """Probe the same PATH and CLI capabilities the real integration tests will use.
+
+    No installs, version changes, network retrieval, or test skips. A known
+    environment problem is not evidence that an implementation is defective.
+    """
+    import shutil
+    import subprocess
+
+    if not core_fixture_required(worktree):
+        return None
+    check()
+    executable = shutil.which("ke", path=env.get("PATH", ""))
+    if executable is None:
+        return "CORE_CLI_MISSING: the real Core integration fixture requires ke on PATH"
+    for command in CORE_FIXTURE_COMMANDS:
+        check()
+        try:
+            result = NativeWindowsRuntime().execute_supervised(
+                RuntimeRequest((executable, command, "--help"), worktree, env, 30), check, interval=0.2,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return f"CORE_CLI_PROBE_FAILED: {command}: {type(exc).__name__}: {str(exc)[:180]}"
+        if result.returncode != 0:
+            detail = _tail((result.stderr or "") + (result.stdout or ""))[-300:]
+            return f"CORE_CLI_COMMAND_UNAVAILABLE: {command} (exit {result.returncode}): {detail}"
+    return None
+
+
+def prepare_core_fixture_environment(worktree: Path, env: dict[str, str], scratch: Path,
+                                     check: Callable[[], None]) -> tuple[dict[str, str], str | None]:
+    """Use the approved sibling Core origin/main snapshot, never an ambient CLI.
+
+    CI uses Core main for these integration contracts. Record the precise
+    locally synchronized commit and use its lock recipe in a consumer-specific
+    environment, not the shared Core or consumer environment. Source and
+    launcher files are disposable, with no global PATH changes.
+    """
+    import shutil
+    import subprocess
+    import tarfile
+    import tomllib
+
+    if not core_fixture_required(worktree):
+        return env, None
+    check()
+
+    def git_value(tree: Path, *args: str) -> str:
+        result = _git(tree, *args)
+        if result.returncode != 0:
+            raise RuntimeError("CORE_FIXTURE_GIT_UNAVAILABLE: " + args[0])
+        return result.stdout.strip()
+
+    common = Path(git_value(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    consumer = common.parent
+    if consumer.name not in {"knowledge-engine-ai", "knowledge-engine-web"}:
+        raise RuntimeError("CORE_FIXTURE_CONSUMER_NOT_REGISTERED")
+    core = consumer.parent / "knowledge-engine-core"
+    origin = git_value(core, "remote", "get-url", "origin")
+    if origin not in {"https://github.com/jweter/knowledge-engine-core.git",
+                      "https://github.com/jweter/knowledge-engine-core"}:
+        raise RuntimeError("CORE_FIXTURE_ORIGIN_MISMATCH")
+    head = git_value(core, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+    if re.fullmatch(r"[0-9a-f]{40}", head) is None:
+        raise RuntimeError("CORE_FIXTURE_HEAD_UNVERIFIED")
+    scratch.mkdir(parents=True, exist_ok=True)
+    source = scratch / "source"
+    source.mkdir()
+    archive = scratch / "core.tar"
+    try:
+        check()
+        subprocess.run(["git", "-C", str(core), "archive", "--format=tar", f"--output={archive}", head,
+                        "knowledge_engine", "pyproject.toml", "poetry.lock"], check=True, timeout=120,
+                       capture_output=True)
+        check()
+        with tarfile.open(archive, "r:") as tar:
+            tar.extractall(source, filter="data")
+    except (OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
+        raise RuntimeError(f"CORE_FIXTURE_SNAPSHOT_FAILED: {type(exc).__name__}") from exc
+    finally:
+        archive.unlink(missing_ok=True)
+    entry = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8")).get(
+        "tool", {}).get("poetry", {}).get("scripts", {}).get("ke")
+    if entry != "knowledge_engine.command_surface:app":
+        raise RuntimeError("CORE_FIXTURE_ENTRYPOINT_UNVERIFIED")
+    check()
+    dependency_dir = consumer.parent / ".envs" / f"{consumer.name}-core-fixture"
+    dependency = repository_environment(source, check, environment_dir=dependency_dir)
+    launcher = scratch / "bin"
+    launcher.mkdir()
+    # Generate a normal console launcher using the venv's pip, not a shell
+    # shim interpolating arguments. -I ignores ambient Python paths.
+    script = """import sys
+from pip._vendor.distlib.scripts import ScriptMaker
+m = ScriptMaker(None, sys.argv[1])
+m.executable = sys.executable
+m.variants = {''}
+m.clobber = True
+m.script_template = ('import sys\\nsys.path.insert(0, ' + repr(sys.argv[2]) + ')\\n'
+                     'from %(module)s import %(import_name)s\\n'
+                     'if __name__ == "__main__":\\n    sys.exit(%(func)s())\\n')
+m.make('ke = knowledge_engine.command_surface:app', options={'interpreter_args': ['-I']})
+"""
+    result = NativeWindowsRuntime().execute_supervised(
+        RuntimeRequest((dependency["python"], "-I", "-c", script, str(launcher), str(source)),
+                       source, private_temp_env({**env, **dependency["overrides"]}, scratch), 60),
+        check, interval=0.2,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("CORE_FIXTURE_LAUNCHER_FAILED: " + _tail((result.stderr or "") + (result.stdout or ""))[-300:])
+    if shutil.which("ke", path=str(launcher)) is None:
+        raise RuntimeError("CORE_FIXTURE_LAUNCHER_MISSING")
+    return {**env, "PATH": str(launcher) + os.pathsep + env.get("PATH", "")}, head
+
+
 def production_preflight(worktree: Path, check: Callable[[], None], timeout: int) -> dict[str, Any]:
     temp = temp_dir(worktree.parent / f"{worktree.name}.tmp")
     try:
@@ -906,6 +1034,17 @@ def production_preflight(worktree: Path, check: Callable[[], None], timeout: int
                             "PYTHONPATH": os.pathsep.join([str(worktree / "src"), str(worktree),
                                                            os.environ.get("PYTHONPATH", "")])}, temp)
     try:
+        try:
+            env, core_head = prepare_core_fixture_environment(worktree, env, temp / "core-fixture", check)
+            dependency_problem = core_fixture_dependency_problem(worktree, env, check)
+        except (OSError, ValueError, RuntimeError) as exc:
+            if "EXECUTION_AUTHORITY_REVOKED" in str(exc):
+                raise
+            dependency_problem = f"CORE_FIXTURE_PROVISIONING_FAILED: {str(exc)[:300]}"
+            core_head = None
+        if dependency_problem is not None:
+            return {"command": "probe Core fixture dependency", "returncode": None, "ok": False,
+                    "environment": "DEPENDENCY_BLOCKED", "output_tail": dependency_problem}
         result = NativeWindowsRuntime().execute_supervised(
             RuntimeRequest((environment["python"], *PREFLIGHT_COMMAND), worktree, env, timeout), check, interval=2.0,
         )
@@ -913,6 +1052,8 @@ def production_preflight(worktree: Path, check: Callable[[], None], timeout: int
             "command": "python engineering/preflight.py", "returncode": result.returncode,
             "ok": result.returncode == 0, "environment": f"{environment['kind']}:{environment.get('status', '-')}",
             "output_tail": _tail((result.stdout or "") + "\n" + (result.stderr or ""))}
+        if core_head is not None:
+            record["core_fixture_head"] = core_head
         if result.returncode != 0:
             record["baseline"] = baseline_after_failure(worktree, env, check)
             if record["baseline"]["ok"]:
@@ -1014,6 +1155,28 @@ def execute_product_packet(
     def check() -> None:
         if not authority():
             raise RuntimeError("EXECUTION_AUTHORITY_REVOKED")
+
+    # Detect a broken external fixture dependency before consuming local model work.
+    if core_fixture_required(worktree):
+        dependency_temp = temp_dir(worktree.parent / f"{worktree.name}.core-fixture.tmp")
+        try:
+            check()
+            environment = repository_environment(worktree, check)
+            env = {**os.environ, **environment["overrides"], **PREFLIGHT_CONSOLE,
+                   "PYTHONPATH": os.pathsep.join([str(worktree / "src"), str(worktree),
+                                                  os.environ.get("PYTHONPATH", "")])}
+            env, core_head = prepare_core_fixture_environment(worktree, env, dependency_temp, check)
+            problem = core_fixture_dependency_problem(worktree, env, check)
+            if core_head is not None:
+                handback["core_fixture_head"] = core_head
+        except (OSError, ValueError, RuntimeError) as exc:
+            if "EXECUTION_AUTHORITY_REVOKED" in str(exc):
+                return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_BEFORE_BUILD")
+            problem = f"CORE_FIXTURE_PROVISIONING_FAILED: {str(exc)[:300]}"
+        finally:
+            remove_tree(dependency_temp)
+        if problem is not None:
+            return finish("ENVIRONMENT_FAILURE", f"CORE_FIXTURE_DEPENDENCY_BLOCKED_BEFORE_BUILD: {problem}")
 
     repair = packet.get("repair")
     if repair:  # a bounded review repair of an open pull request's module, on its exact head
@@ -1256,6 +1419,8 @@ def commit_and_verify(packet: dict[str, Any], worktree: Path, base: str, changed
             return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_DURING_PREFLIGHT")
         return finish("ENVIRONMENT_FAILURE", f"PREFLIGHT_FAILED_TO_RUN: {str(exc)[:300]}")
     handback["verification"] = [quick, result]
+    if not result["ok"] and result.get("environment") == "DEPENDENCY_BLOCKED":
+        return finish("ENVIRONMENT_FAILURE", f"CORE_FIXTURE_DEPENDENCY_BLOCKED: {result.get('output_tail', '')}")
     if result["ok"] and result.get("baseline_match"):
         return finish("PASS", "canonical preflight matched the base commit: only failures already present at the base")
     return finish("PASS" if result["ok"] else "FAIL",
