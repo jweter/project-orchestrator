@@ -716,3 +716,20 @@ def test_unpersisted_godot_status_cannot_claim_graph_progress(world):
     assert progress.completed_slices(
         REPO, payload, [], {"items": {}}, pubs, world["lane"],
     ) == []
+
+
+@pytest.mark.parametrize(("head", "reason"), [
+    ("a" * 40, "PREFLIGHT_DEPENDENCY_BLOCKED"),
+    ("b" * 40, "PREFLIGHT_FAILED"),
+])
+def test_dependency_blocked_progress_receipt_never_authorizes_publication(tmp_path: Path, head: str,
+                                                                    reason: str) -> None:
+    result = tmp_path / "verdict.json"
+    result.write_text(json.dumps({"head": head, "ok": False, "environment": "DEPENDENCY_BLOCKED",
+                                  "output_tail": "CORE_CLI_MISSING: ke"}), encoding="utf-8")
+    job = {"branch": "iron-god/progress/test", "commit_sha": "a" * 40,
+           "result": str(result), "stage": "VERIFYING", "lease_id": "test-lease"}
+    released: list[str] = []
+    outcome = progress.settle_verification(tmp_path, job, now=lambda: 1.0, release=released.append)
+    assert outcome is not None and outcome["status"] == "BLOCKED" and outcome["reason"] == reason
+    assert job["stage"] == "FAILED" and released == ["test-lease"]

@@ -113,3 +113,19 @@ def test_an_uppercase_failed_marker_without_a_traceback_is_found() -> None:
 
     assert kept.startswith(early[:40]) or early in kept
     assert kept.endswith("1 failed, 8699 passed")
+
+
+def test_dependency_blocker_receipt_is_bound_to_verified_head(tmp_path: Path) -> None:
+    def preflight(*_args):
+        return {"ok": False, "returncode": None, "environment": "DEPENDENCY_BLOCKED",
+                "output_tail": "CORE_CLI_MISSING: ke"}
+
+    result = result_of(tmp_path, preflight=preflight, authority=lambda: True)
+    assert result["ok"] is False and result["environment"] == "DEPENDENCY_BLOCKED"
+    assert result["head"] == "a" * 40
+    assert result["output_tail"] == "CORE_CLI_MISSING: ke"
+    heads = iter(["a" * 40, "b" * 40])
+    moved = result_of(tmp_path, preflight=preflight, authority=lambda: True,
+                      head=lambda _tree: next(heads))
+    assert moved["ok"] is False and "HEAD MOVED" in moved["output_tail"]
+    assert "environment" not in moved
