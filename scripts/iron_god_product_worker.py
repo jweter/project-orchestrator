@@ -44,7 +44,7 @@ from project_orchestrator.execution_authority import evaluate_execution_authorit
 from project_orchestrator.execution_runtime import NativeWindowsRuntime, RuntimeRequest  # noqa: E402
 from project_orchestrator.iron_god_calibration import remove_tree  # noqa: E402
 from project_orchestrator import iron_god_execution_status as execution_status  # noqa: E402
-from project_orchestrator.iron_god_local_model import default_ollama_model  # noqa: E402
+from project_orchestrator.iron_god_local_model import ModelCancelled, default_ollama_model  # noqa: E402
 from project_orchestrator.iron_god_temp import temp_dir  # noqa: E402
 from scripts.iron_god_canon_worker import (  # noqa: E402
     _git,
@@ -1222,6 +1222,10 @@ def execute_product_packet(
             if "directed" not in handback:
                 return finish("ENVIRONMENT_FAILURE", "LOCAL_OLLAMA_REFUSED_BEFORE_FIRST_MODEL_REPLY")
             return finish("ENVIRONMENT_FAILURE", "DIRECTED_SLICE_FAILED_TO_RUN: LOCAL_OLLAMA_REFUSED_AFTER_MODEL_REPLY")
+        except ModelCancelled as exc:
+            if "EXECUTION_AUTHORITY_REVOKED" in str(exc):
+                return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_DURING_DIRECTED_SLICE")
+            return finish("ENVIRONMENT_FAILURE", f"DIRECTED_SLICE_CANCELLED: {str(exc)[:300]}")
         except RuntimeError as exc:
             if "EXECUTION_AUTHORITY_REVOKED" in str(exc):
                 return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_DURING_DIRECTED_SLICE")
@@ -1250,6 +1254,10 @@ def execute_product_packet(
             prefix = "BACKLOG_SLICE_INVALID" if approved else "PLAN_REJECTED"
             return finish("FAIL", f"{prefix}: {' | '.join(rejections)}"[:400])
         handback["plan_rejections"] = rejections
+    except ModelCancelled as exc:
+        if "EXECUTION_AUTHORITY_REVOKED" in str(exc):
+            return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_DURING_PLANNING")
+        return finish("ENVIRONMENT_FAILURE", f"PLANNER_CANCELLED: {str(exc)[:300]}")
     except RuntimeError as exc:
         if "EXECUTION_AUTHORITY_REVOKED" in str(exc):
             return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_DURING_PLANNING")
