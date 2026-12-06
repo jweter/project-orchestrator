@@ -49,3 +49,15 @@ def test_large_untracked_file_fails_closed(tmp_path):
         fh.truncate(10*1024*1024+1)
     evidence=supervisor.preserved_work_evidence(tmp_path,base)
     assert evidence["capture_status"]=="UNTRACKED_FILE_TOO_LARGE"
+
+def test_builder_artifact_only_does_not_match_filename_prefix_or_symlink():
+    from project_orchestrator.workspace_recovery import builder_artifacts_only
+    evidence = {"capture_status": "CAPTURED", "diff_bytes": 0, "changed_paths": [],
+                "untracked": [{"path": ".aider.chat.history.md", "kind": "file"}]}
+    assert builder_artifacts_only(evidence)
+    evidence["untracked"][0]["path"] = ".aider.chat.history.md-product.py"
+    assert not builder_artifacts_only(evidence)
+    evidence["untracked"][0]["path"] = ".aider.tags.cache.v4/../product.py"
+    assert not builder_artifacts_only(evidence)
+    evidence["untracked"][0] = {"path": ".aider.input.history", "kind": "symlink"}
+    assert not builder_artifacts_only(evidence)
