@@ -13,7 +13,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  shards:
+    name: Windows tests (${{ matrix.index }})
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [0, 1, 2, 3]
     runs-on: windows-latest
     # Iron God runs only on Windows (DPAPI owner control, job objects, msvcrt locks);
     # verify it on the platform it actually runs on.
@@ -43,8 +48,42 @@ jobs:
           node-version: "24"
       - run: python -m pip install -e ".[dev,mcp]"
       - run: python engineering/validate_control_plane.py
+        if: matrix.index == 0
       - run: python engineering/validate_portfolio.py
+        if: matrix.index == 0
       - run: python -m ruff check src scripts engineering tests
+        if: matrix.index == 0
       - run: python -m mypy
-      - run: python -m pytest -q
+        if: matrix.index == 0
+      - name: Run full collection shard and report slowest tests
+        run: python engineering/run_ci_shard.py run --count 4 --index ${{ matrix.index }} --receipt ci-receipts/shard-${{ matrix.index }}.json
       - run: project-orchestrator validate
+        if: matrix.index == 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-shard-${{ matrix.index }}
+          path: ci-receipts/shard-${{ matrix.index }}.json
+          if-no-files-found: error
+
+  # Preserve the existing required status context "test". A failed, skipped,
+  # or cancelled shard must never turn this aggregate into a skipped success.
+  test:
+    if: always()
+    needs: shards
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every Windows shard to succeed
+        if: needs.shards.result != 'success'
+        run: exit 1
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "pytest>=9.0"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ci-shard-*
+          path: ci-receipts
+          merge-multiple: true
+      - name: Verify identical collection and exact full coverage
+        run: python engineering/run_ci_shard.py verify --count 4 --directory ci-receipts
