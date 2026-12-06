@@ -50,6 +50,7 @@ from .iron_god_duplicate_suppression import SUPPRESSED, suppress_duplicate_work
 from .iron_god_slice_decomposition import DECOMPOSED, DIRECTION_REQUIRED, decompose_capability
 from .iron_god_slicespec_generator import SliceSpecInputs, generate_slice_spec
 from .state_io import atomic_json
+from .roadmap_clarification import explain_rows
 
 ORIGIN = "roadmap-derived"
 STORE = "roadmap-refill.json"
@@ -898,6 +899,8 @@ def refill_repository(lane_root: Path, state_root: Path, repository: str, clone:
     report["local_requests"] = [request for request in derived["requests"] if request["route"]["builder"] == LOCAL]
     report["direction_required"], report["skipped"] = derived["direction_required"], derived["skipped"]
     report["requests"] = [request["id"] for request in derived["requests"]]
+    report["clarifications"] = explain_rows(repository, head, source, payload,
+                                             report["direction_required"], report["requests"])
     try:
         attach_failure_evidence(lane_root, state, derived["requests"])
     except Exception:  # evidence helps the next attempt; never a reason to stop planning
@@ -911,7 +914,8 @@ def refill_repository(lane_root: Path, state_root: Path, repository: str, clone:
                                      head=head, changed_since=changed_since, max_level=max_level, source=source))
 
     def record(store: dict[str, Any]) -> None:
-        store["checked"][repository] = {"at": _now(), "head": head}
+        store["checked"][repository] = {"at": _now(), "head": head,
+                                         "clarifications": report["clarifications"]}
         recent = store["ledger"][-100:]
         for ident in report["requests"]:
             if not any(e["kind"] == "GENERATED" and e["id"] == ident and e["detail"].get("head") == head for e in recent):
@@ -1008,6 +1012,20 @@ def request_status(lane_root: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def current_clarifications(lane_root: Path) -> list[dict[str, Any]]:
+    """Latest recorded refill snapshot, not historical ledger questions."""
+    rows = []
+    for repository, check in sorted(load_store(lane_root)["checked"].items()):
+        if not isinstance(check, dict) or not isinstance(check.get("clarifications"), list):
+            continue
+        for row in check["clarifications"]:
+            if (isinstance(row, dict) and row.get("repository") == repository
+                    and row.get("exact_head") == check.get("head")):
+                rows.append({**row, "observed_at": check.get("at"),
+                             "freshness": "LATEST_RECORDED_REFILL_NOT_LIVE_HEAD"})
+    return rows
+
+
 def summarize(report: dict[str, Any]) -> str:
     return (f"requests {len(report['requests'])}; admitted {len(report['admitted'])}; rejected {len(report['rejected'])}; "
             f"capability blockers {len(report['blocked'])}; direction required {len(report['direction_required'])}; "
@@ -1024,6 +1042,7 @@ def main(argv: list[str] | None = None) -> int:
     directory = Path(args.lane_root) / REQUESTS
     requests = sorted(directory.glob("*.json")) if directory.is_dir() else []
     print(json.dumps({"requests": [p.stem for p in requests], "admitted": [i["id"] for i in store["items"]],
+                      "clarifications": current_clarifications(args.lane_root),
                       "ledger": store["ledger"][-20:]}, indent=2))
     return 0
 
