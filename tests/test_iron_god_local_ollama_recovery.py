@@ -176,3 +176,55 @@ def test_late_refusal_cannot_overwrite_newer_worker_outcome(tmp_path):
         after = backlog.record_item(tmp_path, item["id"], packet_id="P1", outcome=backlog.LOCAL_OLLAMA_REFUSAL)
         assert after == before
         assert backlog.load_state(tmp_path)["items"][item["id"]] == before
+
+
+def test_dependency_outage_cooldown_and_replay_are_bounded(tmp_path, monkeypatch):
+    item = approved_directed_item()
+    failure = backlog.CORE_DEPENDENCY_BLOCK + " CORE_CLI_MISSING: ke"
+    old = (datetime.now(UTC) - timedelta(seconds=backlog.CORE_DEPENDENCY_RETRY_COOLDOWN_SECONDS + 2)).isoformat()
+    monkeypatch.setattr(backlog, "_now", lambda: old)
+    backlog.record_item(tmp_path, item["id"], packet_id="P1", outcome="DISPATCHED")
+    first = backlog.record_item(tmp_path, item["id"], packet_id="P1", outcome=failure)
+    assert first["attempts"] == 0 and first["environment_packets"] == ["P1"]
+    assert rejection(item, backlog.load_state(tmp_path)) is None
+    monkeypatch.setattr(backlog, "_now", lambda: datetime.now(UTC).isoformat())
+    # A replay with different diagnostic text must not change time or history.
+    replay = backlog.record_item(tmp_path, item["id"], packet_id="P1",
+                                 outcome=backlog.CORE_DEPENDENCY_BLOCK + " changed detail")
+    assert replay == first
+    backlog.record_item(tmp_path, item["id"], packet_id="P2", outcome="DISPATCHED")
+    second = backlog.record_item(tmp_path, item["id"], packet_id="P2", outcome=failure)
+    assert second["attempts"] == 0
+    assert rejection(item, backlog.load_state(tmp_path))[0] == "WAITING_FOR_CORE_DEPENDENCY"
+    state = backlog.load_state(tmp_path)
+    state["items"][item["id"]]["updated_at_utc"] = "invalid"
+    assert rejection(item, state)[0] == "CORE_DEPENDENCY_OUTAGE_TIME_UNVERIFIED"
+    state["items"][item["id"]]["updated_at_utc"] = old
+    assert rejection(item, state) is None
+    state["items"][item["id"]]["attempts"] = backlog.MAX_ITEM_ATTEMPTS
+    assert rejection(item, state)[0] == "ENVIRONMENT_ATTEMPTS_EXHAUSTED"
+
+
+def test_delayed_dependency_failure_does_not_overwrite_newer_or_completed_work(tmp_path):
+    item = approved_directed_item()
+    failure = backlog.CORE_DEPENDENCY_BLOCK + " CORE_CLI_MISSING"
+    backlog.record_item(tmp_path, item["id"], packet_id="P1", outcome="DISPATCHED")
+    backlog.record_item(tmp_path, item["id"], packet_id="P1", outcome=failure)
+    before = backlog.record_item(tmp_path, item["id"], packet_id="P2", outcome="DISPATCHED")
+    assert backlog.record_item(tmp_path, item["id"], packet_id="P1", outcome=failure) == before
+    before = backlog.record_item(tmp_path, item["id"], packet_id="P2", outcome="ACCEPTED_LOCAL")
+    assert backlog.record_item(tmp_path, item["id"], packet_id="P2", outcome=failure) == before
+    assert backlog.load_state(tmp_path)["items"][item["id"]] == before
+
+
+def test_dependency_cooldown_does_not_block_unrelated_work(tmp_path):
+    item = approved_directed_item()
+    alternative = {**item, "id": "AI-LOCAL-2"}
+    failure = backlog.CORE_DEPENDENCY_BLOCK + " stale CLI"
+    backlog.record_item(tmp_path, item["id"], packet_id="P1", outcome=failure)
+    state = backlog.load_state(tmp_path)
+    assert backlog.next_item([item, alternative], state, REPO, max_level=2) == alternative
+    # A post-build failure must still consume the real attempt.
+    row = backlog.record_item(tmp_path, alternative["id"], packet_id="P2",
+                              outcome="ENVIRONMENT_FAILURE: CORE_FIXTURE_DEPENDENCY_BLOCKED: after build")
+    assert row["attempts"] == 1 and not row["environment_packets"]
