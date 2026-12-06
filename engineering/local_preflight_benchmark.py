@@ -26,6 +26,7 @@ from engineering import local_preflight_qualification as q
 from engineering.ci_experiment_context import digest
 from engineering.local_preflight_config import QUALIFIED_CONFIG
 from project_orchestrator.execution_runtime import NativeWindowsRuntime, RuntimeRequest
+from project_orchestrator.state_io import atomic_json
 
 COUNTS = (2, 4, 8, 12, 16, 19, 20)
 REPETITIONS = 3
@@ -223,22 +224,60 @@ def run_series(head, counts, scratch, timeout_seconds, *, budget_seconds, progre
         raise ValueError("series scratch must be outside source checkout")
     scratch.mkdir(exist_ok=False)
     pairs = {}
-    for count in counts:
-        pairs[count] = []
-        for i in range(REPETITIONS):
-            arms = (1, count) if i % 2 == 0 else (count, 1)
-            results = {}
-            for arm in arms:
-                progress(f"Candidate {count}, pair {i + 1}/{REPETITIONS}, running {arm} workers")
-                remaining = int(deadline - time.monotonic())
-                if remaining < 1:
-                    raise RuntimeError("QUALIFICATION_SERIES_BUDGET_EXHAUSTED")
-                results[arm] = run_trial(head, arm, scratch / f"n{count}p{i}w{arm}",
-                                         min(timeout_seconds, remaining), progress=progress)
-            pairs[count].append((results[1], results[count]))
-    result = select_configuration(pairs)
-    with (scratch / "selection.json").open("x", encoding="utf-8") as out:
-        json.dump(result, out, indent=2, sort_keys=True)
+    skipped = []
+    completed = {}
+    current = None
+
+    def journal(status, reason=None):
+        atomic_json(scratch / "series-progress.json", {
+            "status": status, "head_sha": head, "requested_counts": list(counts),
+            "completed_pairs": dict(completed), "skipped_counts": list(skipped),
+            "current_trial": current, "reason": reason,
+            "authority": "BENCHMARK_ONLY_NOT_RELEASE_EVIDENCE",
+            "activation_authorized": False,
+        })
+
+    journal("RUNNING")
+    try:
+        for count in counts:
+            ram, disk = q._resources([q.ROOT, scratch])
+            limit = q.worker_limit(os.cpu_count(), ram)
+            if count > limit:
+                skipped.append({"workers": count, "reason": "RESOURCE_ADMISSION_LIMIT",
+                                "estimated_limit": limit, "available_ram_gib": ram,
+                                "free_disk_gib": disk})
+                progress(f"Candidate {count} not admitted (current resource limit {limit})")
+                journal("RUNNING")
+                continue
+            pairs[count] = []
+            for i in range(REPETITIONS):
+                arms = (1, count) if i % 2 == 0 else (count, 1)
+                results = {}
+                for arm in arms:
+                    current = {"candidate": count, "pair": i + 1, "workers": arm}
+                    journal("RUNNING")
+                    progress(f"Candidate {count}, pair {i + 1}/{REPETITIONS}, running {arm} workers")
+                    remaining = int(deadline - time.monotonic())
+                    if remaining < 1:
+                        raise RuntimeError("QUALIFICATION_SERIES_BUDGET_EXHAUSTED")
+                    results[arm] = run_trial(head, arm, scratch / f"n{count}p{i}w{arm}",
+                                             min(timeout_seconds, remaining), progress=progress)
+                pairs[count].append((results[1], results[count]))
+                completed[str(count)] = len(pairs[count])
+                current = None
+                journal("RUNNING")
+        result = select_configuration(pairs)
+        result.update(requested_counts=list(counts), skipped_counts=skipped,
+                      measured_counts=list(pairs), activation_authorized=False,
+                      authority="BENCHMARK_ONLY_NOT_RELEASE_EVIDENCE")
+        with (scratch / "selection.json").open("x", encoding="utf-8") as out:
+            json.dump(result, out, indent=2, sort_keys=True)
+    except BaseException as exc:
+        # Preserve matched-pair progress even if the next trial is not safe.
+        # A failed or interrupted series never publishes a selection.
+        journal("INCOMPLETE", type(exc).__name__)
+        raise
+    journal("COMPLETE_WITH_SKIPS" if skipped else "COMPLETE")
     return result
 
 
