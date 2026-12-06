@@ -244,8 +244,12 @@ def compare_matched_ci_trials(evidence: dict[str, Any]) -> dict[str, Any]:
         changes = [(candidate / baseline - 1) * 100 for baseline, candidate in samples]
         # Conservative policy: a material regression in any pair vetoes an
         # improvement; otherwise require every pair to beat the tolerance.
-        outcome = ("DEGRADED" if any(change > 5 for change in changes)
-                   else "IMPROVED" if all(change < -5 for change in changes) else "UNCHANGED")
+        def beyond(change: float, threshold: float) -> bool:
+            return not math.isclose(change, threshold, rel_tol=0, abs_tol=1e-10)
+
+        outcome = ("DEGRADED" if any(change > 5 and beyond(change, 5) for change in changes)
+                   else "IMPROVED" if all(change < -5 and beyond(change, -5) for change in changes)
+                   else "UNCHANGED")
         metrics[metric] = {"status": "MEASURED", "outcome": outcome,
                            "baseline_median": median(a for a, _ in samples),
                            "candidate_median": median(b for _, b in samples),
