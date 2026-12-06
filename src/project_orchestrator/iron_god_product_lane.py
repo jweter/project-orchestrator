@@ -791,16 +791,21 @@ def reconcile_terminal_publication(lane: ProductLane, github: GitHub, packet_id:
         return False
     receipt = {"head_sha": head, "merge_sha": merge_sha, "observed_at_utc": _now()}
     item["external_merge_observed"] = receipt
-    if head != item["head_sha"] or not _verified(lane, str(item.get("verified_by") or packet_id), head):
-        item.update(state="BLOCKED", reason="EXTERNAL_MERGE_REVALIDATION_REQUIRED")
-        return True
-    # Same locally accepted head, verified externally delivered by GitHub.
-    # This is not an autonomous merge or proof of its CI/review compliance.
-    item.update(state="MERGED", merged_sha=merge_sha, merged_at_utc=_now(), merge_origin="EXTERNAL")
-    item.pop("reason", None)
-    _record_slice_outcome(lane, packet_id, "MERGED")
+    receipt["locally_verified_head"] = (
+        head == item["head_sha"] and _verified(lane, str(item.get("verified_by") or packet_id), head)
+    )
+    # Even a locally verified identical head is NOT proof of remote CI and
+    # review compliance. Keep the reservation until independent acceptance.
+    item.update(state="BLOCKED", reason=backlog.EXTERNAL_MERGE_REVALIDATION_REQUIRED)
+    try:
+        packet = json.loads((lane.packets / f"{packet_id}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        packet = {}
+    if packet.get("slice"):
+        backlog.record_external_merge_observation(lane.root, packet["slice"]["id"], packet_id=packet_id)
     working_memory.record(lane.state_root, repo, "EXTERNAL_MERGE_OBSERVED", packet_id=packet_id,
-                          outcome="EXTERNAL_MERGE_OBSERVED", pr={**item["pr"], "state": "MERGED"})
+                          outcome=backlog.EXTERNAL_MERGE_REVALIDATION_REQUIRED,
+                          pr={**item["pr"], "state": "MERGED"})
     return True
 
 
