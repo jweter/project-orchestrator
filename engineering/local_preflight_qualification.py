@@ -18,6 +18,7 @@ import sys
 from threading import Event, Lock
 import time
 
+from engineering.ci_experiment_context import digest
 from engineering.run_ci_shard import load_profile, partition, verify
 from project_orchestrator.execution_runtime import NativeWindowsRuntime, RuntimeRequest
 from project_orchestrator.iron_god_worktree_cleanup import _free_ram_gib
@@ -189,6 +190,8 @@ def qualify(reference, workers, scratch, head, timeout_seconds, *, progress=prin
     result = {"schema_version": 1, "state": "MAIN_SUITE_QUALIFIED",
               "authority": "BENCHMARK_ONLY_NOT_RELEASE_EVIDENCE", "head_sha": head,
               "workers": len(workers), "test_count": total,
+              "collection_sha256": digest(ids), "profile_sha256": digest(profile),
+              "scope_sha256": digest({"ignore": IGNORES, "split": sorted(SPLIT)}),
               "elapsed_seconds": round(time.monotonic() - started, 3),
               "resource_minima": resource_minima,
               "initial_worker_limit": limit, "separate_native_proofs_run": False}
