@@ -130,7 +130,7 @@ def qualify(reference, workers, scratch, head, timeout_seconds, *, progress=prin
         tmp.mkdir()
         env = {"PYTHONPATH": str(root / "src"), "TEMP": str(tmp), "TMP": str(tmp),
                "PYTHONUNBUFFERED": "1"}
-        command = (sys.executable, str(root / "engineering/run_ci_shard.py"), *args,
+        command = (sys.executable, "-m", "engineering.run_ci_shard", *args,
                    "--basetemp", str(local / "pytest"), *(f"--ignore={p}" for p in IGNORES))
         result = NativeWindowsRuntime().execute_supervised(
             RuntimeRequest(command, root, env, max(1, int(deadline - time.monotonic()))),
