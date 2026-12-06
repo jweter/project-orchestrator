@@ -1,5 +1,6 @@
 """External merge acceptance uses immutable owner examples, not previous model guesses."""
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 
@@ -73,3 +74,61 @@ def test_invalid_owner_expression_cannot_be_executed(world, call):
     contract["acceptance_examples"][0]["call"] = call
     with pytest.raises(ea.AcceptanceRefused):
         ea.render_owner_tests(contract, function="ratio", module="pkg/ratio.py")
+
+def test_templated_owner_examples_are_supported_without_weakening_identity(world):
+    packet, handback, original, merged, paths = world
+    for graph in (original, merged):
+        rows = graph["capabilities"][0]["slices"][0]["acceptance_examples"]
+        for row in rows:
+            row["call"] = row["call"].replace("ratio(", "{fn}(", 1)
+    result = ea.prepare(packet, handback, original, merged, paths)
+    assert result["example_count"] == 3
+    assert "ratio(*[['Supports']], **{}) == 0.0" in result["test_source"]
+
+
+@pytest.mark.parametrize("failure", [None, "repo_tests", "skipped", "baseline", "wrong_command",
+                                    "main_moved", "checkout_changed", "revoked", "source_changed"])
+def test_native_acceptance_requires_complete_fresh_evidence(tmp_path, monkeypatch, failure):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    main = "c"*40
+    initial = {"test_source": "def test_a(): pass\n", "test": "tests/test_ratio.py",
+               "example_count": 3, "current_main_sha": main, "verified_checkout_sha": main,
+               "remote_review_verified": False, "reservation_released": False, "authority_mutated": False}
+    calls = {"audit": 0, "main": 0, "check": 0}
+    def audit(*args, **kwargs):
+        calls["audit"] += 1
+        return {**initial, "verified_checkout_sha": "d"*40} if failure == "checkout_changed" and calls["audit"] == 2 else initial
+    monkeypatch.setattr(ea, "audit", audit)
+    def main_head(repo):
+        calls["main"] += 1
+        return "d"*40 if failure == "main_moved" and calls["main"] == 2 else main
+    def check():
+        calls["check"] += 1
+        if failure == "revoked" and calls["check"] == 4:
+            raise RuntimeError("EXECUTION_AUTHORITY_REVOKED")
+    def targeted(tree, test, check, timeout):
+        if test == initial["test"]:
+            return {"ok": failure != "repo_tests", "returncode": int(failure == "repo_tests")}
+        assert Path(test).read_text() == initial["test_source"]
+        if failure == "source_changed":
+            Path(test).write_text("changed")
+        return {"ok": True, "returncode": 0,
+                "output_tail": "2 passed, 1 skipped" if failure == "skipped" else "3 passed in 0.1s"}
+    def preflight(tree, check, timeout):
+        return {"ok": True, "returncode": 1 if failure == "baseline" else 0,
+                "baseline_match": failure == "baseline",
+                "command": "other" if failure == "wrong_command" else "python engineering/preflight.py"}
+    kwargs = dict(main_head=main_head, check=check, targeted=targeted, preflight=preflight)
+    if failure is None:
+        result = ea.verify_native(checkout, scratch, {"repository": "jweter/core"}, {}, {}, **kwargs)
+        assert result["status"] == "NATIVE_ACCEPTANCE_VERIFIED"
+        assert result["owner_examples_verified"] == 3 and result["native_preflight_verified"]
+        assert not result["remote_review_verified"] and not result["reservation_released"]
+        assert "test_source" not in result
+    else:
+        with pytest.raises((ea.AcceptanceRefused, RuntimeError)):
+            ea.verify_native(checkout, scratch, {"repository": "jweter/core"}, {}, {}, **kwargs)
+    assert list(scratch.iterdir()) == []

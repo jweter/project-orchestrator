@@ -10,8 +10,9 @@ import hashlib
 import json
 import re
 import subprocess
+import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .iron_god_roadmap_refill import _matches, item_id
 
@@ -77,6 +78,8 @@ def render_owner_tests(contract: dict[str, Any], *, function: str, module: str) 
                  "OWNER_EXAMPLE_MALFORMED")
         call = example.get("call")
         _require(isinstance(call, str) and len(call) <= 16000, "OWNER_EXAMPLE_MALFORMED")
+        if call.startswith("{fn}("):
+            call = function + call[4:]
         try:
             expr = ast.parse(call, mode="eval").body
         except SyntaxError as exc:
@@ -140,8 +143,12 @@ def _git(checkout: Path, *args: str) -> str:
 
 
 def audit(checkout: Path, packet: dict[str, Any], handback: dict[str, Any],
-          publication: dict[str, Any]) -> dict[str, Any]:
-    """Prepare tests from exact commit objects. Never modify Git or the live lane."""
+          publication: dict[str, Any], *, current_main_sha: str | None = None) -> dict[str, Any]:
+    """Prepare tests from exact commit objects. Never modify Git or the live lane.
+
+    For native recovery require the fresh main checkout, not only the historical
+    squash. A caller must separately establish remote freshness.
+    """
     external = publication.get("external_merge_observed") or {}
     base, head, merge = packet.get("base_sha"), external.get("head_sha"), external.get("merge_sha")
     _require(all(isinstance(s, str) and SHA.fullmatch(s) and s != "0"*40 for s in (base, head, merge))
@@ -153,8 +160,13 @@ def audit(checkout: Path, packet: dict[str, Any], handback: dict[str, Any],
              "PACKET_PUBLICATION_MISMATCH")
     _require(_git(checkout, "remote", "get-url", "origin") in
              (f"https://github.com/{repo}.git", f"https://github.com/{repo}"), "REPOSITORY_MISMATCH")
-    _require(_git(checkout, "rev-parse", "HEAD") == merge and not _git(checkout, "status", "--porcelain"),
-             "CHECKOUT_NOT_CLEAN_EXACT_MERGE")
+    target = merge if current_main_sha is None else current_main_sha
+    _require(isinstance(target, str) and SHA.fullmatch(target) is not None and target != "0"*40,
+             "INVALID_CURRENT_MAIN")
+    _require(Path(_git(checkout, "rev-parse", "--show-toplevel")).resolve() == checkout.resolve()
+             and _git(checkout, "rev-parse", "HEAD") == target
+             and not _git(checkout, "status", "--porcelain", "--untracked-files=all"),
+             "CHECKOUT_NOT_CLEAN_EXACT_TARGET")
     _git(checkout, "merge-base", "--is-ancestor", base, merge)
     parent = _git(checkout, "rev-list", "--parents", "-n", "1", merge).split()
     _require(len(parent) == 2 and parent[0] == merge, "SQUASH_PARENT_UNVERIFIED")
@@ -163,8 +175,69 @@ def audit(checkout: Path, packet: dict[str, Any], handback: dict[str, Any],
                      _object(_git(checkout, "show", f"{merge}:{GRAPH}")), changed)
     _require(not _git(checkout, "diff", "--name-only", head, merge, "--", result["module"], result["test"]),
              "MERGED_SLICE_DIFFERS_FROM_REVIEWED_HEAD")
+    if current_main_sha is not None:
+        _git(checkout, "merge-base", "--is-ancestor", merge, target)
+        _require(not _git(checkout, "diff", "--name-only", merge, target, "--", result["module"], result["test"]),
+                 "CURRENT_MAIN_SLICE_CHANGED")
+        current = prepare(packet, handback, _object(_git(checkout, "show", f"{base}:{GRAPH}")),
+                          _object(_git(checkout, "show", f"{target}:{GRAPH}")), changed)
+        _require(current == result, "CURRENT_MAIN_CONTRACT_CHANGED")
     return {**result, "packet_id": packet["packet_id"], "repository": repo, "base_sha": base,
+            "verified_checkout_sha": target, "current_main_sha": current_main_sha,
             "reviewed_head_sha": head, "merge_sha": merge, "merge_parent": parent[1],
             "status": "INDEPENDENT_OWNER_TESTS_PREPARED", "authority_mutated": False,
             "reservation_released": False, "native_preflight_verified": False,
             "remote_review_verified": False}
+
+def _strict_pass(result: dict[str, Any]) -> bool:
+    return (isinstance(result, dict) and result.get("ok") is True
+            and type(result.get("returncode")) is int and result["returncode"] == 0
+            and not result.get("baseline_match"))
+
+
+def verify_native(checkout: Path, scratch: Path, packet: dict[str, Any], handback: dict[str, Any],
+                  publication: dict[str, Any], *, main_head: Callable[[str], str],
+                  check: Callable[[], None], targeted: Callable[..., dict[str, Any]],
+                  preflight: Callable[..., dict[str, Any]]) -> dict[str, Any]:
+    """Run independent owner tests and canonical preflight on the fresh exact main.
+
+    Call through the existing native worker environment, authority and resource
+    fence. This returns evidence only; the supervisor still owns remote review
+    verification and the matching reservation compare-and-set.
+    """
+    check()
+    current = main_head(packet["repository"])
+    initial = audit(checkout, packet, handback, publication, current_main_sha=current)
+    source = initial["test_source"]
+    scratch = scratch.resolve(strict=True)
+    checkout = checkout.resolve(strict=True)
+    _require(scratch != checkout and checkout not in scratch.parents,
+             "VERIFICATION_SCRATCH_INSIDE_CHECKOUT")
+    with tempfile.TemporaryDirectory(prefix="external-acceptance-", dir=scratch) as temp:
+        test = Path(temp) / "test_independent_owner_contract.py"
+        test.write_text(source, encoding="utf-8", newline="\n")
+        check()
+        repo_result = targeted(checkout, initial["test"], check, 600)
+        _require(_strict_pass(repo_result), "REPOSITORY_TARGETED_TESTS_FAILED")
+        check()
+        owner_result = targeted(checkout, str(test), check, 600)
+        summary = str(owner_result.get("output_tail") or "")
+        passed = re.findall(r"\b(\d+) passed\b", summary)
+        _require(_strict_pass(owner_result) and passed == [str(initial["example_count"])]
+                 and not re.search(r"\b\d+ (?:skipped|xfailed|xpassed|failed|errors?|deselected)\b", summary)
+                 and test.read_text(encoding="utf-8") == source,
+                 "INDEPENDENT_OWNER_TESTS_FAILED_OR_INCOMPLETE")
+        check()
+        native = preflight(checkout, check, 7200)
+        _require(_strict_pass(native) and native.get("command") == "python engineering/preflight.py",
+                 "EXACT_CURRENT_MAIN_PREFLIGHT_FAILED")
+        check()
+        _require(main_head(packet["repository"]) == current, "CURRENT_MAIN_MOVED_DURING_VERIFICATION")
+        _require(audit(checkout, packet, handback, publication, current_main_sha=current) == initial,
+                 "VERIFICATION_EVIDENCE_CHANGED")
+        _require(test.read_text(encoding="utf-8") == source, "OWNER_TEST_SOURCE_CHANGED")
+    return {**{key: value for key, value in initial.items() if key != "test_source"},
+            "status": "NATIVE_ACCEPTANCE_VERIFIED", "native_preflight_verified": True,
+            "owner_test_source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+            "repository_targeted_verified": True, "owner_examples_verified": initial["example_count"],
+            "native_returncode": 0, "remote_review_verified": False}
