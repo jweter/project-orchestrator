@@ -238,3 +238,18 @@ def test_the_memory_card_lists_them_and_the_server_never_changes_a_process() -> 
     start = text.index("def _top_memory_users")
     block = text[start:text.index("def _execution_view")]
     assert "Stop-Process" not in block and "taskkill" not in block and "Kill" not in block   # it only reports
+
+def test_stage_measurement_counts_failed_and_repeated_operations_without_phase_overlap(monkeypatch):
+    clock = iter([10.0, 11.0, 13.0, 14.0, 17.0, 18.0])
+    monkeypatch.setattr(es.time, "perf_counter", lambda: next(clock))
+    trace = es.Trace(None)
+    assert trace.measure("implementation", lambda: 42)() == 42
+
+    def fail():
+        raise ValueError("failure")
+
+    with pytest.raises(ValueError):
+        trace.measure("implementation", fail)()
+    assert trace.measurements() == {"schema_version": 1, "clock": "monotonic_worker_wall",
+                                    "elapsed_seconds": 8.0, "stage_seconds": {"implementation": 5.0},
+                                    "stage_calls": {"implementation": 2}}
