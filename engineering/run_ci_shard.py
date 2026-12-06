@@ -11,9 +11,9 @@ import time
 import pytest
 
 if __package__:
-    from .ci_experiment_context import capture_context, run_identity, summarize_context
+    from .ci_experiment_context import capture_context, digest, run_identity, summarize_context
 else:
-    from ci_experiment_context import capture_context, run_identity, summarize_context
+    from ci_experiment_context import capture_context, digest, run_identity, summarize_context
 
 
 def load_profile(path: Path | None) -> dict[str, dict[str, int]]:
@@ -105,6 +105,7 @@ class Shard:
         if not self.selected or sorted(self.finished) != self.selected:
             raise ValueError("selected tests did not all finish")
         return {"count": self.count, "index": self.index, "collected": self.collected,
+                "assignment_profile_sha256": digest(self.profile) if self.profile else None,
                 "selected": self.selected, "finished": sorted(self.finished),
                 "module_ms": dict(sorted(self.module_ms.items()))}
 
@@ -129,6 +130,8 @@ def verify(directory: Path, count: int, profile=None, *, write_profile: Path | N
             common = manifest
         if manifest != common or manifest != sorted(manifest):
             raise ValueError("test collection differs between runners")
+        if row.get("assignment_profile_sha256") != (digest(profile) if profile else None):
+            raise ValueError("assignment profile digest mismatch")
         expected = partition(manifest, count, profile, split_modules=split_modules)[index]
         if row["selected"] != expected or row["finished"] != expected:
             raise ValueError("incomplete or incorrect shard coverage")
