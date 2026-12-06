@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import iron_god_backlog as backlog
+from . import iron_god_external_acceptance as external_acceptance
 from . import iron_god_capable_builder as capable_builder
 from . import iron_god_capable_admission as capable_admission
 from . import iron_god_cpp_lane as cpp_lane
@@ -69,7 +70,7 @@ from .iron_god_workspace import product_workspace
 from . import iron_god_working_memory as working_memory
 from . import iron_god_worktree_cleanup as worktree_cleanup
 from . import iron_god_storage_receipt as storage_receipt
-from .execution_authority import acknowledge_and_evaluate, supervisor_identity
+from .execution_authority import acknowledge_and_evaluate, evaluate_execution_authority, supervisor_identity
 from .iron_god_calibration import capability_gate, load_profile, load_profiles, remove_tree
 from .iron_god_local_model import available_gib, default_ollama_model, recent_pressure
 from .iron_god_canon_lane import (
@@ -82,6 +83,7 @@ from .iron_god_canon_lane import (
 )
 from .learning import add_lesson, validate_memory
 from .runtime_leases import RuntimeLeasePool
+from .recovery_manager import worker_liveness
 from .shared_memory import load_shared_memory, sync_shared_memory
 from .state_io import atomic_json
 from .worker_transport import (
@@ -910,8 +912,219 @@ def revalidate_same_head_external_merge(lane: ProductLane, github: GitHub,
     return True
 
 
+def revalidate_changed_head_external_merge(
+    lane: ProductLane, github: GitHub, packet_id: str, item: dict[str, Any], *,
+    release_sha: str, now: float, authority: Callable[[], Any],
+    head_of: Callable[[str], str] = remote_main_head,
+) -> bool:
+    """Consume only release-bound native evidence for the current owner generation.
+
+    The separate native verifier never releases reservations. The supervisor
+    rechecks live GitHub identity, CI, review and current main immediately before
+    the exact backlog compare-and-set. No externally merged work gets credit.
+    """
+    observed = item.get("external_merge_observed")
+    if (item.get("state") != "BLOCKED" or item.get("reason") != backlog.EXTERNAL_MERGE_REVALIDATION_REQUIRED
+            or not isinstance(observed, dict) or observed.get("head_sha") == item.get("head_sha")
+            or item.get("lane") == "godot" or str(item.get("verified_by") or packet_id) != packet_id):
+        return False
+    try:
+        report = lane._json(external_acceptance.receipt_path(lane, packet_id), {})
+        if not report:
+            return False
+        job = item.get("external_native_job") or {}
+        if (job.get("state") != "FINISHED" or not job.get("lease_id")
+                or report.get("job_lease_id") != job.get("lease_id")
+                or report.get("input_sha256") != job.get("input_sha256")
+                or report.get("current_main_sha") != job.get("current_main_sha")
+                or job.get("release_sha") != release_sha
+                or job.get("owner_generation") != report.get("owner_generation")
+                or job.get("supervisor_instance_id") != report.get("supervisor_instance_id")):
+            return False
+        packet = lane._json(lane.packets / f"{packet_id}.json", {})
+        handback = lane._json(lane.handbacks / f"{packet_id}.json", {})
+        slice_ = packet.get("slice") or {}
+        repo, head, merged = item["repository"], observed["head_sha"], observed["merge_sha"]
+        current = report.get("current_main_sha")
+        if not all(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha)
+                   and sha != "0"*40 for sha in (head, merged, current, release_sha, packet.get("base_sha"))):
+            return False
+        decision = authority()
+        def permitted(d):
+            return (getattr(d, "permitted", False) is True
+                    and type(getattr(d, "generation", None)) is int
+                    and d.generation == report.get("owner_generation")
+                    and isinstance(d.supervisor_instance_id, str) and bool(d.supervisor_instance_id)
+                    and d.supervisor_instance_id == report.get("supervisor_instance_id"))
+        if not permitted(decision):
+            return False
+        verified_at = datetime.fromisoformat(str(report.get("verified_at_utc") or ""))
+        if verified_at.tzinfo is None or not 0 <= now - verified_at.timestamp() <= 86400:
+            return False
+        count = report.get("example_count")
+        if (report.get("schema_version") != 1 or report.get("status") != "NATIVE_ACCEPTANCE_VERIFIED"
+                or report.get("release_sha") != release_sha or report.get("packet_id") != packet_id
+                or packet.get("packet_id") != packet_id or packet.get("repository") != repo
+                or handback.get("packet_id") != packet_id or handback.get("repository") != repo
+                or report.get("repository") != repo or report.get("slice_id") != slice_.get("id")
+                or not isinstance(slice_.get("id"), str) or report.get("base_sha") != packet.get("base_sha")
+                or report.get("reviewed_head_sha") != head or report.get("merge_sha") != merged
+                or report.get("verified_checkout_sha") != current
+                or report.get("input_sha256") != external_acceptance.binding(packet, handback, item)
+                or report.get("native_preflight_verified") is not True
+                or report.get("repository_targeted_verified") is not True
+                or type(report.get("native_returncode")) is not int or report["native_returncode"] != 0
+                or type(count) is not int or not 3 <= count <= 100
+                or report.get("owner_examples_verified") != count
+                or report.get("reservation_released") is not False or report.get("authority_mutated") is not False
+                or not all(isinstance(report.get(k), str) and re.fullmatch(r"[0-9a-f]{64}", report[k])
+                           for k in ("contract_sha256", "owner_test_source_sha256"))):
+            return False
+        # A successful report may be polled repeatedly while remote checks are unavailable.
+        last = item.get("external_revalidation_checked_at")
+        if type(last) in (int, float) and 0 <= now - last < 600:
+            return False
+        item["external_revalidation_checked_at"] = now
+        number = int(item["pr"]["number"])
+        pr = github.pull_request(repo, number)
+        when = datetime.fromisoformat(str(pr.get("mergedAt") or "").replace("Z", "+00:00"))
+        checks = pr.get("statusCheckRollup")
+        if (when.tzinfo is None or when.timestamp() > verified_at.timestamp()
+                or pr.get("number") != number or pr.get("state") != "MERGED"
+                or pr.get("baseRefName") != "main" or pr.get("headRefOid") != head
+                or (pr.get("mergeCommit") or {}).get("oid") != merged
+                or pr.get("isDraft") is not False
+                or pr.get("reviewDecision") in {"CHANGES_REQUESTED", "REVIEW_REQUIRED"}
+                or (pr.get("author") or {}).get("login") not in github.merger.ALLOWED_AUTHORS
+                or not isinstance(checks, list) or not checks
+                or not all(isinstance(c, dict) and c.get("status") == "COMPLETED"
+                           and c.get("conclusion") in github.merger.PASS_CONCLUSIONS for c in checks)
+                or not any(c.get("name") == "Canonical preflight" and c.get("conclusion") == "SUCCESS"
+                           for c in checks)
+                or not github.review_settled(repo, number, head, str(pr.get("createdAt")))
+                or any(t.get("resolved") is not True for t in github.review_threads(repo, number))
+                or github.pull_request(repo, number) != pr or head_of(repo) != current
+                or not permitted(authority())):
+            return False
+        merged_at = when.astimezone(UTC).isoformat()
+        if not backlog.record_revalidated_external_merge(
+            lane.root, slice_["id"], packet_id=packet_id, head_sha=head,
+            merge_sha=merged, merged_at_utc=merged_at,
+        ):
+            return False
+    except Exception:
+        return False  # unreadable evidence never releases the reservation
+    item.update(state="MERGED", merged_sha=merged, merged_at_utc=merged_at,
+                external_merge_revalidated=True, external_revalidated_at_utc=_now(),
+                external_native_verified_main=current, external_native_contract_sha256=report["contract_sha256"])
+    item.pop("reason", None)
+    return True
+
+
+def spawn_external_native_verifier(release_repo: Path, release_sha: str, lane: ProductLane,
+                                  packet_id: str, lease_state: Path, lease_id: str) -> dict[str, Any]:
+    env = {**os.environ, "PYTHONPATH": str(release_repo / "src"), "IRON_GOD_ACCEPTED_SHA": release_sha}
+    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+    lane.reports.mkdir(parents=True, exist_ok=True)
+    with (lane.reports / f"{packet_id}-external-native.log").open("ab") as log:
+        proc = subprocess.Popen(
+            [sys.executable, str(release_repo / "scripts" / "iron_god_external_verify.py"),
+             "--state-root", str(lane.state_root), "--packet-id", packet_id,
+             "--lease-state", str(lease_state), "--lease-id", lease_id],
+            cwd=release_repo, env=env, stdout=log, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL, creationflags=flags)
+    return {"pid": proc.pid, "host": owner_controller.socket.gethostname(),
+            "process_start_fingerprint": owner_controller.process_start_fingerprint(proc.pid)}
+
+
+def external_native_turn(lane: ProductLane, release_repo: Path, release_sha: str, pool: RuntimeLeasePool,
+                         *, may_start: bool, authority: Callable[[], Any],
+                         resources: Callable[[], dict[str, Any]],
+                         head_of: Callable[[str], str] = remote_main_head,
+                         liveness: Callable[[dict], str] = worker_liveness,
+                         spawn: Callable[..., dict[str, Any]] = spawn_external_native_verifier) -> dict | None:
+    """One bounded recovery job in the existing publication ledger and shared lease.
+
+    Never treat an absent/uncertain process as dead. Persist the launch intent
+    before spawning, and retain it on ambiguous failure. A completed process is
+    harvested before any other worker may reuse its capacity.
+    """
+    items = lane.publications()["items"]
+    for pid, item in sorted(items.items()):
+        job = item.get("external_native_job") or {}
+        if job.get("state") not in {"LAUNCH_UNCONFIRMED", "RUNNING"}:
+            continue
+        identity = job.get("worker") or {}
+        if (job.get("state") != "RUNNING" or not identity.get("process_start_fingerprint")
+                or not isinstance(job.get("lease_id"), str) or not job["lease_id"]
+                or liveness(identity) != "DEAD"):
+            return {"status": "EXTERNAL_NATIVE_VERIFICATION_RUNNING_OR_UNCERTAIN", "packet_id": pid}
+        pool.release(WORKER_LEASE_ID, job["lease_id"])
+        job["state"] = "FINISHED"
+        _save_publications(lane, items)
+        # Give the publication gate the first opportunity to consume its receipt.
+        return None
+    if not may_start or pool.state_path is None or getattr(authority(), "permitted", False) is not True:
+        return None
+    for pid, item in sorted(items.items()):
+        observed = item.get("external_merge_observed")
+        if (item.get("state") != "BLOCKED" or item.get("reason") != backlog.EXTERNAL_MERGE_REVALIDATION_REQUIRED
+                or not isinstance(observed, dict) or observed.get("head_sha") == item.get("head_sha")
+                or item.get("lane") == "godot" or str(item.get("verified_by") or pid) != pid):
+            continue
+        job = item.get("external_native_job") or {}
+        # One attempt for each installed release; no blind retry loop on CI,
+        # network, scope, or environment failure. Owner may inspect the log.
+        if job.get("release_sha") == release_sha:
+            continue
+        packet = lane._json(lane.packets / f"{pid}.json", {})
+        handback = lane._json(lane.handbacks / f"{pid}.json", {})
+        if not isinstance(packet.get("slice"), dict) or packet["slice"].get("level") != 1:
+            continue
+        row = backlog.load_state(lane.root).get("items", {}).get(packet["slice"].get("id"), {})
+        if ((row.get("packets") or [None])[-1] != pid
+                or row.get("outcome") != backlog.EXTERNAL_MERGE_REVALIDATION_REQUIRED):
+            continue
+        try:
+            current = head_of(item["repository"])
+            if not re.fullmatch(r"[0-9a-f]{40}", current) or current == "0"*40:
+                continue
+            decision = authority()
+            if (resources().get("admitted") is not True or getattr(decision, "permitted", False) is not True
+                    or type(getattr(decision, "generation", None)) is not int
+                    or not getattr(decision, "supervisor_instance_id", None)):
+                return None
+            lease = pool.acquire(WORKER_LEASE_RUNTIME, WORKER_LEASE_ID, owner_pid=os.getpid())
+        except Exception:
+            return None
+        record = {"state": "LAUNCH_UNCONFIRMED", "lease_id": lease.lease_id,
+                  "release_sha": release_sha, "current_main_sha": current,
+                  "owner_generation": decision.generation, "supervisor_instance_id": decision.supervisor_instance_id,
+                  "input_sha256": external_acceptance.binding(packet, handback, item),
+                  "started_at_utc": _now()}
+        item["external_native_job"] = record
+        try:
+            _save_publications(lane, items)
+        except Exception:
+            pool.release(WORKER_LEASE_ID, lease.lease_id)
+            raise
+        try:
+            identity = spawn(release_repo, release_sha, lane, pid, pool.state_path, lease.lease_id)
+            if isinstance(identity, dict) and identity.get("pid") and identity.get("host") and identity.get(
+                    "process_start_fingerprint"):
+                record.update(state="RUNNING", worker=identity)
+                _save_publications(lane, items)
+        except Exception:
+            # Popen may already have started. Do not release the lease.
+            pass
+        return {"status": "EXTERNAL_NATIVE_VERIFICATION_STARTED_OR_UNCERTAIN", "packet_id": pid}
+    return None
+
+
 def advance_publications(lane: ProductLane, release_repo: Path, *, github: GitHub, memory_root: Path | None,
-                         now: Callable[[], float] = time.time, merge: str = "auto") -> list[dict[str, Any]]:
+                         now: Callable[[], float] = time.time, merge: str = "auto",
+                         release_sha: str | None = None,
+                         authority: Callable[[], Any] | None = None) -> list[dict[str, Any]]:
     """Move every open publication one step: push+PR, then CI, then squash merge (authority already checked).
 
     With ``merge="review"`` a green pull request waits for the owner on GitHub instead of being merged.
@@ -923,6 +1136,9 @@ def advance_publications(lane: ProductLane, release_repo: Path, *, github: GitHu
             observed = reconcile_terminal_publication(lane, github, packet_id, item)
             before = item.get("external_revalidation_checked_at")
             accepted = revalidate_same_head_external_merge(lane, github, packet_id, item, now=now())
+            if not accepted and release_sha is not None and authority is not None:
+                accepted = revalidate_changed_head_external_merge(
+                    lane, github, packet_id, item, release_sha=release_sha, now=now(), authority=authority)
             if observed or accepted or item.get("external_revalidation_checked_at") != before:
                 _save_publications(lane, items)
                 events.append({"packet_id": packet_id, "state": item["state"], "reason": item.get("reason")})
@@ -1271,8 +1487,18 @@ def advance_product_lane(
     lane.dev_mode_config = config.get("dev_mode")
     engine_temp.configure(config.get("engine_temp_root"))  # inherited by every worker, draft and preflight it starts
     merge = "review" if config.get("merge") == "review" else "auto"
+    recovery = external_native_turn(
+        lane, release_repo, release_sha, pool,
+        may_start=False,  # harvest first; do not delay executable approved product work
+        authority=lambda: evaluate_execution_authority(owner_controller.control_root(state_root),
+                                                        release_sha=release_sha),
+        resources=resources)
+    if recovery is not None:
+        return _report(lane, recovery)
     published = advance_publications(lane, release_repo, github=github or GitHub(release_repo), memory_root=memory_root,
-                                     merge=merge)
+                                     merge=merge, release_sha=release_sha,
+                                     authority=lambda: evaluate_execution_authority(
+                                         owner_controller.control_root(state_root), release_sha=release_sha))
     if active:
         if alive(active["worker"]):
             record = ledger["packets"].get(active["packet_id"])
@@ -1405,6 +1631,16 @@ def advance_product_lane(
         # the single local model is planning a roadmap slice; start no builder beside it
         return _report(lane, {"status": "WAITING_FOR_LOCAL_DRAFT", "repository": repo})
     if repo is None:
+        recovery = external_native_turn(
+            lane, release_repo, release_sha, pool,
+            may_start=not local_drafter.drafting_in_progress(lane.root)
+            and not task_decomposer.planning_in_progress(lane.root)
+            and not roadmap_progress.verifying(lane.workspaces / "progress"),
+            authority=lambda: evaluate_execution_authority(owner_controller.control_root(state_root),
+                                                            release_sha=release_sha),
+            resources=resources)
+        if recovery is not None:
+            return _report(lane, recovery)
         if config.get("planning") == "backlog" and replay_vetoed_ids:
             return _report(lane, {
                 "status": "WAITING_FOR_MICROTASK_RECONCILIATION",

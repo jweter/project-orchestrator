@@ -786,6 +786,12 @@ def reconcile_runtime_leases(runtime_leases, pool: ParallelWorkerPool) -> list[s
         for worker_id in active_worker_ids
         for rid in resource_ids
     }
+    # Canon/product/drafter/progress/recovery work is owned by the separate
+    # commissioning lane, not by ParallelWorkerPool. Its durable lease is
+    # released by that lane's own fenced harvest, never by absence of a
+    # parallel slot. Dead supervisor generations are still recovered above.
+    from .iron_god_canon_lane import WORKER_LEASE_ID
+    active_lease_ids.add(WORKER_LEASE_ID)
     recovered.extend(runtime_leases.reconcile_owned_workers(active_lease_ids))
     return sorted(set(recovered))
 
