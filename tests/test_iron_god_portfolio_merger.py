@@ -781,3 +781,17 @@ def test_an_unsigned_or_forged_exception_grants_nothing_even_when_every_field_is
     (directory / pm.EXCEPTIONS_FILE).write_text(json.dumps(forged), encoding="utf-8")
     assert pm.load_exceptions(tmp_path, signed_by_owner) == [grant()]
     assert pm.load_exceptions(tmp_path) == []  # the real verifier: no owner key under tmp_path -> nothing is authority
+
+
+def test_merger_surfaces_scoped_review_work_without_granting_repair(tmp_path):
+    port = FakePort(thread_rows=[{"id": "t", "resolved": False}])
+    (row,) = run(tmp_path, port)
+    assert row["decision"] == pm.REFUSE and row["next_action"] == "REVIEW_SCOPE_VALIDATION_REQUIRED"
+    assert not row["merged"] and not row["promoted"]
+    port.files_rows = [file_row(".github/workflows/ci.yml")]
+    (row,) = run(tmp_path, port)
+    assert row["decision"] == pm.ESCALATE and "next_action" not in row
+    port.pulls[REPO] = [FakePort.summary(title="Ordinary engine repair")]
+    (row,) = run(tmp_path, port)
+    assert row["decision"] == pm.IGNORE and row["next_action"] == "OWNER_PR_OUTSIDE_ROADMAP_MERGER"
+    assert not any(call[0] in {"merge", "ready"} for call in port.calls)
