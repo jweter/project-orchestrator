@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import random
+import shutil
 import subprocess
 import types
 from pathlib import Path
@@ -126,7 +127,7 @@ def review_thread(thread_id, head, body="P1 incorrect result for negative input"
             "comments": [{"body": body, "commit": head}]}
 
 
-def make_env(tmp_path):
+def make_env(tmp_path, remote_templates):
     release = tmp_path / "release"
     (release / "engineering").mkdir(parents=True)
     # Real product project ids: Canon only accepts handbacks for portfolio product projects.
@@ -134,7 +135,13 @@ def make_env(tmp_path):
     projects = [{"id": ids.get(r, "iron-god"), "repositories": [{"name": r}]}
                 for r in [*REPOS, "jweter/project-orchestrator"]]
     (release / "engineering" / "portfolio.json").write_text(json.dumps({"projects": projects}), encoding="utf-8")
-    remotes = {r: remote(tmp_path, r.split("/")[1]) for r in REPOS}
+    # The template is never used as a working remote. Each test gets its
+    # own physical copy of the seed and bare Git repositories (no hardlinks).
+    shutil.copytree(remote_templates / "seed", tmp_path / "seed")
+    shutil.copytree(remote_templates / "github", tmp_path / "github")
+    remotes = {r: tmp_path / "github" / f"{r.split('/')[1]}.git" for r in REPOS}
+    for repo, bare in remotes.items():
+        git(bare, "remote", "set-url", "origin", str(tmp_path / "seed" / repo.split("/")[1]))
     state = tmp_path / "ExponentialEngine" / "flow-state"
     pool = RuntimeLeasePool(DEFAULT_RUNTIME_CAPACITIES, tmp_path / "runtime-leases.json")
 
@@ -152,15 +159,45 @@ def make_env(tmp_path):
                            memory=tmp_path / "shared-memory", policy=policy)
 
 
-@pytest.fixture
-def env(tmp_path):
-    return make_env(tmp_path)
+@pytest.fixture(scope="module")
+def remote_templates(tmp_path_factory):
+    """Construct the identical local Git seeds once per isolated test process."""
+    root = tmp_path_factory.mktemp("product-seeds")
+    for repo in REPOS:
+        remote(root, repo.split("/")[1])
+    return root
 
 
 @pytest.fixture
-def compact_env(tmp_path_factory):
+def env(tmp_path, remote_templates):
+    return make_env(tmp_path, remote_templates)
+
+
+@pytest.fixture
+def compact_env(tmp_path_factory, remote_templates):
     """Keep nested Git worktrees below Windows Git's internal path limit."""
-    return make_env(tmp_path_factory.mktemp("ig"))
+    return make_env(tmp_path_factory.mktemp("ig"), remote_templates)
+
+
+def test_product_fixture_copies_are_independent(tmp_path, remote_templates):
+    repo = REPOS[0]
+    first = make_env(tmp_path / "first", remote_templates)
+    second = make_env(tmp_path / "second", remote_templates)
+    template = remote_templates / "github" / f"{repo.split('/')[1]}.git"
+    first_remote, second_remote = first.remotes[repo], second.remotes[repo]
+    head = git(template, "rev-parse", "main")
+    assert git(first_remote, "rev-parse", "main") == git(second_remote, "rev-parse", "main") == head
+    git(first_remote, "branch", "private-test-branch", head)
+    git(first_remote, "config", "user.name", "Private test identity")
+    assert "private-test-branch" not in git(second_remote, "branch")
+    assert "private-test-branch" not in git(template, "branch")
+    assert "Private test identity" not in (second_remote / "config").read_text(encoding="utf-8")
+    assert "Private test identity" not in (template / "config").read_text(encoding="utf-8")
+    for instance in (first, second):
+        assert Path(git(instance.remotes[repo], "remote", "get-url", "origin")).resolve() == (
+            instance.tmp / "seed" / repo.split("/")[1]
+        ).resolve()
+        assert not (instance.remotes[repo] / "objects" / "info" / "alternates").exists()
 
 
 GOOD_PLAN = {

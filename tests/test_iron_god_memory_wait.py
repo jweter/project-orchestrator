@@ -20,7 +20,7 @@ from project_orchestrator import iron_god_model_routing as routing
 from project_orchestrator import iron_god_task_decomposer as td
 from tests.test_iron_god_local_drafter import Spawner as DraftSpawner  # noqa: F401
 from tests.test_iron_god_local_drafter import request_of, world  # noqa: F401  (world is a fixture)
-from tests.test_iron_god_product_lane import env  # noqa: F401  (a fixture)
+from tests.test_iron_god_product_lane import env, remote_templates  # noqa: F401  (fixtures)
 from tests.test_iron_god_task_decomposer import PARENT, Spawner, clone, head_of  # noqa: F401  (clone is a fixture)
 
 CANCELLED = "MODEL_UNAVAILABLE: ModelCancelled: MEMORY_PRESSURE: available stayed under 0.6 GiB (lowest 0.41 GiB)"
