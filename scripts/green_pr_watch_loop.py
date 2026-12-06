@@ -17,6 +17,7 @@ from project_orchestrator.human_ownership import owner_control_status
 from project_orchestrator.kpi_telemetry import append_event, load_events
 from project_orchestrator.planning_dispatch import product_for_repository
 from scripts.failed_pr_accountability import cycle as failed_pr_accountability_cycle
+from scripts import pr_review_intake
 
 
 def acquire_singleton(state: Path) -> BinaryIO | None:
@@ -128,6 +129,42 @@ def _owner_veto(state_root: Path) -> str | None:
     return None if status == "AUTHORIZED" else status
 
 
+def commissioning_review_intake(state_root: Path, rows: list[dict], *, port=None) -> list[dict]:
+    """Reuse existing advisory intake for policy-scoped exact-head review blockers.
+
+    Commissioning deliberately excludes the legacy CI repair router. This
+    observes only previously scoped roadmap slices; it does not dispatch,
+    change a PR, reset attempts or authorize a repair.
+    """
+    github = port or portfolio_merger.GhPort()
+    observations = []
+    for row in rows:
+        if row.get("next_action") != "REVIEW_SCOPE_VALIDATION_REQUIRED":
+            continue
+        if _owner_veto(state_root) is not None:
+            break
+        repo, number, head = row.get("repository"), row.get("pr"), row.get("head")
+        if repo not in portfolio_merger.PORTFOLIO_REPOS or type(number) is not int or number <= 0:
+            continue
+        try:
+            fresh = github.pull_summary(repo, number)
+            if (fresh.get("number") != number or fresh.get("headRefOid") != head
+                    or fresh.get("state") != "OPEN" or fresh.get("baseRefName") != "main"):
+                continue
+            facts = portfolio_merger.gather(github, repo, fresh, scope_only=True)
+            if portfolio_merger.scope_verdict(facts).action != portfolio_merger.AUTHORIZED:
+                continue
+            if _owner_veto(state_root) is not None:
+                break
+            observed = pr_review_intake.observe(repo, fresh, state_root)
+            if observed is not None and observed.get("state") != "REVIEW_INTAKE_UNCHANGED":
+                observations.append(observed)
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+            observations.append({"repository": repo, "pr": number, "head": head,
+                                 "state": "REVIEW_INTAKE_EVIDENCE_UNVERIFIED"})
+    return observations
+
+
 def process_cycle(state: Path, results: list[dict], error: str | None, started: float, *, reconcile: bool = True) -> dict:
     observed_at = datetime.now(UTC).isoformat()
     payload = {
@@ -186,7 +223,7 @@ def main() -> int:
             started = time.time()
             try:
                 results = portfolio_merger.cycle(state.parent, guard=lambda: _owner_veto(state.parent))
-                failed_pr_results = ([] if a.portfolio_only
+                failed_pr_results = (commissioning_review_intake(state.parent, results) if a.portfolio_only
                                      else failed_pr_accountability_cycle(Path(__file__).resolve().parents[1], state.parent))
                 results.extend(failed_pr_results)
                 error = (
