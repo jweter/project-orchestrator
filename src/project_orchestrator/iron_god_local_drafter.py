@@ -209,7 +209,9 @@ def _local_endpoint_ready() -> bool:
 
 def outage_recovery_available(lane_root: Path, rows: list[dict[str, Any]], spent: int) -> bool:
     """One extra Level 1 draft after verified pre-plan outages; no reset of genuine failures."""
-    if spent != MAX_ATTEMPTS or any(row.get("outage_recovery") for row in rows):
+    if spent != MAX_ATTEMPTS or any(
+        row.get("outage_recovery") and not _interrupted(row) for row in rows
+    ):
         return False
     charged = [row for row in rows if not _interrupted(row) and not _refused_for_released_name(lane_root, row)]
     return (len(charged) == MAX_ATTEMPTS

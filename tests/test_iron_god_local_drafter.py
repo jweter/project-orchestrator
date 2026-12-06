@@ -1145,3 +1145,33 @@ def test_outage_recovery_does_not_refund_real_or_postplan_failures(world, monkey
     monkeypatch.setattr(drafter, "_local_endpoint_ready", lambda: True)
     assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner) == []
     assert len(spawner.launched) == drafter.MAX_ATTEMPTS
+
+
+def test_interrupted_outage_recovery_resumes_without_spending_the_extra_attempt(world, monkeypatch):
+    request = request_of(world)
+    spawner = Spawner()
+    _outage_attempts(world, request, spawner)
+    monkeypatch.setattr(drafter, "_local_endpoint_ready", lambda: True)
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner)[0]["status"] == "STARTED"
+    _finish_pending(world, "RuntimeError: EXECUTION_AUTHORITY_REVOKED")
+    assert drafter.harvest(world["lane"])[0]["status"] == "INTERRUPTED"
+    assert drafter.spent_attempts(world["lane"], drafter._jobs(world["lane"])) == drafter.MAX_ATTEMPTS
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner)[0]["status"] == "STARTED"
+    _finish_pending(world, "PlanRejected: actual recovery failure")
+    drafter.harvest(world["lane"])
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner) == []
+    assert len(spawner.launched) == drafter.MAX_ATTEMPTS + 2
+
+
+def test_interrupted_outage_recovery_still_obeys_max_interruptions(world, monkeypatch):
+    request = request_of(world)
+    spawner = Spawner()
+    _outage_attempts(world, request, spawner)
+    monkeypatch.setattr(drafter, "_local_endpoint_ready", lambda: True)
+    monkeypatch.setattr(drafter, "MAX_INTERRUPTIONS", 2)
+    for _ in range(2):
+        assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner)[0]["status"] == "STARTED"
+        _finish_pending(world, "RuntimeError: EXECUTION_AUTHORITY_REVOKED")
+        assert drafter.harvest(world["lane"])[0]["status"] == "INTERRUPTED"
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner) == []
+    assert len(spawner.launched) == drafter.MAX_ATTEMPTS + 2
