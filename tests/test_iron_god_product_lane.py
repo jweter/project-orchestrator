@@ -1169,6 +1169,81 @@ def test_quality_rules_state_only_the_gates_the_repository_configures(tmp_path, 
         assert "-> None" in rules[0] and "list[str]" in rules[0]
 
 
+def test_core_fixture_dependency_probe_checks_exact_resolved_cli(tmp_path, monkeypatch):
+    import shutil
+
+    test = tmp_path / WORKER.CORE_FIXTURE_TESTS[0]
+    test.parent.mkdir()
+    test.touch()
+    env = {"PATH": "fixture-path"}
+    observed = []
+    monkeypatch.setattr(shutil, "which", lambda name, *, path: "resolved-ke.cmd"
+                        if name == "ke" and path == env["PATH"] else None)
+
+    def execute(self, request, check, interval):
+        check()
+        observed.append(tuple(request.argv))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(WORKER.NativeWindowsRuntime, "execute_supervised", execute)
+    assert WORKER.core_fixture_dependency_problem(tmp_path, env, lambda: None) is None
+    assert observed == [("resolved-ke.cmd", command, "--help") for command in WORKER.CORE_FIXTURE_COMMANDS]
+
+
+def test_core_fixture_dependency_probe_fails_closed_for_missing_or_stale_cli(tmp_path, monkeypatch):
+    import shutil
+
+    test = tmp_path / WORKER.CORE_FIXTURE_TESTS[1]
+    test.parent.mkdir()
+    test.touch()
+    monkeypatch.setattr(shutil, "which", lambda *a, **k: None)
+    assert WORKER.core_fixture_dependency_problem(tmp_path, {}, lambda: None).startswith("CORE_CLI_MISSING:")
+    monkeypatch.setattr(shutil, "which", lambda *a, **k: "resolved-ke.cmd")
+    monkeypatch.setattr(WORKER.NativeWindowsRuntime, "execute_supervised",
+                        lambda *a, **k: SimpleNamespace(returncode=2, stdout="", stderr="No such command"))
+    problem = WORKER.core_fixture_dependency_problem(tmp_path, {}, lambda: None)
+    assert problem.startswith("CORE_CLI_COMMAND_UNAVAILABLE: online-evidence-fixture-server")
+    assert "No such command" in problem
+
+
+def test_unrelated_repository_does_not_probe_core(tmp_path, monkeypatch):
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda *a, **k: pytest.fail("unrelated repository probed"))
+    assert WORKER.core_fixture_dependency_problem(tmp_path, {}, lambda: None) is None
+
+
+def test_core_fixture_block_stops_preflight_without_baseline_exception(tmp_path, monkeypatch):
+    (tmp_path / "wt").mkdir()
+    monkeypatch.setattr(WORKER, "repository_environment", lambda *_a: {
+        "python": "python", "kind": "system", "overrides": {}})
+    monkeypatch.setattr(WORKER, "core_fixture_dependency_problem", lambda *_a: "CORE_CLI_MISSING: ke")
+    monkeypatch.setattr(WORKER.NativeWindowsRuntime, "execute_supervised",
+                        lambda *a, **k: pytest.fail("canonical preflight started with missing Core"))
+    result = WORKER.production_preflight(tmp_path / "wt", lambda: None, 60)
+    assert not result["ok"] and result["environment"] == "DEPENDENCY_BLOCKED"
+    assert result["output_tail"] == "CORE_CLI_MISSING: ke"
+
+
+def test_core_dependency_block_before_model_does_not_spend_unbounded_retries(env, monkeypatch):
+    monkeypatch.setattr(WORKER, "core_fixture_required", lambda *_a: True)
+    monkeypatch.setattr(WORKER, "repository_environment", lambda *_a: {"overrides": {}})
+    monkeypatch.setattr(WORKER, "core_fixture_dependency_problem", lambda *_a: "CORE_CLI_MISSING: ke")
+    runner = Runner(plan=lambda *_a: pytest.fail("planner consumed model work before dependency readiness"))
+    step(env, runner)
+    result = step(env, runner)
+    assert result["worker_status"] == "ENVIRONMENT_FAILURE"
+    assert result["worker_summary"].startswith("CORE_FIXTURE_DEPENDENCY_BLOCKED_BEFORE_BUILD:")
+    lane = pl.ProductLane(env.state)
+    outcome = "ENVIRONMENT_FAILURE: CORE_FIXTURE_DEPENDENCY_BLOCKED_BEFORE_BUILD: CORE_CLI_MISSING: ke"
+    for i in range(backlog_mod.MAX_ENVIRONMENT_RETRIES + 1):
+        row = backlog_mod.record_item(lane.root, "test-dependency", packet_id=f"dep-{i}", outcome=outcome)
+    assert row["attempts"] == 1
+    row = backlog_mod.record_item(lane.root, "test-dependency", packet_id="late-failure",
+                                  outcome="ENVIRONMENT_FAILURE: CORE_FIXTURE_DEPENDENCY_BLOCKED: after build")
+    assert row["attempts"] == 2
+
+
 def test_the_preflight_sees_a_ci_width_console_whatever_the_worker_console_is(tmp_path, monkeypatch):
     # 2026-10-29 KEC-9: Rich wrapped a CLI error to the hidden console's width and two product tests failed
     seen = {}
