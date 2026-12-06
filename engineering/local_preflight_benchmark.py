@@ -7,27 +7,87 @@ and a reviewed activation change. No cached PASS can replace native tests.
 from __future__ import annotations
 
 import argparse
+import hashlib
+from importlib import metadata
 import json
 import math
 import os
 from pathlib import Path
+import platform
+import re
 from statistics import median
 import shutil
+import stat
+import subprocess
 import sys
 import time
 
 from engineering import local_preflight_qualification as q
+from engineering.ci_experiment_context import digest
+from engineering.local_preflight_config import QUALIFIED_CONFIG
 from project_orchestrator.execution_runtime import NativeWindowsRuntime, RuntimeRequest
 
 COUNTS = (2, 4, 8, 12, 16, 19, 20)
 REPETITIONS = 3
+CONTEXT_PATHS = (
+    "tests", "pyproject.toml", "conftest.py", "pytest.ini", "setup.cfg", "tox.ini",
+    "engineering/run_ci_shard.py", "engineering/local_preflight_qualification.py",
+    "engineering/local_preflight_benchmark.py", "engineering/preflight.py",
+    "engineering/fixtures/ci-timing-profile.json", "engineering/ci_experiment_context.py",
+    "src/project_orchestrator/windows_process_job.py", "src/project_orchestrator/execution_runtime.py",
+)
+
+
+def context_sha256(root):
+    tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", "HEAD", "--", *CONTEXT_PATHS],
+                                   cwd=root, timeout=20)
+    if not tree:
+        raise ValueError("missing qualification inputs")
+    packages = sorted({(dist.metadata["Name"].lower(), dist.version)
+                       for dist in metadata.distributions() if dist.metadata.get("Name")})
+    return digest({"tracked_inputs": hashlib.sha256(tree).hexdigest(),
+                   "python": sys.version, "platform": platform.platform(),
+                   "processor": platform.processor(), "cpus": os.cpu_count(),
+                   "packages": packages})
+
+
+def native_command(root, head, argv, scratch, timeout, config):
+    """Select the reviewed mode before launch, or retain the original native command.
+
+    No failed parallel run can fall back to an apparent successful update.
+    """
+    if config is None or os.name != "nt":
+        return argv
+    if (not isinstance(config, dict) or config.get("workers") not in COUNTS
+            or any(not isinstance(config.get(key), str) or not re.fullmatch(r"[a-f0-9]{64}", config[key])
+                   for key in ("context_sha256", "outcomes_sha256"))
+            or not isinstance(config.get("evidence_ref"), str) or not config["evidence_ref"]
+            or timeout <= 15
+            or argv[1:4] != ["-m", "pytest", "-q"]
+            or argv[4:5] != ["--basetemp"]
+            or argv[6:] != [f"--ignore={path}" for path in q.IGNORES]):
+        return argv
+    try:
+        q.validate_checkout(root, head)
+        if context_sha256(root) != config["context_sha256"]:
+            return argv
+        ram, _ = q._resources([root, scratch.parent])
+        if q.worker_limit(os.cpu_count(), ram) < config["workers"]:
+            return argv
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return argv
+    return [sys.executable, "-m", "engineering.local_preflight_benchmark", "--native-trial",
+            "--head", head, "--scratch", str(scratch), "--count", str(config["workers"]),
+            "--timeout", str(timeout - 10), "--expected-context", config["context_sha256"],
+            "--expected-outcomes", config["outcomes_sha256"]]
 
 
 def select_configuration(pairs):
     """Select a repeatably faster count using matched, freshly measured pairs."""
     if not pairs:
         return {"state": "NO_QUALIFIED_CONFIGURATION", "workers": 1, "comparisons": []}
-    keys = ("head_sha", "collection_sha256", "profile_sha256", "scope_sha256", "outcomes_sha256", "test_count")
+    keys = ("head_sha", "context_sha256", "collection_sha256", "profile_sha256",
+            "scope_sha256", "outcomes_sha256", "test_count")
     identity = None
     comparisons = []
     seen = set()
@@ -38,7 +98,10 @@ def select_configuration(pairs):
         for left, right in trials:
             for row, workers, times in ((left, 1, baseline), (right, count, candidate)):
                 trial_id = row.get("trial_id")
-                seconds = row.get("end_to_end_seconds")
+                # Compare the candidate including all preparation overhead to
+                # the one-shard test process itself, excluding baseline clone
+                # and independent collection costs. This is conservative.
+                seconds = row.get("single_worker_seconds" if workers == 1 else "end_to_end_seconds")
                 if (not isinstance(trial_id, str) or not trial_id or trial_id in seen
                         or row.get("state") != "MAIN_SUITE_QUALIFIED"
                         or row.get("authority") != "BENCHMARK_ONLY_NOT_RELEASE_EVIDENCE"
@@ -63,12 +126,15 @@ def select_configuration(pairs):
         accepted = stable and min(ratios) >= 1 / 0.95
         comparisons.append({"workers": count, "baseline_seconds": baseline,
                             "candidate_seconds": candidate, "median_seconds": median(candidate),
-                            "median_speedup": median(ratios), "stable": stable, "qualified": accepted})
+                            "median_speedup": median(ratios), "stable": stable, "qualified": accepted,
+                            "baseline_measure": "ONE_SHARD_PROCESS_ONLY",
+                            "candidate_measure": "END_TO_END"})
     eligible = [row for row in comparisons if row["qualified"]]
     winner = min(eligible, key=lambda row: (row["median_seconds"], row["workers"])) if eligible else None
     return {"state": "CONFIGURATION_PROPOSED" if winner else "NO_QUALIFIED_CONFIGURATION",
             "workers": winner["workers"] if winner else 1,
-            "comparisons": comparisons, "authority": "BENCHMARK_ONLY_NOT_RELEASE_EVIDENCE"}
+            "comparisons": comparisons, "context": dict(zip(keys, identity)),
+            "authority": "BENCHMARK_ONLY_NOT_RELEASE_EVIDENCE"}
 
 
 def run_trial(head, count, scratch, timeout_seconds, *, progress=print):
@@ -78,6 +144,7 @@ def run_trial(head, count, scratch, timeout_seconds, *, progress=print):
     if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 3600:
         raise ValueError("invalid bounded trial deadline")
     root = q.validate_checkout(q.ROOT, head)
+    context = context_sha256(root)
     scratch = scratch.resolve()
     if not q._disjoint([root, scratch]):
         raise ValueError("trial scratch must be outside source checkout")
@@ -114,9 +181,25 @@ def run_trial(head, count, scratch, timeout_seconds, *, progress=print):
                            max(1, int(deadline - time.monotonic())), progress=progress)
         guard()
         # Remove only clones this trial created. Evidence and private logs stay.
-        shutil.rmtree(clones)
+        def remove_readonly(function, path, exc):
+            # Git pack files are intentionally read-only on Windows. Only
+            # retry removal of regular files inside our own clone directory.
+            owned = Path(path)
+            info = owned.lstat()
+            if (not isinstance(exc, PermissionError) or not stat.S_ISREG(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    or clones.resolve() not in owned.resolve().parents):
+                raise exc
+            owned.chmod(info.st_mode | stat.S_IWRITE)
+            function(path)
+
+        shutil.rmtree(clones, onexc=remove_readonly)
         guard()
-        result.update(trial_id=scratch.name, end_to_end_seconds=round(time.monotonic() - started, 3))
+        q.validate_checkout(root, head)
+        if context_sha256(root) != context:
+            raise ValueError("qualification context changed during trial")
+        result.update(trial_id=scratch.name, context_sha256=context,
+                      end_to_end_seconds=round(time.monotonic() - started, 3))
         for key, value in minima.items():
             result["resource_minima"][key] = min(value, result["resource_minima"][key])
         with (scratch / "trial.json").open("x", encoding="utf-8") as out:
@@ -165,14 +248,31 @@ def main():
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--count", type=int, action="append", required=True)
     parser.add_argument("--timeout", type=int, default=3600)
-    parser.add_argument("--budget", type=int, required=True)
+    parser.add_argument("--budget", type=int)
+    parser.add_argument("--native-trial", action="store_true")
+    parser.add_argument("--expected-context")
+    parser.add_argument("--expected-outcomes")
     parser.add_argument("--quiescent-session-verified", action="store_true",
                         help="Operator/agent has confirmed no active updater or development workload")
     args = parser.parse_args()
-    if not args.quiescent_session_verified:
-        parser.error("verify quiescence and fixture isolation before benchmarking")
-    result = run_series(args.head, args.count, args.scratch, args.timeout,
-                        budget_seconds=args.budget, progress=lambda msg: print(msg, flush=True))
+    def progress(msg):
+        print(msg, flush=True)
+    if args.native_trial:
+        config = QUALIFIED_CONFIG
+        if (config is None or args.count != [config["workers"]]
+                or args.expected_context != config["context_sha256"]
+                or args.expected_outcomes != config["outcomes_sha256"]
+                or context_sha256(q.ROOT) != args.expected_context):
+            parser.error("reviewed native qualification does not match")
+        result = run_trial(args.head, args.count[0], args.scratch, args.timeout, progress=progress)
+        if (result["context_sha256"] != args.expected_context
+                or result["outcomes_sha256"] != args.expected_outcomes):
+            raise RuntimeError("NATIVE_PARALLEL_OUTCOME_OR_CONTEXT_DRIFT")
+    else:
+        if not args.quiescent_session_verified or args.budget is None:
+            parser.error("verify quiescence and fixture isolation; supply a bounded budget")
+        result = run_series(args.head, args.count, args.scratch, args.timeout,
+                            budget_seconds=args.budget, progress=progress)
     print(json.dumps(result, indent=2))
     return 0
 

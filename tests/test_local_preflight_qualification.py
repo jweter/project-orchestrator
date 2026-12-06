@@ -91,3 +91,9 @@ def test_real_two_worker_qualification_preserves_full_reference(tmp_path, monkey
     assert not (ref / "preflight-evidence.json").exists()
     assert (tmp_path / "scratch" / "qualification.json").is_file()
     assert len(list((tmp_path / "scratch" / "receipts").glob("shard-*.json"))) == 2
+    from engineering.local_preflight_benchmark import run_trial
+    trial = run_trial(head, 2, tmp_path / "trial", 120, progress=lambda _: None)
+    assert trial["test_count"] == 4
+    assert trial["outcomes_sha256"] == result["outcomes_sha256"]
+    assert trial["end_to_end_seconds"] >= trial["elapsed_seconds"]
+    assert not (tmp_path / "trial" / "c").exists()

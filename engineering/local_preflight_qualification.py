@@ -174,15 +174,17 @@ def qualify(reference, workers, scratch, head, timeout_seconds, *, progress=prin
     assigned = partition(ids, len(workers), profile, split_modules=SPLIT)
     progress(f"Collected {len(ids)} tests; launching {len(workers)} isolated shards")
     completed_cases = 0
+    worker_elapsed = {}
 
     def shard(index):
         try:
+            worker_started = time.monotonic()
             execute(workers[index], f"w{index}", (
                 "run", "--count", str(len(workers)), "--index", str(index),
                 "--receipt", str(receipts / f"shard-{index}.json"),
                 "--profile", str(workers[index] / PROFILE), "--capture-outcomes",
                 *(flag for module in sorted(SPLIT) for flag in ("--split-module", module))))
-            return index
+            return index, time.monotonic() - worker_started
         except BaseException:
             cancelled.set()
             raise
@@ -191,7 +193,8 @@ def qualify(reference, workers, scratch, head, timeout_seconds, *, progress=prin
         futures = [pool.submit(shard, index) for index in range(len(workers))]
         try:
             for finished, future in enumerate(as_completed(futures), 1):
-                index = future.result()
+                index, seconds = future.result()
+                worker_elapsed[index] = seconds
                 completed_cases += len(assigned[index])
                 progress(f"Shard {index} exited successfully; "
                          f"{finished}/{len(workers)} shards, "
@@ -215,7 +218,9 @@ def qualify(reference, workers, scratch, head, timeout_seconds, *, progress=prin
               "scope_sha256": digest({"ignore": IGNORES, "split": sorted(SPLIT)}),
               "elapsed_seconds": round(time.monotonic() - started, 3),
               "resource_minima": resource_minima,
-              "initial_worker_limit": limit, "separate_native_proofs_run": False}
+              "initial_worker_limit": limit, "separate_native_proofs_run": False,
+              "worker_elapsed_seconds": [round(worker_elapsed[i], 3) for i in range(len(workers))],
+              "single_worker_seconds": round(worker_elapsed[0], 3) if len(workers) == 1 else None}
     with (scratch / "qualification.json").open("x", encoding="utf-8") as out:
         json.dump(result, out, indent=2, sort_keys=True)
     return result

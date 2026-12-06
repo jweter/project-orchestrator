@@ -9,9 +9,9 @@ from engineering import local_preflight_benchmark as bench
 def trial(count, pair, seconds, arm):
     return {"trial_id": f"{count}-{pair}-{arm}", "workers": 1 if arm == "baseline" else count,
             "state": "MAIN_SUITE_QUALIFIED", "authority": "BENCHMARK_ONLY_NOT_RELEASE_EVIDENCE",
-            "head_sha": "a"*40, "collection_sha256": "b"*64, "profile_sha256": "c"*64,
+            "head_sha": "a"*40, "context_sha256": "f"*64, "collection_sha256": "b"*64, "profile_sha256": "c"*64,
             "scope_sha256": "d"*64, "outcomes_sha256": "e"*64, "test_count": 6000,
-            "end_to_end_seconds": seconds,
+            "end_to_end_seconds": seconds, "single_worker_seconds": seconds if arm == "baseline" else None,
             "resource_minima": {"available_ram_gib": 3, "free_disk_gib": 8}}
 
 
@@ -74,3 +74,37 @@ def test_series_counterbalances_and_uses_new_scratch_paths(tmp_path, monkeypatch
     assert len({c[1] for c in calls}) == 6
     assert result["workers"] == 19
     assert (tmp_path / "series" / "selection.json").exists()
+
+
+
+def test_native_mode_never_activates_without_matching_reviewed_config(tmp_path, monkeypatch):
+    from engineering import preflight
+    original = dict(preflight.checks)["tests"]
+    assert bench.native_command(tmp_path, "a"*40, original, tmp_path / "scratch", 3600, None) == original
+    if bench.os.name != "nt":
+        return
+    monkeypatch.setattr(bench.q, "validate_checkout", lambda *args: tmp_path)
+    monkeypatch.setattr(bench, "context_sha256", lambda root: "c"*64)
+    monkeypatch.setattr(bench.q, "_resources", lambda paths: (16, 40))
+    monkeypatch.setattr(bench.os, "cpu_count", lambda: 20)
+    config = {"workers": 19, "context_sha256": "c"*64,
+              "outcomes_sha256": "d"*64, "evidence_ref": "reviewed-trial-fixture"}
+    command = bench.native_command(tmp_path, "a"*40, original, tmp_path / "scratch", 3600, config)
+    assert "--native-trial" in command
+    assert command[command.index("--count")+1] == "19"
+    assert command[command.index("--timeout")+1] == "3590"
+    assert bench.native_command(tmp_path, "a"*40, original + ["--lf"],
+                                tmp_path / "scratch", 3600, config) == original + ["--lf"]
+    monkeypatch.setattr(bench.q, "_resources", lambda paths: (8, 40))
+    assert bench.native_command(tmp_path, "a"*40, original, tmp_path / "scratch", 3600, config) == original
+    config["context_sha256"] = "e"*64
+    assert bench.native_command(tmp_path, "a"*40, original, tmp_path / "scratch", 3600, config) == original
+
+
+
+def test_baseline_provisioning_overhead_cannot_create_false_speedup():
+    data = {19: pairs(19, [950, 950, 950])}
+    for baseline, _ in data[19]:
+        baseline["end_to_end_seconds"] = 1300
+        baseline["single_worker_seconds"] = 900
+    assert bench.select_configuration(data)["workers"] == 1

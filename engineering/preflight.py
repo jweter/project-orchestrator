@@ -296,6 +296,21 @@ def run_check(name: str, argv: list[str]) -> dict:
     }
 
 
+def qualified_test_argv(name: str, argv: list[str], head: str) -> list[str]:
+    if name != "tests" or os.name != "nt":
+        return argv
+    # Direct desktop invocation executes this file rather than a module.
+    # Make the exact checkout importable, then keep the normal sequential
+    # command unless a separately reviewed local configuration matches.
+    sys.path.insert(0, str(ROOT))
+    try:
+        from engineering.local_preflight_benchmark import QUALIFIED_CONFIG, native_command
+        scratch = Path(tempfile.gettempdir()) / ("igp-" + uuid.uuid4().hex[:8])
+        return native_command(ROOT, head, argv, scratch, TEST_CHECK_TIMEOUT_SECONDS, QUALIFIED_CONFIG)
+    finally:
+        sys.path.pop(0)
+
+
 def run_check_with_progress(name: str, argv: list[str], index: int, total: int) -> dict:
     """Display bounded elapsed-time heartbeats without exposing child output."""
     print(f"[{index}/{total}] {name}: RUNNING", flush=True)
@@ -359,7 +374,10 @@ def main() -> int:
             started_at=started_at,
             head_sha=expected_head,
         )
-        result = run_check_with_progress(name, argv, index, len(checks))
+        selected_argv = qualified_test_argv(name, argv, expected_head)
+        if selected_argv != argv:
+            print("Using reviewed local parallel configuration; fresh full coverage required.", flush=True)
+        result = run_check_with_progress(name, selected_argv, index, len(checks))
         results.append(result)
 
         observed_after = git_head(ROOT)
