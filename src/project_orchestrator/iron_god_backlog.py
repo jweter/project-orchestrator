@@ -316,6 +316,35 @@ def record_external_merge_observation(lane_root: Path, item_id: str, *, packet_i
         release_lifecycle_lock(lock)
 
 
+def record_revalidated_external_merge(lane_root: Path, item_id: str, *, packet_id: str,
+                                      head_sha: str, merge_sha: str) -> bool:
+    """Commit an independently revalidated publication to its exact reservation.
+
+    Caller must establish independent local and GitHub evidence first. This
+    compare-and-set never claims a different packet or spends an attempt.
+    """
+    if not all(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha)
+               and sha != "0" * 40 for sha in (head_sha, merge_sha)):
+        return False
+    lock = acquire_lifecycle_lock(state_path(lane_root))
+    try:
+        state = load_state(lane_root)
+        row = state.get("items", {}).get(item_id, {})
+        if (row.get("packets") or [None])[-1] != packet_id:
+            return False
+        receipt = {"packet_id": packet_id, "head_sha": head_sha, "merge_sha": merge_sha}
+        if row.get("outcome") == "MERGED":
+            return row.get("external_merge_revalidated") == receipt
+        if row.get("outcome") != EXTERNAL_MERGE_REVALIDATION_REQUIRED:
+            return False
+        row.update(outcome="MERGED", external_merge_revalidated=receipt,
+                   merged_at_utc=_now(), updated_at_utc=_now())
+        atomic_json(state_path(lane_root), state)
+        return True
+    finally:
+        release_lifecycle_lock(lock)
+
+
 def _record_block_unlocked(lane_root: Path, item_id: str, *, outcome: str) -> dict[str, Any]:
     """A turn that did not start (e.g. its files are under another developer's open PR): no attempt is used."""
     state = load_state(lane_root)

@@ -635,6 +635,21 @@ class GitHub:
     def age_seconds(self, created_at: str) -> float:
         return float(self.merger._age_seconds(created_at))
 
+    def merged_tree_matches_main(self, repo: str, head: str, merge: str) -> bool:
+        """Conservative proof: identical trees and merge commit still on main."""
+        candidate = self.merger.gh_json(["api", f"repos/{repo}/commits/{head}"])
+        merged = self.merger.gh_json(["api", f"repos/{repo}/commits/{merge}"])
+        tree = (candidate.get("commit", {}).get("tree") or {}).get("sha")
+        if (candidate.get("sha") != head or merged.get("sha") != merge
+                or not isinstance(tree, str) or not re.fullmatch(r"[0-9a-f]{40}", tree)
+                or (merged.get("commit", {}).get("tree") or {}).get("sha") != tree):
+            return False
+        comparison = self.merger.gh_json(["api", f"repos/{repo}/compare/{merge}...main"])
+        return (comparison.get("status") in {"ahead", "identical"}
+                and (comparison.get("base_commit") or {}).get("sha") == merge
+                and (comparison.get("merge_base_commit") or {}).get("sha") == merge
+                and comparison.get("behind_by") == 0)
+
     def resolve_thread(self, thread_id: str) -> None:
         query = "mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{isResolved}}}"
         done = subprocess.run(["gh", "api", "graphql", "-f", f"query={query}", "-f", f"t={thread_id}"],
@@ -809,6 +824,84 @@ def reconcile_terminal_publication(lane: ProductLane, github: GitHub, packet_id:
     return True
 
 
+def revalidate_same_head_external_merge(lane: ProductLane, github: GitHub,
+                                       packet_id: str, item: dict[str, Any], *, now: float) -> bool:
+    """Recover only a packet already independently verified at the merged head.
+
+    A different head or tree needs fresh native acceptance, not this fast
+    path. No GitHub mutation, worker launch or autonomous delivery credit.
+    """
+    receipt = item.get("external_merge_observed")
+    if (item.get("state") != "BLOCKED" or item.get("reason") != backlog.EXTERNAL_MERGE_REVALIDATION_REQUIRED
+            or not isinstance(receipt, dict) or receipt.get("locally_verified_head") is not True
+            or receipt.get("head_sha") != item.get("head_sha") or item.get("lane") == "godot"):
+        return False
+    head, merged = receipt.get("head_sha"), receipt.get("merge_sha")
+    if not all(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha)
+               and sha != "0" * 40 for sha in (head, merged)):
+        return False
+    verifier = str(item.get("verified_by") or packet_id)
+    if verifier != packet_id:  # review-repaired heads need their own explicit acceptance linkage
+        return False
+    report = lane._json(lane.reports / f"{verifier}-verification.json", {})
+    required = {"candidate_commit_present", "candidate_descends_from_exact_base",
+                "changed_paths_within_envelope", "fresh_verification_worktree", "builder_change_gates"}
+    checks = report.get("checks")
+    worker = report.get("worker_verification")
+    if (report.get("packet_id") != packet_id or report.get("head_sha") != head
+            or report.get("passed") is not True or not isinstance(checks, list)
+            or not all(isinstance(c, dict) and c.get("ok") is True for c in checks)
+            or not required <= {c.get("name") for c in checks}
+            or not isinstance(worker, list)
+            or not any(isinstance(c, dict) and c.get("command") == "python engineering/preflight.py"
+                       and c.get("ok") is True and c.get("returncode") == 0 for c in worker)):
+        return False
+    packet = lane._json(lane.packets / f"{packet_id}.json", {})
+    slice_ = packet.get("slice")
+    repo = item.get("repository")
+    if (packet.get("packet_id") != packet_id or packet.get("repository") != repo
+            or not isinstance(slice_, dict) or not isinstance(slice_.get("id"), str)):
+        return False
+    # Rate-limit remote reads of historical reservations. No timeout grants authority.
+    last = item.get("external_revalidation_checked_at")
+    if type(last) in (int, float) and 0 <= now - last < 600:
+        return False
+    try:
+        number = int(item["pr"]["number"])
+        pr = github.pull_request(repo, number)
+        def matches(view):
+            return (view.get("number") == number and view.get("state") == "MERGED"
+                    and view.get("baseRefName") == "main" and view.get("headRefOid") == head
+                    and (view.get("mergeCommit") or {}).get("oid") == merged)
+        rollup = pr.get("statusCheckRollup")
+        if (not matches(pr) or pr.get("isDraft") is not False
+                or pr.get("reviewDecision") in {"CHANGES_REQUESTED", "REVIEW_REQUIRED"}
+                or (pr.get("author") or {}).get("login") not in github.merger.ALLOWED_AUTHORS
+                or not isinstance(rollup, list) or not rollup
+                or not all(isinstance(c, dict) and c.get("status") == "COMPLETED"
+                           and c.get("conclusion") in github.merger.PASS_CONCLUSIONS for c in rollup)
+                or not any(c.get("name") == "Canonical preflight" and c.get("conclusion") == "SUCCESS"
+                           for c in rollup)
+                or not github.review_settled(repo, number, head, str(pr.get("createdAt")))
+                or any(t.get("resolved") is not True for t in github.review_threads(repo, number))
+                or not github.merged_tree_matches_main(repo, head, merged)
+                or github.pull_request(repo, number) != pr):
+            item["external_revalidation_checked_at"] = now
+            return False
+        if not backlog.record_revalidated_external_merge(
+            lane.root, slice_["id"], packet_id=packet_id, head_sha=head, merge_sha=merged
+        ):
+            item["external_revalidation_checked_at"] = now
+            return False
+    except Exception:
+        item["external_revalidation_checked_at"] = now
+        return False
+    item.update(state="MERGED", merged_sha=merged, merged_at_utc=_now(),
+                external_merge_revalidated=True, external_revalidation_checked_at=now)
+    item.pop("reason", None)
+    return True
+
+
 def advance_publications(lane: ProductLane, release_repo: Path, *, github: GitHub, memory_root: Path | None,
                          now: Callable[[], float] = time.time, merge: str = "auto") -> list[dict[str, Any]]:
     """Move every open publication one step: push+PR, then CI, then squash merge (authority already checked).
@@ -819,7 +912,10 @@ def advance_publications(lane: ProductLane, release_repo: Path, *, github: GitHu
     events = []
     for packet_id, item in sorted(items.items()):
         if item["state"] not in PUBLICATION_OPEN:
-            if reconcile_terminal_publication(lane, github, packet_id, item):
+            observed = reconcile_terminal_publication(lane, github, packet_id, item)
+            before = item.get("external_revalidation_checked_at")
+            accepted = revalidate_same_head_external_merge(lane, github, packet_id, item, now=now())
+            if observed or accepted or item.get("external_revalidation_checked_at") != before:
                 _save_publications(lane, items)
                 events.append({"packet_id": packet_id, "state": item["state"], "reason": item.get("reason")})
             continue
