@@ -892,6 +892,45 @@ def repository_environment(worktree: Path, check: Callable[[], None]) -> dict[st
     return record
 
 
+CORE_FIXTURE_TESTS = ("tests/test_online_research_live_fixture.py", "tests/test_online_evidence_live_fixture.py")
+CORE_FIXTURE_COMMANDS = ("online-evidence-fixture-server", "online-research", "online-evidence-validate")
+
+
+def core_fixture_required(worktree: Path) -> bool:
+    """Only repositories with the real cross-repository fixture contract need Core's CLI."""
+    return any((worktree / name).is_file() for name in CORE_FIXTURE_TESTS)
+
+
+def core_fixture_dependency_problem(worktree: Path, env: dict[str, str],
+                                    check: Callable[[], None]) -> str | None:
+    """Probe the same PATH and CLI capabilities the real integration tests will use.
+
+    No installs, version changes, network retrieval, or test skips. A known
+    environment problem is not evidence that an implementation is defective.
+    """
+    import shutil
+    import subprocess
+
+    if not core_fixture_required(worktree):
+        return None
+    check()
+    executable = shutil.which("ke", path=env.get("PATH", ""))
+    if executable is None:
+        return "CORE_CLI_MISSING: the real Core integration fixture requires ke on PATH"
+    for command in CORE_FIXTURE_COMMANDS:
+        check()
+        try:
+            result = NativeWindowsRuntime().execute_supervised(
+                RuntimeRequest((executable, command, "--help"), worktree, env, 30), check, interval=0.2,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return f"CORE_CLI_PROBE_FAILED: {command}: {type(exc).__name__}: {str(exc)[:180]}"
+        if result.returncode != 0:
+            detail = _tail((result.stderr or "") + (result.stdout or ""))[-300:]
+            return f"CORE_CLI_COMMAND_UNAVAILABLE: {command} (exit {result.returncode}): {detail}"
+    return None
+
+
 def production_preflight(worktree: Path, check: Callable[[], None], timeout: int) -> dict[str, Any]:
     temp = temp_dir(worktree.parent / f"{worktree.name}.tmp")
     try:
@@ -906,6 +945,10 @@ def production_preflight(worktree: Path, check: Callable[[], None], timeout: int
                             "PYTHONPATH": os.pathsep.join([str(worktree / "src"), str(worktree),
                                                            os.environ.get("PYTHONPATH", "")])}, temp)
     try:
+        dependency_problem = core_fixture_dependency_problem(worktree, env, check)
+        if dependency_problem is not None:
+            return {"command": "probe Core fixture dependency", "returncode": None, "ok": False,
+                    "environment": "DEPENDENCY_BLOCKED", "output_tail": dependency_problem}
         result = NativeWindowsRuntime().execute_supervised(
             RuntimeRequest((environment["python"], *PREFLIGHT_COMMAND), worktree, env, timeout), check, interval=2.0,
         )
@@ -1014,6 +1057,22 @@ def execute_product_packet(
     def check() -> None:
         if not authority():
             raise RuntimeError("EXECUTION_AUTHORITY_REVOKED")
+
+    # Detect a broken external fixture dependency before consuming local model work.
+    if core_fixture_required(worktree):
+        try:
+            check()
+            environment = repository_environment(worktree, check)
+            env = {**os.environ, **environment["overrides"], **PREFLIGHT_CONSOLE,
+                   "PYTHONPATH": os.pathsep.join([str(worktree / "src"), str(worktree),
+                                                  os.environ.get("PYTHONPATH", "")])}
+            problem = core_fixture_dependency_problem(worktree, env, check)
+        except RuntimeError as exc:
+            if "EXECUTION_AUTHORITY_REVOKED" in str(exc):
+                return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_BEFORE_BUILD")
+            return finish("ENVIRONMENT_FAILURE", f"DEPENDENCY_PROBE_FAILED_TO_RUN: {str(exc)[:300]}")
+        if problem is not None:
+            return finish("ENVIRONMENT_FAILURE", f"CORE_FIXTURE_DEPENDENCY_BLOCKED_BEFORE_BUILD: {problem}")
 
     repair = packet.get("repair")
     if repair:  # a bounded review repair of an open pull request's module, on its exact head
@@ -1256,6 +1315,8 @@ def commit_and_verify(packet: dict[str, Any], worktree: Path, base: str, changed
             return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_DURING_PREFLIGHT")
         return finish("ENVIRONMENT_FAILURE", f"PREFLIGHT_FAILED_TO_RUN: {str(exc)[:300]}")
     handback["verification"] = [quick, result]
+    if not result["ok"] and result.get("environment") == "DEPENDENCY_BLOCKED":
+        return finish("ENVIRONMENT_FAILURE", f"CORE_FIXTURE_DEPENDENCY_BLOCKED: {result.get('output_tail', '')}")
     if result["ok"] and result.get("baseline_match"):
         return finish("PASS", "canonical preflight matched the base commit: only failures already present at the base")
     return finish("PASS" if result["ok"] else "FAIL",
