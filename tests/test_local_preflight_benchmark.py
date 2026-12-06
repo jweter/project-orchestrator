@@ -1,0 +1,76 @@
+"""Matched local benchmark selection remains advisory and fail-closed."""
+from copy import deepcopy
+
+import pytest
+
+from engineering import local_preflight_benchmark as bench
+
+
+def trial(count, pair, seconds, arm):
+    return {"trial_id": f"{count}-{pair}-{arm}", "workers": 1 if arm == "baseline" else count,
+            "state": "MAIN_SUITE_QUALIFIED", "authority": "BENCHMARK_ONLY_NOT_RELEASE_EVIDENCE",
+            "head_sha": "a"*40, "collection_sha256": "b"*64, "profile_sha256": "c"*64,
+            "scope_sha256": "d"*64, "outcomes_sha256": "e"*64, "test_count": 6000,
+            "end_to_end_seconds": seconds,
+            "resource_minima": {"available_ram_gib": 3, "free_disk_gib": 8}}
+
+
+def pairs(count, times):
+    return [(trial(count, i, 1000, "baseline"), trial(count, i, seconds, "candidate"))
+            for i, seconds in enumerate(times)]
+
+
+def test_fastest_stable_configuration_not_maximum_workers():
+    data = {8: pairs(8, [300, 290, 310]), 19: pairs(19, [210, 205, 215]),
+            20: pairs(20, [200, 190, 350])}
+    before = deepcopy(data)
+    result = bench.select_configuration(data)
+    assert result["workers"] == 19
+    assert result["state"] == "CONFIGURATION_PROPOSED"
+    assert result["authority"] == "BENCHMARK_ONLY_NOT_RELEASE_EVIDENCE"
+    assert data == before
+
+
+def test_each_pair_must_show_gain():
+    result = bench.select_configuration({19: pairs(19, [940, 940, 960])})
+    assert result["workers"] == 1
+    assert result["state"] == "NO_QUALIFIED_CONFIGURATION"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("head_sha", "f"*40), ("collection_sha256", "f"*64), ("outcomes_sha256", "f"*64),
+    ("test_count", 5999), ("workers", 20), ("end_to_end_seconds", float("nan")),
+    ("resource_minima", {"available_ram_gib": 1, "free_disk_gib": 8}),
+    ("authority", "RELEASE"), ("state", "FAILED"),
+])
+def test_mismatched_or_failed_trial_never_qualifies(field, value):
+    data = {19: pairs(19, [210, 205, 215])}
+    data[19][2][1][field] = value
+    with pytest.raises(ValueError):
+        bench.select_configuration(data)
+
+
+def test_duplicate_trial_or_insufficient_repetitions_rejected():
+    data = {19: pairs(19, [210, 205, 215])}
+    data[19][2][1]["trial_id"] = data[19][0][1]["trial_id"]
+    with pytest.raises(ValueError):
+        bench.select_configuration(data)
+    with pytest.raises(ValueError):
+        bench.select_configuration({19: pairs(19, [210, 205])})
+
+
+def test_series_counterbalances_and_uses_new_scratch_paths(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(bench.q, "ROOT", tmp_path / "source")
+    def fake(head, count, scratch, timeout_seconds, *, progress):
+        calls.append((count, scratch, timeout_seconds))
+        i = (len(calls) - 1) // 2
+        row = trial(19, i, 1000 if count == 1 else 200, "baseline" if count == 1 else "candidate")
+        return row
+    monkeypatch.setattr(bench, "run_trial", fake)
+    result = bench.run_series("a"*40, [19], tmp_path / "series", 3600,
+                              budget_seconds=21600, progress=lambda _: None)
+    assert [c[0] for c in calls] == [1, 19, 19, 1, 1, 19]
+    assert len({c[1] for c in calls}) == 6
+    assert result["workers"] == 19
+    assert (tmp_path / "series" / "selection.json").exists()
