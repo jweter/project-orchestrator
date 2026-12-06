@@ -318,6 +318,38 @@ def test_empty_backlog_refill_end_to_end_yields_a_dispatchable_item_without_fabr
     assert kinds == ["GENERATED", "ADMITTED"]
 
 
+def test_refill_reads_utf8_git_blobs_independent_of_windows_locale(tmp_path: Path) -> None:
+    repository = PORTFOLIO[0]
+    payload = graph(repository)
+    objective = "Bound the cache — keep “newest” entries."
+    payload["capabilities"][0]["slices"][0]["objective"] = objective
+    clone, _ = product(tmp_path, repository, payload)
+    (clone / SOURCE).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8-sig")
+    plane = clone / "engineering" / "control-plane.json"
+    plane.write_text(plane.read_text(encoding="utf-8"), encoding="utf-8-sig")
+    run_git(clone, "add", ".")
+    run_git(clone, "commit", "-q", "-m", "UTF-8 roadmap")
+    head = run_git(clone, "rev-parse", "HEAD")
+    report = run_refill(tmp_path, repository, clone, head)
+    assert report["requests"], report
+    assert not report["direction_required"], report
+    compiled = json.loads((tmp_path / "flow-state" / "capability-graphs"
+                           / f"{repository.replace('/', '__')}.json").read_text(encoding="utf-8"))
+    assert compiled["capabilities"][0]["slices"][0]["objective"] == objective
+
+
+def test_refill_refuses_invalid_utf8_authority_blob(tmp_path: Path) -> None:
+    repository = PORTFOLIO[0]
+    clone, _ = product(tmp_path, repository, graph(repository))
+    (clone / SOURCE).write_bytes(b'{"invalid": "\xff"}')
+    run_git(clone, "add", ".")
+    run_git(clone, "commit", "-q", "-m", "invalid UTF-8 roadmap")
+    report = run_refill(tmp_path, repository, clone, run_git(clone, "rev-parse", "HEAD"))
+    assert not report["requests"]
+    assert not report["admitted"]
+    assert report["direction_required"][0]["reason"] == "AUTHORITY_FILE_INVALID_UTF8"
+
+
 def test_a_rerun_is_idempotent_and_an_unchanged_rejected_draft_is_not_rejudged(tmp_path: Path) -> None:
     repository = PORTFOLIO[1]
     clone, head = product(tmp_path, repository, graph(repository))
