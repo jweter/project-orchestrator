@@ -37,6 +37,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -441,22 +442,37 @@ def _fail(workspace: Path, job: dict[str, Any], reason: str, detail: str = "",
 
 def settle_verification(workspace: Path, job: dict[str, Any], *, now: Callable[[], float],
                         release: Callable[[str], None] | None) -> dict[str, Any] | None:
-    """VERIFYING -> VERIFIED or FAILED once the result is in or the run hung; None means settled and still going.
+    """Settle a verifying or ambiguous launch only after its terminal receipt; age alone is not proof.
 
     Needs neither the repository clone nor GitHub, so it can run for every job on every turn.
     """
     branch = job["branch"]
     result_path = Path(job["result"])
+    launch_id = job.get("launch_id")
+    ambiguous = job["stage"] == "LAUNCH_UNCONFIRMED"
+    def pending(reason: str) -> dict[str, Any]:
+        return {"status": "VERIFYING", "branch": branch, "reason": reason}
+
     if not result_path.is_file():
         if now() - float(job.get("started_at", 0)) > PREFLIGHT_TIMEOUT_S + 600:
-            return _fail(workspace, job, "PREFLIGHT_TIMED_OUT", release=release)
-        return {"status": "VERIFYING", "branch": branch}
+            # Age is not process-tree termination evidence. Keep exclusion
+            # until a bound terminal receipt or explicit reconciliation.
+            return pending("PREFLIGHT_TIMEOUT_RECONCILIATION_REQUIRED")
+        return pending("PREFLIGHT_LAUNCH_UNCONFIRMED") if ambiguous else {"status": "VERIFYING", "branch": branch}
     try:
         verdict = json.loads(result_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return _fail(workspace, job, "PREFLIGHT_RESULT_UNREADABLE", release=release)
+        return pending("PREFLIGHT_RESULT_UNREADABLE")
     if not isinstance(verdict, dict):
-        return _fail(workspace, job, "PREFLIGHT_RESULT_UNREADABLE", release=release)
+        return pending("PREFLIGHT_RESULT_UNREADABLE")
+    if launch_id is not None or ambiguous:
+        if (not isinstance(launch_id, str) or not re.fullmatch(r"[0-9a-f]{32}", launch_id)
+                or verdict.get("schema_version") != 2 or verdict.get("launch_id") != launch_id
+                or verdict.get("terminal") is not True or type(verdict.get("ok")) is not bool):
+            return pending("PREFLIGHT_TERMINAL_RECEIPT_UNVERIFIED")
+    # The child emits its bound terminal receipt only after all supervised
+    # work and cleanup return. A mismatched head is a failure, not a pass;
+    # a matching launch still proves completion of that attempt.
     if verdict.get("head") == job["commit_sha"] and verdict.get("ok") is False and verdict.get("environment") == "DEPENDENCY_BLOCKED":
         return _fail(workspace, job, "PREFLIGHT_DEPENDENCY_BLOCKED", str(verdict.get("output_tail", "")), release=release)
     if (verdict.get("ok") is not True or verdict.get("head") != job["commit_sha"]
@@ -472,13 +488,13 @@ def settle_verification(workspace: Path, job: dict[str, Any], *, now: Callable[[
 
 def harvest(workspace: Path, *, now: Callable[[], float] = time.time,
             release: Callable[[str], None] | None = None) -> list[dict[str, Any]]:
-    """Settle every verifying job (result in, or hung) whatever happens to its repository; returns the failures.
+    """Settle completed or failed verification independently of repository sync.
 
-    A repository that cannot be synced must not leave a finished or hung job holding the shared runtime lease and the
-    portfolio-wide exclusion: that would suppress executable work everywhere else.
+    A completed job must not hold the shared lease merely because its repository is unreachable.
+    Unconfirmed work without terminal evidence retains its exclusion.
     """
     failures = []
-    for job in [row for row in _jobs(workspace) if row["stage"] == "VERIFYING"]:
+    for job in [row for row in _jobs(workspace) if row["stage"] in {"VERIFYING", "LAUNCH_UNCONFIRMED"}]:
         outcome = settle_verification(workspace, job, now=now, release=release)
         if outcome is not None and outcome["status"] == "BLOCKED":
             failures.append({**outcome, "repository": job["repository"]})
@@ -493,8 +509,6 @@ def _advance(job: dict[str, Any], *, workspace: Path, publisher: Callable[[str, 
     tree, branch, repository = Path(job["worktree"]), job["branch"], job["repository"]
     while True:
         stage = job["stage"]
-        if stage == "LAUNCH_UNCONFIRMED":
-            return {"status": "BLOCKED", "reason": "PREFLIGHT_LAUNCH_UNCONFIRMED", "branch": branch}
         if stage == "PREPARED":
             if job.get("dependency_retry_count") == 1 and dependency_inputs != job.get("dependency_context"):
                 return {"status": "BLOCKED", "reason": "DEPENDENCY_CONTEXT_MOVED_BEFORE_RETRY", "branch": branch}
@@ -505,14 +519,15 @@ def _advance(job: dict[str, Any], *, workspace: Path, publisher: Callable[[str, 
                 return {"status": "WAITING_FOR_IDLE", "branch": branch}
             suffix = "-dependency-retry1" if job.get("dependency_retry_count") == 1 else ""
             result = Path(workspace) / "results" / (branch.replace("/", "-") + suffix + ".json")
-            if result.exists():
+            intent = result.with_suffix(".launch.json")
+            if result.exists() or intent.exists():
                 if lease and release is not None:
                     release(lease)
                 return {"status": "BLOCKED", "reason": "PREFLIGHT_RESULT_ALREADY_EXISTS", "branch": branch}
             # Popen can succeed immediately before the process is interrupted.
             # Persist the intent first and never retry an ambiguous launch.
             job.update(stage="LAUNCH_UNCONFIRMED", started_at=now(), pid=None,
-                       result=str(result), lease_id=lease)
+                       result=str(result), lease_id=lease, launch_id=uuid.uuid4().hex)
             if not job.get("dependency_retry_count") and _digest(dependency_inputs):
                 job["dependency_context"] = dependency_inputs
             try:
@@ -522,6 +537,8 @@ def _advance(job: dict[str, Any], *, workspace: Path, publisher: Callable[[str, 
                     release(lease)
                 raise
             try:
+                atomic_json(intent, {"launch_id": job["launch_id"], "head": job["commit_sha"],
+                                     "worktree": str(tree.resolve())})
                 pid = spawn(tree, result)
             except Exception:
                 return {"status": "BLOCKED", "reason": "PREFLIGHT_LAUNCH_UNCONFIRMED", "branch": branch}
@@ -530,7 +547,7 @@ def _advance(job: dict[str, Any], *, workspace: Path, publisher: Callable[[str, 
             job.update(stage="VERIFYING", pid=pid)
             _save(workspace, job)
             return {"status": "VERIFYING", "branch": branch}
-        if stage == "VERIFYING":
+        if stage in {"VERIFYING", "LAUNCH_UNCONFIRMED"}:
             outcome = settle_verification(workspace, job, now=now, release=release)
             if outcome is not None:
                 return outcome

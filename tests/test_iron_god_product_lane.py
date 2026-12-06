@@ -2412,7 +2412,10 @@ def test_the_whole_roadmap_loop_runs_across_repositories_continues_after_a_merge
     def fake_preflight_launch(release_repo, release_sha, worktree, result, log_path):
         result.parent.mkdir(parents=True, exist_ok=True)
         head = git(worktree, "rev-parse", "HEAD")
-        result.write_text(json.dumps({"ok": True, "head": head, "output_tail": "28 passed"}), encoding="utf-8")
+        intent = json.loads(result.with_suffix(".launch.json").read_text(encoding="utf-8"))
+        result.write_text(json.dumps({"ok": True, "head": head, "output_tail": "28 passed", "returncode": 0,
+                                      "schema_version": 2, "launch_id": intent["launch_id"], "terminal": True}),
+                          encoding="utf-8")
         return 4343
 
     def fake_decompose_launch(release_repo, release_sha, request_file, clone, base, result, log_path):

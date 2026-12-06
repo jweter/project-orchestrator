@@ -178,6 +178,14 @@ class Publisher:
         return f"https://github.com/{repository}/pull/99"
 
 
+def write_terminal_result(path: Path, payload: dict) -> None:
+    intent = json.loads(path.with_suffix(".launch.json").read_text(encoding="utf-8"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"schema_version": 2, "returncode": 0 if payload.get("ok") else 1,
+                                "launch_id": intent["launch_id"], "terminal": True, **payload}),
+                    encoding="utf-8")
+
+
 class Preflight:
     """Stands in for the separate preflight process; optionally finishes at once by writing the runner's result file."""
 
@@ -190,7 +198,7 @@ class Preflight:
         if self.finish:
             head = self.head or run(worktree, "rev-parse", "HEAD")
             result.parent.mkdir(parents=True, exist_ok=True)
-            result.write_text(json.dumps({"ok": self.ok, "head": head, "output_tail": self.tail}), encoding="utf-8")
+            write_terminal_result(result, {"ok": self.ok, "head": head, "output_tail": self.tail})
         return 4242
 
 
@@ -257,7 +265,7 @@ def test_a_failed_or_mismatched_preflight_publishes_nothing_and_blocks_with_a_re
     assert publisher.calls == [] and remote_branches(world) == ["main"]
 
 
-def test_a_hung_preflight_is_failed_by_age_not_waited_on_forever(world: dict) -> None:
+def test_an_aged_preflight_requires_reconciliation_without_terminal_receipt(world: dict) -> None:
     items, state, publications = merged_item(world)
     preflight = Preflight(finish=False)
     step(world, items, state, publications, preflight=preflight, now=lambda: 0.0)
@@ -265,7 +273,7 @@ def test_a_hung_preflight_is_failed_by_age_not_waited_on_forever(world: dict) ->
     result = step(world, items, state, publications, preflight=preflight,
                   now=lambda: progress.PREFLIGHT_TIMEOUT_S + 601.0)
 
-    assert result["status"] == "BLOCKED" and result["reason"] == "PREFLIGHT_TIMED_OUT"
+    assert result["status"] == "VERIFYING" and result["reason"] == "PREFLIGHT_TIMEOUT_RECONCILIATION_REQUIRED"
 
 
 def test_heavy_verification_waits_for_an_idle_lane(world: dict) -> None:
@@ -465,7 +473,7 @@ def test_the_preflight_holds_the_runtime_lease_while_it_runs_and_returns_it_when
     result_dir = world["tmp"] / "scratch" / "results"
     (job,) = progress._jobs(world["tmp"] / "scratch")
     Path(job["result"]).parent.mkdir(parents=True, exist_ok=True)
-    Path(job["result"]).write_text(json.dumps({"ok": True, "head": job["commit_sha"]}), encoding="utf-8")
+    write_terminal_result(Path(job["result"]), {"ok": True, "head": job["commit_sha"]})
     finished = step(world, items, state, publications, preflight=preflight, reserve=pool.reserve, release=pool.release)
 
     assert finished["status"] == "OPENED" and pool.held is None and pool.released == ["lease-p"] and result_dir.exists()
@@ -492,7 +500,7 @@ def test_a_failed_a_hung_or_an_unlaunchable_preflight_still_returns_the_lease(wo
     assert failed["reason"] == "PREFLIGHT_FAILED" and pool.held is None and pool.released == ["lease-p"]
 
 
-def test_a_hung_preflight_gives_its_lease_back(world: dict) -> None:
+def test_an_aged_preflight_retains_its_lease_without_terminal_receipt(world: dict) -> None:
     items, state, publications = merged_item(world)
     pool = LeasePool()
     step(world, items, state, publications, preflight=Preflight(finish=False), reserve=pool.reserve,
@@ -501,19 +509,19 @@ def test_a_hung_preflight_gives_its_lease_back(world: dict) -> None:
     result = step(world, items, state, publications, reserve=pool.reserve, release=pool.release,
                   now=lambda: progress.PREFLIGHT_TIMEOUT_S + 601.0)
 
-    assert result["reason"] == "PREFLIGHT_TIMED_OUT" and pool.held is None
+    assert result["reason"] == "PREFLIGHT_TIMEOUT_RECONCILIATION_REQUIRED" and pool.held == "lease-p"
 
 
-def test_a_launch_that_raises_returns_the_lease(world: dict) -> None:
+def test_an_ambiguous_launch_retains_its_lease(world: dict) -> None:
     items, state, publications = merged_item(world)
     pool = LeasePool()
 
     def broken(*_a):
         raise OSError("cannot launch")
 
-    with pytest.raises(OSError):
-        step(world, items, state, publications, preflight=broken, reserve=pool.reserve, release=pool.release)
-    assert pool.held is None and pool.released == ["lease-p"]
+    result = step(world, items, state, publications, preflight=broken, reserve=pool.reserve, release=pool.release)
+    assert result["reason"] == "PREFLIGHT_LAUNCH_UNCONFIRMED"
+    assert pool.held == "lease-p" and pool.released == []
 
 
 # --- one open progress pull request per repository (found while rehearsing the whole loop) -------------------------------
@@ -563,7 +571,7 @@ def test_a_finished_preflight_is_settled_and_its_lease_returned_with_no_reposito
     step(world, items, state, publications, preflight=Preflight(finish=False), reserve=pool.reserve, release=pool.release)
     (job,) = progress._jobs(world["tmp"] / "scratch")
     Path(job["result"]).parent.mkdir(parents=True, exist_ok=True)
-    Path(job["result"]).write_text(json.dumps({"ok": True, "head": job["commit_sha"]}), encoding="utf-8")
+    write_terminal_result(Path(job["result"]), {"ok": True, "head": job["commit_sha"]})
     assert progress.verifying(world["tmp"] / "scratch") and pool.held == "lease-p"
 
     failures = progress.harvest(world["tmp"] / "scratch", release=pool.release)  # no clone, no graph, no GitHub
@@ -572,7 +580,7 @@ def test_a_finished_preflight_is_settled_and_its_lease_returned_with_no_reposito
     assert pool.held is None and progress._jobs(world["tmp"] / "scratch")[0]["stage"] == "VERIFIED"
 
 
-def test_a_failed_or_hung_preflight_is_settled_globally_and_reported_with_its_repository(world: dict) -> None:
+def test_global_harvest_keeps_aged_unconfirmed_preflight_excluded(world: dict) -> None:
     items, state, publications = merged_item(world)
     pool = LeasePool()
     step(world, items, state, publications, preflight=Preflight(finish=False), reserve=pool.reserve,
@@ -582,9 +590,9 @@ def test_a_failed_or_hung_preflight_is_settled_globally_and_reported_with_its_re
     failures = progress.harvest(world["tmp"] / "scratch", now=lambda: progress.PREFLIGHT_TIMEOUT_S + 601.0,
                                 release=pool.release)
 
-    assert [(f["repository"], f["reason"]) for f in failures] == [(REPO, "PREFLIGHT_TIMED_OUT")]
-    assert pool.held is None and not progress.verifying(world["tmp"] / "scratch")
-    assert progress.harvest(world["tmp"] / "scratch") == []  # settled once
+    assert failures == []
+    assert pool.held == "lease-p" and progress.verifying(world["tmp"] / "scratch")
+    assert progress.harvest(world["tmp"] / "scratch") == []  # still awaiting terminal evidence
 
 
 def test_a_verified_job_published_later_still_pushes_only_the_verified_commit(world: dict) -> None:
@@ -789,19 +797,26 @@ def test_dependency_retry_preserves_original_receipt_and_reuses_exact_commit(wor
         spawned.append((tree, result))
         result.parent.mkdir(parents=True, exist_ok=True)
         first = len(spawned) == 1
-        result.write_text(json.dumps({
-            "schema_version": 1 if blocker == "old_schema" and first else 2,
+        write_terminal_result(result, {
+            "schema_version": 2,
             "head": "f"*40 if blocker == "wrong_head" and first else run(tree, "rev-parse", "HEAD"),
             "ok": not first and blocker != "retry_failed",
             "environment": None if blocker == "generic_failure" else "DEPENDENCY_BLOCKED",
             "returncode": None if first or blocker == "retry_failed" else 0,
             "output_tail": "CORE_CLI_MISSING"
-        }), encoding="utf-8")
+        })
+        if blocker == "old_schema" and first:
+            saved = json.loads(result.read_text(encoding="utf-8"))
+            saved["schema_version"] = 1
+            result.write_text(json.dumps(saved), encoding="utf-8")
         return 4242
     previous = None if blocker == "legacy" else "a"*64
     current = "a"*64 if blocker == "same_context" else None if blocker == "missing_context" else "b"*64
     assert step(world, items, state, publications, preflight=spawn, dependency_inputs=previous)["status"] == "VERIFYING"
     failed = step(world, items, state, publications, preflight=spawn, dependency_inputs=previous)
+    if blocker == "old_schema":
+        assert failed["status"] == "VERIFYING" and len(spawned) == 1
+        return
     assert failed["status"] == "BLOCKED"
     tree, original = spawned[0]
     saved = original.read_bytes()
@@ -839,3 +854,37 @@ def test_uncertain_progress_launch_keeps_durable_intent_and_lease(world):
     assert len(started) == 1 and released == [] and progress.verifying(workspace)
     assert progress.harvest(workspace, now=lambda: 100000.0, release=released.append) == []
     assert released == []
+
+@pytest.mark.parametrize("defect", [None, "wrong_nonce", "not_terminal", "wrong_head", "failed", "old_schema"])
+def test_ambiguous_progress_launch_harvests_only_bound_completion(world, defect):
+    items, state, publications = merged_item(world)
+    workspace = world["tmp"] / "scratch"
+    pool, publisher = LeasePool(), Publisher()
+    started = []
+    def spawn(tree, result):
+        started.append(result)
+        raise OSError("lost launch return")
+    kwargs = {"preflight": spawn, "reserve": pool.reserve, "release": pool.release, "publisher": publisher}
+    assert step(world, items, state, publications, **kwargs)["reason"] == "PREFLIGHT_LAUNCH_UNCONFIRMED"
+    job = progress._jobs(workspace)[0]
+    verdict = {"ok": defect != "failed", "head": "f"*40 if defect == "wrong_head" else job["commit_sha"]}
+    if defect == "wrong_nonce":
+        verdict["launch_id"] = "0"*32
+    elif defect == "not_terminal":
+        verdict["terminal"] = False
+    elif defect == "old_schema":
+        verdict["schema_version"] = 1
+    write_terminal_result(started[0], verdict)
+    failures = progress.harvest(workspace, release=pool.release)
+    if defect in {"wrong_nonce", "not_terminal", "old_schema"}:
+        assert failures == [] and pool.held == "lease-p" and progress.verifying(workspace)
+        assert step(world, items, state, publications, **kwargs)["reason"] == "PREFLIGHT_TERMINAL_RECEIPT_UNVERIFIED"
+        assert not publisher.calls
+    elif defect in {"wrong_head", "failed"}:
+        assert failures[0]["reason"] == "PREFLIGHT_FAILED" and pool.held is None
+        assert not publisher.calls and not progress.verifying(workspace)
+    else:
+        assert failures == [] and pool.held is None and not progress.verifying(workspace)
+        assert step(world, items, state, publications, **kwargs)["status"] == "OPENED"
+        assert len(publisher.calls) == 1
+    assert len(started) == 1

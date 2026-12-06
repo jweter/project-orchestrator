@@ -156,3 +156,18 @@ def test_revocation_after_last_native_check_cannot_publish_green(tmp_path):
     result = result_of(tmp_path, preflight=lambda *_: {"ok": True, "returncode": 0},
                        authority=lambda: next(answers))
     assert not result["ok"] and "AUTHORITY_REVOKED" in result["output_tail"]
+
+def test_bound_runner_receipt_written_only_after_preflight_returns(tmp_path):
+    observed = []
+    result_path = tmp_path / "out" / "result.json"
+    def preflight(*_):
+        assert not result_path.exists()
+        observed.append(True)
+        return {"ok": True, "returncode": 0}
+    result = result_of(tmp_path, preflight=preflight, authority=lambda: True,
+                       launch_id="b"*32, expected_head="a"*40)
+    assert observed == [True] and result["terminal"] is True and result["launch_id"] == "b"*32
+    assert result["ok"] is True
+    wrong = result_of(tmp_path, preflight=preflight, authority=lambda: True,
+                      launch_id="c"*32, expected_head="d"*40)
+    assert observed == [True] and wrong["ok"] is False and wrong["terminal"] is True
