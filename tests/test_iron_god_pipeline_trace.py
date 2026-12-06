@@ -93,7 +93,7 @@ def test_a_decomposed_slice_is_progressing_and_counts_its_children() -> None:
 
 def test_a_local_slice_that_spent_its_attempts_is_named() -> None:
     local = request("RM-l", level=1, builder="LOCAL", reason="WITHIN_MEASURED_LOCAL_CAPABILITY", acceptance_examples=EXAMPLES_OK)
-    assert run(local)["stage"] == "LOCAL_BUILD" and run(local)["blocker"] is None
+    assert run(local)["blocker"]["code"] == "LOCAL_DRAFT_QUEUED"
     spent = run(local, context=ctx(backlog={"RM-l": {"attempts": 3, "outcome": "FAIL: preflight"}}))
     assert spent["blocker"]["code"] == "LOCAL_BUILD_EXHAUSTED"
 
@@ -196,7 +196,8 @@ def test_a_stopped_or_partial_plan_is_reported_as_such_never_as_progress() -> No
     taken = run(request(), context=ctx(plans={"RM-a": "PARTIAL"}, dispatched={"RM-a": "2026-11-08T14:00:00Z"}))
     assert taken["blocker"]["code"] == "CAPABLE_BUILDER_DISPATCHED"                 # the stronger builder has the residual
     active = run(request(), context=ctx(plans={"RM-a": "ACTIVE"}))
-    assert active["stage"] == "DECOMPOSED" and active["status"] == "PROGRESSING"
+    assert active["stage"] == "DECOMPOSED" and active["status"] == "WAITING"
+    assert active["blocker"]["code"] == "DECOMPOSITION_CHILDREN_UNOBSERVED"
 
 
 
@@ -336,14 +337,105 @@ def test_a_local_slice_the_local_builder_cannot_start_is_named_not_shown_as_prog
     assert row["blocker"]["code"] == "LOCAL_NEEDS_DRAFT" and row["evidence"]["missing"] == "acceptance_examples"
 
 
-def test_a_local_slice_with_its_independent_examples_is_progressing() -> None:
+def test_a_local_slice_with_its_independent_examples_is_queued() -> None:
     row = run(request("RM-ok", level=1, builder="LOCAL", reason="WITHIN_MEASURED_LOCAL_CAPABILITY", acceptance_examples=EXAMPLES_OK))
-    assert row["status"] == "PROGRESSING" and row["blocker"] is None
+    assert row["status"] == "WAITING" and row["blocker"]["code"] == "LOCAL_DRAFT_QUEUED"
 
 
-def test_an_admitted_local_slice_is_progressing_even_without_declared_examples() -> None:
+def test_an_admitted_local_slice_waits_without_verified_worker_even_without_declared_examples() -> None:
     """A draft written by a stronger agent was admitted: the lane builds it, so it is not waiting for a draft."""
     local = request("RM-adm", level=2, builder="LOCAL", reason="WITHIN_MEASURED_LOCAL_CAPABILITY")
     admitted = ctx(events={"RM-adm": [{"kind": "ADMITTED", "at": "2026-11-12T01:00:00Z"}]})
     row = run(local, context=admitted)
-    assert row["status"] == "PROGRESSING" and row["blocker"] is None
+    assert row["status"] == "WAITING" and row["blocker"]["code"] == "LOCAL_BUILD_QUEUED"
+    live = run(local, context={**admitted, "active_local": "RM-adm"})
+    assert live["status"] == "PROGRESSING" and live["evidence"]["worker_liveness"] == "ALIVE"
+
+
+def test_terminal_capable_dispatches_are_not_live_and_spent_attempts_are_visible(tmp_path):
+    req = request("RM-rock", level=3, slice_acceptance=[])
+    directory = tmp_path / "roadmap-requests"
+    directory.mkdir()
+    (directory / "RM-rock.json").write_text(json.dumps(req), encoding="utf-8")
+    dispatch = tmp_path / "capable-dispatches"
+    dispatch.mkdir()
+    for n in range(pt.capable_builder.MAX_ATTEMPTS):
+        (dispatch / f"{n}.json").write_text(json.dumps({
+            "task_key": f"RM-rock#a{n}", "status": "FAIL",
+        }), encoding="utf-8")
+    report = pt.scan(tmp_path, now=NOW)
+    assert report["slices"][0]["status"] == "BLOCKED"
+    assert report["slices"][0]["blocker"]["code"] == "CAPABLE_ATTEMPTS_EXHAUSTED"
+
+
+def test_historical_draft_failures_are_not_current_local_progress(tmp_path):
+    req = request("RM-local", level=1, builder="LOCAL", acceptance_examples=EXAMPLES_OK)
+    directory = tmp_path / "roadmap-requests"
+    directory.mkdir()
+    (directory / "RM-local.json").write_text(json.dumps(req), encoding="utf-8")
+    jobs = tmp_path / pt.drafter.JOBS
+    jobs.mkdir()
+    for n in range(pt.drafter.MAX_ATTEMPTS):
+        (jobs / f"RM-local.a{n}.json").write_text(json.dumps({
+            "id": "RM-local", "attempt": n, "stage": "FAILED", "reason": "ConnectionRefusedError",
+        }), encoding="utf-8")
+    row = pt.scan(tmp_path, now=NOW)["slices"][0]
+    assert row["status"] == "WAITING" and row["blocker"]["code"] == "LOCAL_DRAFT_ATTEMPTS_SPENT"
+    assert row["evidence"]["attempts"] == pt.drafter.MAX_ATTEMPTS
+
+
+@pytest.mark.parametrize("record,status,code", [
+    ({"status": "DISPATCHED", "started_at": OLD - pt.capable_builder.STALE_SECONDS}, "WAITING", "CAPABLE_DISPATCH_UNVERIFIED"),
+    ({"status": "DISPATCHED"}, "WAITING", "CAPABLE_DISPATCH_UNVERIFIED"),
+    ({"status": "DISPATCHED", "started_at": NOW - 60}, "PROGRESSING", "CAPABLE_BUILDER_DISPATCHED"),
+    ({"status": "PASS", "outcome_kind": "PRODUCT_PR", "pr_state": "OPEN"}, "WAITING", "CAPABLE_PR_PENDING"),
+    ({"status": "PASS", "outcome_kind": "PRODUCT_PR", "pr_state": "MERGED"}, "DONE", None),
+])
+def test_capable_records_distinguish_pending_merge_and_unverified_dispatch(tmp_path, record, status, code):
+    req = request("RM-rock", level=3, slice_acceptance=[])
+    directory = tmp_path / "roadmap-requests"
+    directory.mkdir()
+    (directory / "RM-rock.json").write_text(json.dumps(req), encoding="utf-8")
+    dispatch = tmp_path / "capable-dispatches"
+    dispatch.mkdir()
+    (dispatch / "a.json").write_text(json.dumps({"task_key": "RM-rock#a0", **record}), encoding="utf-8")
+    row = pt.scan(tmp_path, now=NOW)["slices"][0]
+    assert row["status"] == status
+    assert (row["blocker"] or {}).get("code") == code
+
+
+def test_blocked_decomposition_with_spent_capable_attempts_reports_both():
+    row = run(request(), context=ctx(plans={"RM-a": "BLOCKED"}, capable_spent={"RM-a"}))
+    assert row["blocker"]["code"] == "CAPABLE_ATTEMPTS_EXHAUSTED"
+    assert row["evidence"]["plan_status"] == "BLOCKED"
+
+
+@pytest.mark.parametrize("state,liveness,base,status,blocker", [
+    ("RUNNING", "ALIVE", "a"*40, "PROGRESSING", None),
+    ("RUNNING", "DEAD", "a"*40, "WAITING", "GODOT_WORKER_UNVERIFIED"),
+    ("RUNNING", "UNKNOWN", "a"*40, "WAITING", "GODOT_WORKER_UNVERIFIED"),
+    ("RUNNING", "ALIVE", "b"*40, "WAITING", "GODOT_WORKER_UNVERIFIED"),
+    ("BUILT", "DEAD", "a"*40, "WAITING", "GODOT_PUBLICATION_PENDING"),
+    ("NEEDS_RECONCILIATION", "UNKNOWN", "a"*40, "WAITING", "GODOT_WORKER_UNVERIFIED"),
+])
+def test_godot_jobs_use_their_own_worker_identity(tmp_path, monkeypatch, state, liveness, base, status, blocker):
+    req = request("RM-godot", repository="jweter/Project-Everward", level=1, builder="LOCAL",
+                  gdscript={"entry": "test"}, exact_head="a"*40, owner_approved=True)
+    directory = tmp_path / "roadmap-requests"
+    directory.mkdir()
+    (directory / "RM-godot.json").write_text(json.dumps(req), encoding="utf-8")
+    path = pt.godot_lane.job_path(tmp_path, req)
+    path.parent.mkdir()
+    path.write_text(json.dumps({"id": req["id"], "repository": req["repository"],
+                                "base": base, "state": state,
+                                "worker": {"pid": 123, "host": "host", "process_start_fingerprint": "known"}}),
+                    encoding="utf-8")
+    monkeypatch.setattr(pt, "worker_liveness", lambda worker: liveness)
+    row = pt.scan(tmp_path, now=NOW)["slices"][0]
+    assert row["stage"] == "GODOT_BUILD" and row["status"] == status
+    assert (row["blocker"] or {}).get("code") == blocker
+
+
+def test_unstarted_godot_work_is_not_a_python_draft():
+    req = request("RM-godot", level=1, builder="LOCAL", gdscript={})
+    assert run(req)["blocker"]["code"] == "GODOT_BUILD_QUEUED"
