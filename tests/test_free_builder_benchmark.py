@@ -17,6 +17,9 @@ from benchmark import (  # noqa: E402
     safe_relative,
     verify,
     local_ollama_proposal,
+    live_supervisor,
+    quiescence_verified,
+    main,
     BASELINE,
 )
 
@@ -102,6 +105,66 @@ class TestBenchmark(unittest.TestCase):
     def test_local_inference_refuses_low_memory(self, _memory, _running):
         with self.assertRaisesRegex(RuntimeError, "3-GiB"):
             local_ollama_proposal("qwen2.5-coder:7b")
+
+    def test_missing_supervisor_record_blocks(self):
+        with patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name}):
+            self.assertTrue(live_supervisor())
+
+    def test_unknown_or_live_supervisor_blocks(self):
+        from datetime import UTC, datetime, timedelta
+        state = Path(self.tmp.name) / "ExponentialEngine" / "flow-state"
+        state.mkdir(parents=True)
+        heartbeat = {"heartbeat_at_utc": (datetime.now(UTC) - timedelta(minutes=10)).isoformat(),
+                     "status": "RUNNING_CURRENT", "process_instance_id": "instance"}
+        worker = {"pid": 123, "instance_id": "instance", "process_start_fingerprint": "windows:123"}
+        (state / "supervisor-generation-heartbeat.json").write_text(json.dumps(heartbeat))
+        (state / "supervisor-process-instance.json").write_text(json.dumps(
+            {"process_instance_id": "instance", "worker": worker}))
+        with patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name}):
+            for liveness in ("ALIVE", "UNKNOWN", "DEAD"):
+                with patch("project_orchestrator.recovery_manager.worker_liveness", return_value=liveness):
+                    self.assertEqual(live_supervisor(), liveness != "DEAD")
+            worker.pop("process_start_fingerprint")
+            (state / "supervisor-process-instance.json").write_text(json.dumps(
+                {"process_instance_id": "instance", "worker": worker}))
+            self.assertTrue(live_supervisor())
+
+    @patch("benchmark.live_supervisor", return_value=False)
+    def test_quiescence_requires_owner_hold_and_exact_empty_pool(self, _running):
+        state = Path(self.tmp.name) / "lease"
+        state.mkdir()
+        path = state / "runtime-leases.json"
+        caps = {"resource:ollama": 1, "native-windows": 6, "laptop-actor": 6, "resource:unreal": 1}
+        pool = {"schema_version": 2, "leases": [], "capacities": caps, "running": dict.fromkeys(caps, 0)}
+        with patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name, "EXPONENTIAL_ENGINE_STATE": str(state)}):
+            with patch("project_orchestrator.human_ownership.owner_control_status", return_value="OWNER_CONTROL_ACTIVE"):
+                self.assertFalse(quiescence_verified())
+                path.write_text(json.dumps(pool))
+                self.assertTrue(quiescence_verified())
+                pool["leases"] = [{"worker_id": "active"}]
+                path.write_text(json.dumps(pool))
+                self.assertFalse(quiescence_verified())
+            with patch("project_orchestrator.human_ownership.owner_control_status", return_value="AUTHORIZED"):
+                self.assertFalse(quiescence_verified())
+
+    @patch("benchmark.live_supervisor", return_value=False)
+    @patch("benchmark.memory_gib", return_value=8)
+    @patch("benchmark.quiescence_verified", return_value=False)
+    @patch("benchmark.urllib.request.urlopen")
+    def test_unknown_quiescence_never_calls_model(self, urlopen, _quiet, _memory, _running):
+        with self.assertRaisesRegex(RuntimeError, "Isolated owner-held"):
+            local_ollama_proposal("model", isolated_session_confirmed=True)
+        urlopen.assert_not_called()
+
+    @patch("benchmark.local_ollama_proposal", return_value='{"files":{"src/tempo.py":"untrusted"}}')
+    @patch("benchmark.verify")
+    def test_local_patch_only_writes_unexecuted_proposal(self, verify_mock, inference):
+        proposal = Path(self.tmp.name) / "proposal.json"
+        self.assertEqual(main(["local-patch", "--workspace", str(self.root), "--proposal", str(proposal),
+                              "--isolated-session-confirmed"]), 0)
+        self.assertEqual(proposal.read_text(), inference.return_value)
+        self.assertEqual((self.root / "src" / "tempo.py").read_text(), BASELINE)
+        verify_mock.assert_not_called()
 
     @patch("benchmark.shutil.which", return_value=None)
     def test_isolated_tool_executable_discovered_without_path_changes(self, _which):
