@@ -76,3 +76,16 @@ def test_invalid_graph_is_reported_without_diagnostic_crash():
                         [{"reason": "CAPABILITY_GRAPH_INVALID", "evidence": "bad graph", "question": "Fix graph"}], [])
     assert rows[0]["observed_evidence"] == ["bad graph"]
     assert not rows[0]["product_decision_required"]
+
+
+def test_verification_only_frontier_names_capability_and_does_not_request_new_work():
+    nodes = [{"id": "verify-me", "state": "IMPLEMENTED_UNVERIFIED",
+              "capability": "Deliver feature A", "depends_on": []},
+             {"id": "waiting", "state": "BLOCKED", "depends_on": ["verify-me"]}]
+    rows = explain_rows(PORTFOLIO[0], HEAD, SOURCE, {"capabilities": nodes},
+                        [{"reason": "BLOCKED", "question": "No executable slice"}], [])
+    assert [row["capability"] for row in rows] == ["verify-me"]
+    assert rows[0]["classification"] == "VERIFICATION"
+    assert rows[0]["declared_objective"] == "Deliver feature A"
+    assert not rows[0]["product_decision_required"]
+    assert "acceptance evidence" in rows[0]["question"]
