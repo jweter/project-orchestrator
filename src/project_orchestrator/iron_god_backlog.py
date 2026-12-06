@@ -69,7 +69,8 @@ MAX_TEXT = 1100  # Canon bounds handoff text at 1200 characters; the packet adds
 BUILDABLE_LEVELS = {1, 2}  # the levels the local product worker can build (measured)
 DIRECT_ATTEMPTS = 1  # measured: a repeated directed edit re-emits the same answer; a failure goes back to planning
 AGENT_ID = "iron-god"  # the assignee this engine builds; every other assignee owns its own items
-IN_FLIGHT = {"DISPATCHED", "ACCEPTED_LOCAL", "PR_BLOCKED"}  # an Iron God attempt that still holds its files
+EXTERNAL_MERGE_REVALIDATION_REQUIRED = "EXTERNAL_MERGE_REVALIDATION_REQUIRED"
+IN_FLIGHT = {"DISPATCHED", "ACCEPTED_LOCAL", "PR_BLOCKED", EXTERNAL_MERGE_REVALIDATION_REQUIRED}
 EXTERNAL = "COMPLETED_EXTERNALLY"  # verified on main by the worker: approved tests pass and the module changed
 
 
@@ -286,6 +287,21 @@ def record_item(lane_root: Path, item_id: str, *, packet_id: str, outcome: str,
     try:
         return _record_item_unlocked(lane_root, item_id, packet_id=packet_id, outcome=outcome,
                                      failed_source_fingerprint=failed_source_fingerprint)
+    finally:
+        release_lifecycle_lock(lock)
+
+
+def record_external_merge_observation(lane_root: Path, item_id: str, *, packet_id: str) -> None:
+    """Retain the exact packet's reservation and retry history; never infer acceptance."""
+    lock = acquire_lifecycle_lock(state_path(lane_root))
+    try:
+        state = load_state(lane_root)
+        row = state.get("items", {}).get(item_id, {})
+        if (row.get("outcome") not in {"PR_BLOCKED", "ACCEPTED_LOCAL"}
+                or (row.get("packets") or [None])[-1] != packet_id):
+            return
+        row.update(outcome=EXTERNAL_MERGE_REVALIDATION_REQUIRED, updated_at_utc=_now())
+        atomic_json(state_path(lane_root), state)
     finally:
         release_lifecycle_lock(lock)
 
