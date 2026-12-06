@@ -179,3 +179,14 @@ def test_ci_comparison_rejects_missing_match_reference_and_mixed_contexts():
         data["pairs"][0][arm]["environment_sha256"] = "e" * 64
     with pytest.raises(ValueError, match="mixed comparison"):
         compare_matched_ci_trials(data)
+
+
+@pytest.mark.parametrize("seconds,outcome", [
+    (95, "UNCHANGED"), (105, "UNCHANGED"), (94.999, "IMPROVED"), (105.001, "DEGRADED"),
+])
+def test_ci_comparison_respects_exact_tolerance_boundary(seconds, outcome):
+    data = matched_ci_evidence()
+    for pair in data["pairs"]:
+        pair["baseline"]["elapsed_seconds"] = 100
+        pair["candidate"]["elapsed_seconds"] = seconds
+    assert compare_matched_ci_trials(data)["metric_results"]["ci_elapsed_seconds"]["outcome"] == outcome
