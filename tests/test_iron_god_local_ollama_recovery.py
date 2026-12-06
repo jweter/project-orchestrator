@@ -242,6 +242,7 @@ def test_planner_cancellation_is_environment_not_model_failure(tmp_path, monkeyp
     result = worker.execute_product_packet(packet, authority=lambda: True, plan=cancelled)
     assert result["status"] == "ENVIRONMENT_FAILURE"
     assert result["summary"] == summary
+    (tmp_path / "ledger").mkdir()
     row = backlog.record_item(tmp_path / "ledger", "slice", packet_id="P1",
                               outcome=result["status"] + ": " + result["summary"])
     assert row["attempts"] == 0
