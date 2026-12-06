@@ -47,20 +47,8 @@ def test_only_the_guarded_local_ollama_call_tags_a_refused_connection(monkeypatc
         worker.production_generate("bounded prompt", 128, lambda: None)
 
 
-class _QuietTrace:
-    def __init__(self, *_args, **_kwargs):
-        pass
-
-    def phase(self, *_args):
-        pass
-
-    def wrap(self, _phase, fn):
-        return fn
-
-
 def _directed_handback(tmp_path, monkeypatch, failure, *, after_reply=False):
-    monkeypatch.setattr(worker.execution_status, "Trace", _QuietTrace)
-    monkeypatch.setattr(worker.execution_status, "dir_from_env", lambda: tmp_path)
+    monkeypatch.setattr(worker.execution_status, "dir_from_env", lambda: None)
     monkeypatch.setattr(worker, "_git", lambda _root, *args: SimpleNamespace(
         returncode=0, stdout="repair-branch" if "--abbrev-ref" in args else BASE
     ))
@@ -374,8 +362,7 @@ def test_recovery_timeout_stops_its_unresponsive_child(tmp_path, monkeypatch):
     ("MEMORY_PRESSURE: test", "PLANNER_CANCELLED: MEMORY_PRESSURE: test"),
 ])
 def test_planner_cancellation_is_environment_not_model_failure(tmp_path, monkeypatch, reason, summary):
-    monkeypatch.setattr(worker.execution_status, "Trace", _QuietTrace)
-    monkeypatch.setattr(worker.execution_status, "dir_from_env", lambda: tmp_path)
+    monkeypatch.setattr(worker.execution_status, "dir_from_env", lambda: None)
     monkeypatch.setattr(worker, "_git", lambda _root, *args: SimpleNamespace(
         returncode=0, stdout="repair-branch" if "--abbrev-ref" in args else BASE))
     monkeypatch.setattr(worker, "changed_paths", lambda _worktree: [])
