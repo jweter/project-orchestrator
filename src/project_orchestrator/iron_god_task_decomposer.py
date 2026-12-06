@@ -922,8 +922,9 @@ def local_work_waiting(lane_root: Path, requests: list[dict[str, Any]]) -> bool:
     for request in requests:
         if not drafter.eligible(request) or request["id"] in admitted:
             continue
-        spent = drafter.spent_attempts(lane_root, [r for r in drafter._jobs(lane_root) if r.get("id") == request["id"]])
-        if spent < (1 if request.get("capability_level") == drafter.DIRECTED_LEVEL else drafter.MAX_ATTEMPTS):
+        rows = [r for r in drafter._jobs(lane_root) if r.get("id") == request["id"]]
+        if drafter.draft_attempt_kind(lane_root, rows,
+                                      directed=request.get("capability_level") == drafter.DIRECTED_LEVEL):
             return True
     return False
 
@@ -935,9 +936,8 @@ def drafting_exhausted(lane_root: Path, ident: str, *, directed: bool = False) -
     rows = [r for r in drafter._jobs(lane_root) if r.get("id") == ident]
     if any(r.get("stage") == "DRAFTING" for r in rows):
         return False
-    spent = drafter.spent_attempts(lane_root, rows)
-    limit = 1 if directed else drafter.MAX_ATTEMPTS
-    return spent >= limit and drafter._draft_state(lane_root, ident) != "UNJUDGED"
+    return (drafter.draft_attempt_kind(lane_root, rows, directed=directed, require_endpoint=False) is None
+            and drafter._draft_state(lane_root, ident) != "UNJUDGED")
 
 
 def remaining_independent_work(plan: dict[str, Any], statuses: dict[str, str]) -> bool:

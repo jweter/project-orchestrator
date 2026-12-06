@@ -1203,3 +1203,73 @@ def test_outage_recovery_endpoint_probe_never_starts_a_daemon(monkeypatch, host,
     assert drafter._local_endpoint_ready_or_recoverable() is expected
     if (host, port) != ("127.0.0.1", 11434):
         assert calls == []
+
+
+@pytest.mark.parametrize("expression", [
+    "float('nan')", "float('inf')", "float('-inf')",
+])
+def test_approved_nonfinite_float_example_survives_draft_and_native_test_rendering(world, expression):
+    name = "full_render_cap_usage_status"
+    examples = [
+        {"call": f"{name}(50.0)", "expected": "within_limit", "why": "below warning"},
+        {"call": f"{name}(95.0)", "expected": "near_limit", "why": "near cap"},
+        {"call": f"{name}(100.0)", "expected": "at_limit", "why": "at cap"},
+        {"call": f"{name}({expression})", "expected": "within_limit", "why": "nonfinite safe default"},
+    ]
+    request = request_of(world, acceptance_examples=examples)
+    assert drafter.eligible(request)
+    assert drafter.owner_function_name(request) == name
+    plan = {**GOOD_PLAN, "function_name": name, "signature": f"def {name}(usage_percent: object) -> str:",
+            "module_path": "pkg/cap_status.py", "objective": "Classify render cap usage with a safe default.",
+            "examples": examples}
+    packet = author.build_packet(request, ["pkg/"], world["head"], [".github/"], [])
+    validated = WORKER.validate_plan(plan, world["clone"], world["head"], packet)
+    draft = drafter.plan_to_draft(request, plan, validated)
+    assert len(draft["build"]["examples"]) == 4
+    assert backlog.item_problems({**draft, "status": "approved", "assignee": backlog.AGENT_ID}) == []
+    assert refill.draft_problems(draft, request, items=[], reserved=set(), head=world["head"],
+                                 changed_since=lambda *_a: set(), max_level=2) == []
+    revalidated = WORKER.validate_plan(draft["build"], world["clone"], world["head"], packet)
+    rendered = WORKER.render_tests(revalidated)
+    assert f"assert {name}({expression}) == 'within_limit'" in rendered
+    compile(rendered, "<rendered tests>", "exec")
+
+
+@pytest.mark.parametrize("expression", [
+    "float('1')", "float(value='nan')", "float(__import__('os'))", "float('nan', 'inf')",
+    "float('nan').hex()", "__import__('os').getcwd()", "[float('nan')]", "float(*['nan'])",
+])
+def test_nonfinite_argument_allowlist_does_not_allow_arbitrary_expressions(expression):
+    import ast
+    from project_orchestrator.iron_god_example_literals import validate_example_argument
+
+    with pytest.raises(ValueError):
+        validate_example_argument(ast.parse(expression, mode="eval").body, function_name="cap_status")
+
+
+def test_nonfinite_constructor_cannot_call_shadowed_subject():
+    import ast
+    from project_orchestrator.iron_god_example_literals import validate_example_argument
+
+    with pytest.raises(ValueError):
+        validate_example_argument(ast.parse("float('nan')", mode="eval").body, function_name="float")
+
+
+def test_recoverable_draft_is_not_abandoned_by_decomposition_or_displaced_by_planning(world, monkeypatch):
+    from project_orchestrator import iron_god_task_decomposer as decomposer
+
+    request = request_of(world)
+    spawner = Spawner()
+    _outage_attempts(world, request, spawner)
+    monkeypatch.setattr(drafter, "_local_endpoint_ready_or_recoverable", lambda: False)
+    assert not decomposer.drafting_exhausted(world["lane"], request["id"])
+    assert not decomposer.local_work_waiting(world["lane"], [request])
+    assert decomposer.drafting_exhausted(world["lane"], request["id"], directed=True)
+    monkeypatch.setattr(drafter, "_local_endpoint_ready_or_recoverable", lambda: True)
+    assert decomposer.local_work_waiting(world["lane"], [request])
+    assert not decomposer.drafting_exhausted(world["lane"], request["id"])
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner)[0]["status"] == "STARTED"
+    _finish_pending(world, "PlanRejected: real failure")
+    drafter.harvest(world["lane"])
+    assert decomposer.drafting_exhausted(world["lane"], request["id"])
+    assert not decomposer.local_work_waiting(world["lane"], [request])
