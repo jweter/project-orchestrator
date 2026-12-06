@@ -753,11 +753,16 @@ def refill_repository(lane_root: Path, state_root: Path, repository: str, clone:
     changed_since = changed_since or _git_changed(clone)
 
     def show(_repo: str, _head: str, path: str) -> str:
-        proc = subprocess.run(["git", "show", f"{head}:{path}"], cwd=clone, capture_output=True, text=True,
+        proc = subprocess.run(["git", "show", f"{head}:{path}"], cwd=clone, capture_output=True,
                               check=False, timeout=60)
         if proc.returncode:
             raise CapabilityAuthorityError(f"AUTHORITY_FILE_UNAVAILABLE:{path}")
-        return proc.stdout
+        # Git blobs are UTF-8, not the Windows process locale (CP1252).
+        # Decode synchronously so invalid bytes fail closed instead of losing stdout.
+        try:
+            return proc.stdout.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise CapabilityAuthorityError(f"AUTHORITY_FILE_INVALID_UTF8:{path}") from exc
 
     report: dict[str, Any] = {"repository": repository, "exact_head": head, "requests": [], "admitted": [],
                               "rejected": [], "blocked": [], "direction_required": [], "skipped": [],
