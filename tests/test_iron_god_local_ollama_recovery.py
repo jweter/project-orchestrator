@@ -220,6 +220,105 @@ def test_production_planner_forwards_authority_to_json_door(tmp_path, monkeypatc
                                      check) == {"plan": "ok"}
 
 
+class _RecoveryClient:
+    host, port = "127.0.0.1", 11434
+
+    def __init__(self, *, healthy=False, model=True):
+        self.healthy, self.model = healthy, model
+
+    def loaded(self):
+        if not self.healthy:
+            raise ConnectionRefusedError("down")
+        return []
+
+    def _request(self, method, path, timeout):
+        assert (method, path, timeout) == ("GET", "/api/tags", 3.0)
+        if not self.healthy:
+            raise ConnectionRefusedError("down")
+        return {"models": [{"name": "approved-model"}] if self.model else []}
+
+
+class _RecoveryChild:
+    returncode = None
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        self.returncode = 1
+
+    def wait(self, timeout):
+        return self.returncode
+
+
+def test_recovery_only_starts_installed_local_binary_and_requires_model(tmp_path, monkeypatch):
+    lm = iron_god_local_model
+    binary = tmp_path / "ollama.exe"
+    binary.touch()
+    monkeypatch.setattr(lm, "installed_ollama", lambda: binary)
+    client, child, launches = _RecoveryClient(), _RecoveryChild(), []
+
+    def launch(args, **kwargs):
+        launches.append(args)
+        assert kwargs["env"]["OLLAMA_HOST"] == "127.0.0.1:11434"
+        assert kwargs["env"]["OLLAMA_NO_CLOUD"] == "1"
+        client.healthy = True
+        return child
+
+    monkeypatch.setattr(lm.subprocess, "Popen", launch)
+    assert lm.recover_local_ollama(client, "approved-model", lambda: None) == []
+    assert launches == [[str(binary), "serve"]]
+    assert child.poll() is None
+    # Already healthy, no duplicate launch.
+    assert lm.recover_local_ollama(client, "approved-model", lambda: None) == []
+    assert len(launches) == 1
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+def test_unverified_recovery_terminates_only_its_own_child(tmp_path, monkeypatch, revoked):
+    lm = iron_god_local_model
+    client, child = _RecoveryClient(model=revoked), _RecoveryChild()
+    binary = tmp_path / "ollama.exe"
+    binary.touch()
+    monkeypatch.setattr(lm, "installed_ollama", lambda: binary)
+
+    def launch(*args, **kwargs):
+        client.healthy = True
+        return child
+
+    def check():
+        if revoked and client.healthy:
+            raise lm.ModelCancelled("EXECUTION_AUTHORITY_REVOKED")
+
+    monkeypatch.setattr(lm.subprocess, "Popen", launch)
+    with pytest.raises(OSError, match="EXECUTION_AUTHORITY_REVOKED" if revoked else "OLLAMA_REQUIRED_MODEL_UNAVAILABLE"):
+        lm.recover_local_ollama(client, "approved-model", check)
+    assert child.poll() == 1
+
+
+def test_recovery_never_launches_for_remote_endpoint_or_missing_binary(monkeypatch):
+    lm = iron_god_local_model
+    client = _RecoveryClient()
+    monkeypatch.setattr(lm, "installed_ollama", lambda: None)
+    monkeypatch.setattr(lm.subprocess, "Popen", lambda *a, **k: pytest.fail("unexpected service start"))
+    client.host = "remote.example"
+    with pytest.raises(ConnectionRefusedError, match="NONDEFAULT_ENDPOINT"):
+        lm.recover_local_ollama(client, "approved-model", lambda: None)
+    client.host = "127.0.0.1"
+    with pytest.raises(ConnectionRefusedError, match="BINARY_UNAVAILABLE"):
+        lm.recover_local_ollama(client, "approved-model", lambda: None)
+
+
+def test_recovery_timeout_stops_its_unresponsive_child(tmp_path, monkeypatch):
+    lm = iron_god_local_model
+    binary = tmp_path / "ollama.exe"
+    binary.touch()
+    child = _RecoveryChild()
+    monkeypatch.setattr(lm, "installed_ollama", lambda: binary)
+    monkeypatch.setattr(lm.subprocess, "Popen", lambda *a, **k: child)
+    with pytest.raises(ConnectionRefusedError, match="STARTUP_TIMEOUT"):
+        lm.recover_local_ollama(_RecoveryClient(), "approved-model", lambda: None, startup_timeout=0)
+    assert child.poll() == 1
 @pytest.mark.parametrize(("reason", "summary"), [
     ("EXECUTION_AUTHORITY_REVOKED_OR_UNVERIFIED", "EXECUTION_AUTHORITY_REVOKED_DURING_PLANNING"),
     ("MEMORY_PRESSURE: test", "PLANNER_CANCELLED: MEMORY_PRESSURE: test"),

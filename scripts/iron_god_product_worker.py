@@ -153,7 +153,8 @@ def ollama_json(prompt: str, *, model: str | None = None, timeout: int = 1800,
     from project_orchestrator.iron_god_local_model import guarded_generate
 
     reply = guarded_generate(prompt, requested=model, num_ctx=8192, num_predict=1200, json_mode=True, timeout=timeout,
-                             should_abort=(lambda: inference_authority_reason(check)) if check is not None else None)
+                             should_abort=(lambda: inference_authority_reason(check)) if check is not None else None,
+                             recover_local_service=check is not None)
     return json.loads(reply.get("response") or "{}")
 
 
@@ -1531,7 +1532,7 @@ def production_generate(prompt: str, num_predict: int, check: Callable[[], None]
     try:
         reply = guarded_generate(prompt, requested=default_ollama_model(), num_ctx=DIRECT_NUM_CTX,
                                  num_predict=num_predict, timeout=1800,
-                                 should_abort=lambda: inference_authority_reason(check))
+                                 should_abort=lambda: inference_authority_reason(check), recover_local_service=True)
     except ConnectionRefusedError as exc:
         # Only the configured Ollama request is in this try block: errors in
         # repository tests cannot masquerade as a pre-generation model outage.
