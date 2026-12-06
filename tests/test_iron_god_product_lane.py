@@ -848,6 +848,59 @@ def test_review_mode_leaves_a_green_pull_request_for_the_owner(env):
     assert step(env, runner, github)["status"] == "DISPATCHED"  # the rotation keeps going meanwhile
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_external_merge_of_blocked_pr_reconciles_only_verified_head(compact_env, monkeypatch, changed):
+    env = compact_env
+    lane = pl.ProductLane(env.state)
+    lane.root.mkdir(parents=True, exist_ok=True)
+    lane.reports.mkdir(parents=True)
+    lane.packets.mkdir(parents=True)
+    packet_id, item_id = "old-packet", "old-slice"
+    repo, head, merged = REPOS[1], "a" * 40, "b" * 40
+    (lane.packets / f"{packet_id}.json").write_text(json.dumps({"slice": {"id": item_id}}), encoding="utf-8")
+    (lane.reports / f"{packet_id}-verification.json").write_text(
+        json.dumps({"passed": True, "head_sha": head}), encoding="utf-8")
+    backlog_mod.record_item(lane.root, item_id, packet_id=packet_id, outcome="PR_BLOCKED")
+    item = {"repository": repo, "state": "BLOCKED", "head_sha": head,
+            "pr": {"number": 7, "url": f"https://github.com/{repo}/pull/7"}, "reason": "BLOCKED_CI_FAILED"}
+    pl._save_publications(lane, {packet_id: item})
+    github = FakeGitHub()
+    seen = []
+
+    def view(repository, number):
+        seen.append((repository, number))
+        return {"number": number, "state": "MERGED", "baseRefName": "main",
+                "headRefOid": "c" * 40 if changed else head, "mergeCommit": {"oid": merged}}
+
+    monkeypatch.setattr(github, "pull_request", view)
+    pl.advance_publications(lane, env.release, github=github, memory_root=None)
+    row = lane.publications()["items"][packet_id]
+    assert row["external_merge_observed"]["merge_sha"] == merged
+    backlog = backlog_mod.load_state(lane.root)["items"][item_id]
+    if changed:
+        assert row["state"] == "BLOCKED" and row["reason"] == "EXTERNAL_MERGE_REVALIDATION_REQUIRED"
+        assert backlog["outcome"] == "PR_BLOCKED"
+    else:
+        assert row["state"] == "MERGED" and row["merge_origin"] == "EXTERNAL"
+        assert backlog["outcome"] == "MERGED"
+    assert backlog["attempts"] == 1
+    pl.advance_publications(lane, env.release, github=github, memory_root=None)
+    assert seen == [(repo, 7)] and github.merged == [] and github.pushed == []
+
+
+def test_terminal_pr_reconciliation_rejects_missing_verification_and_unknown_remote(tmp_path):
+    lane = pl.ProductLane(tmp_path)
+    item = {"repository": REPOS[0], "state": "BLOCKED", "head_sha": "a" * 40,
+            "pr": {"number": 2}, "reason": "PR_BLOCKED"}
+    github = SimpleNamespace(pull_request=lambda *a: {"number": 2, "state": "OPEN"})
+    assert not pl.reconcile_terminal_publication(lane, github, "p", item)
+    assert "external_merge_observed" not in item
+    github.pull_request = lambda *a: {"number": 2, "state": "MERGED", "baseRefName": "main",
+                                      "headRefOid": "a" * 40, "mergeCommit": {"oid": "b" * 40}}
+    assert pl.reconcile_terminal_publication(lane, github, "p", item)
+    assert item["state"] == "BLOCKED" and item["reason"] == "EXTERNAL_MERGE_REVALIDATION_REQUIRED"
+
+
 def test_real_policy_records_the_owners_merge_decision():
     assert pl.rotation_config(POLICY)["merge"] in {"auto", "review"}
 
