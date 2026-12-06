@@ -93,6 +93,17 @@ def test_profile_preview_binds_design_and_assignment(monkeypatch, source, mock_n
         row["assignment_profile_sha256"] = design["assignment_profiles"][name]
         return row
     monkeypatch.setattr(compare, "inspect_run", inspect)
+    original_timings = compare.collect_ci_latency_events
+    def ordered_timings(*args, **kwargs):
+        from datetime import datetime, timedelta, timezone
+        result = original_timings(*args, **kwargs)
+        order = [1, 11, 12, 2, 3, 13]
+        for row in result["observations"]:
+            start = datetime(2026, 12, 6, tzinfo=timezone.utc) + timedelta(hours=order.index(row["run_id"]))
+            row["run_started_at"] = start.isoformat()
+            row["run_completed_at"] = (start + timedelta(minutes=10)).isoformat()
+        return result
+    monkeypatch.setattr(compare, "collect_ci_latency_events", ordered_timings)
     result = profile.preview_profile_experiment(source, None, exp, req)
     assert result["comparison"]["matching"] == "NATIVE_CONTEXT_EQUAL_ONLY"
     assert result["decision_preview"]["state"] == "INSUFFICIENT_DATA"
@@ -110,6 +121,17 @@ def test_profile_preview_binds_design_and_assignment(monkeypatch, source, mock_n
     result = profile.preview_profile_experiment(source, None, exp, req)
     assert result["comparison"] is None
     assert result["blockers"] == [{"run_id": 11, "reason": "ASSIGNMENT_PROFILE_MISMATCH"}]
+    monkeypatch.setattr(compare, "inspect_run", inspect)
+    def overlapping(*args, **kwargs):
+        result = ordered_timings(*args, **kwargs)
+        for row in result["observations"]:
+            if row["run_id"] == 11:
+                row["run_started_at"] = "2026-12-06T00:05:00+00:00"
+        return result
+    monkeypatch.setattr(compare, "collect_ci_latency_events", overlapping)
+    result = profile.preview_profile_experiment(source, None, exp, req)
+    assert result["comparison"] is None
+    assert result["blockers"] == [{"run_id": 11, "reason": "TRIAL_ORDER_OR_WINDOW_UNVERIFIED"}]
 
 
 def test_profile_bound_preview_rejects_legacy_receipts(mock_native):
