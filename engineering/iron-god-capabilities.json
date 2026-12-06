@@ -1,22 +1,91 @@
 {
   "schema_version": 1,
   "repository": "jweter/project-orchestrator",
-  "roadmap": ["iron-god-local-first-cutover"],
+  "roadmap": [
+    "iron-god-local-first-cutover",
+    "iron-god-fix-it-profile-experiment"
+  ],
   "capabilities": [
     {
       "id": "iron-god-local-first-cutover",
       "capability": "Make the owner-directed Iron God-only laptop development lane persist through actor synchronization and dispatch a verified bounded slice.",
       "state": "IN_PROGRESS",
       "depends_on": [],
-      "completion_evidence": ["tests/test_iron_god_exclusive_dispatch.py", "engineering/IRON_GOD_PRIORITY_DIRECTIVE.md", "runtime exact-head activation and execution grant receipt"],
+      "completion_evidence": [
+        "tests/test_iron_god_exclusive_dispatch.py",
+        "engineering/IRON_GOD_PRIORITY_DIRECTIVE.md",
+        "runtime exact-head activation and execution grant receipt"
+      ],
       "slices": [
         {
           "id": "iron-god-exclusive-activation-proof",
           "objective": "Add deterministic regression coverage proving the supervisor refuses non-Iron-God work when exclusive activation is missing, and accepts an exact-head Iron God grant only after readiness and capability authority are valid.",
-          "acceptance": ["A reproducible local test proves fail-closed behavior without Iron God readiness", "A reproducible local test proves exact-head Iron God selection with valid activation", "No product-repository worktree is modified"],
-          "allowed_paths": ["tests/test_iron_god_exclusive_dispatch.py", "tests/test_iron_god_activation.py", "src/project_orchestrator/planning_dispatch.py", "scripts/continuous_flow_supervisor.py", "engineering/iron-god-capabilities.json"],
-          "forbidden_paths": [".hands-off-state/", "telemetry/", "workspaces/"],
-          "runner_requirements": ["code", "local", "windows", "offline"],
+          "acceptance": [
+            "A reproducible local test proves fail-closed behavior without Iron God readiness",
+            "A reproducible local test proves exact-head Iron God selection with valid activation",
+            "No product-repository worktree is modified"
+          ],
+          "allowed_paths": [
+            "tests/test_iron_god_exclusive_dispatch.py",
+            "tests/test_iron_god_activation.py",
+            "src/project_orchestrator/planning_dispatch.py",
+            "scripts/continuous_flow_supervisor.py",
+            "engineering/iron-god-capabilities.json"
+          ],
+          "forbidden_paths": [
+            ".hands-off-state/",
+            "telemetry/",
+            "workspaces/"
+          ],
+          "runner_requirements": [
+            "code",
+            "local",
+            "windows",
+            "offline"
+          ],
+          "state": "PLANNED",
+          "depends_on": []
+        }
+      ]
+    },
+    {
+      "id": "iron-god-fix-it-profile-experiment",
+      "capability": "Investigate recurring verified CI latency by preparing a bounded timing-profile-only experimental candidate using the existing worker and verification path.",
+      "state": "PLANNED",
+      "depends_on": [
+        "iron-god-local-first-cutover"
+      ],
+      "completion_evidence": [
+        "exact-head candidate PR and independently replayed coverage",
+        "controlled profile-only trial design; no claimed savings until measured"
+      ],
+      "slices": [
+        {
+          "id": "fix-it-ci-profile-candidate",
+          "objective": "Prepare a reversible candidate for duration-weighted CI allocation from independently verified historical timing receipts. Change only the timing fixture; do not launch additional trial runs or retain unverified improvement claims.",
+          "acceptance": [
+            "Use verified timing provenance and deterministic allocation; preserve exact full test coverage",
+            "Compare predicted allocation against independent holdout timing evidence; distinguish estimates from measured gains",
+            "Pass native preflight and exact-head PR CI; independent review required before merge",
+            "No changes to workflow, tests, authority, runner counts, budgets or release state"
+          ],
+          "allowed_paths": [
+            "engineering/fixtures/ci-timing-profile.json"
+          ],
+          "forbidden_paths": [
+            ".github/",
+            "src/",
+            "tests/",
+            ".hands-off-state/",
+            "telemetry/",
+            "workspaces/"
+          ],
+          "runner_requirements": [
+            "code",
+            "local",
+            "windows",
+            "offline"
+          ],
           "state": "PLANNED",
           "depends_on": []
         }
