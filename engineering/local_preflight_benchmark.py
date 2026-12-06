@@ -27,7 +27,7 @@ def select_configuration(pairs):
     """Select a repeatably faster count using matched, freshly measured pairs."""
     if not pairs:
         return {"state": "NO_QUALIFIED_CONFIGURATION", "workers": 1, "comparisons": []}
-    keys = ("head_sha", "collection_sha256", "profile_sha256", "scope_sha256", "test_count")
+    keys = ("head_sha", "collection_sha256", "profile_sha256", "scope_sha256", "outcomes_sha256", "test_count")
     identity = None
     comparisons = []
     seen = set()
