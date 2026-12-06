@@ -1,5 +1,7 @@
 import hashlib
 import json
+
+import pytest
 from datetime import UTC, datetime
 
 from project_orchestrator import recovery_manager
@@ -112,6 +114,10 @@ def test_durable_remote_preservation_releases_old_ownership(tmp_path, monkeypatc
     def fake_git(_repo, *args):
         if args == ("remote", "get-url", "origin"):
             return "https://github.com/jweter/test-repo.git\n"
+        if args == ("check-ref-format", "refs/heads/recovery/quarantine-test"):
+            return ""
+        if args == ("ls-remote", "--exit-code", "--heads", "origin", "refs/heads/recovery/quarantine-test"):
+            return commit + "\trefs/heads/recovery/quarantine-test\n"
         if args == ("rev-parse", f"{commit}^{{commit}}"):
             return commit + "\n"
         if args == ("rev-parse", "origin/recovery/quarantine-test"):
@@ -166,6 +172,8 @@ def test_bad_preservation_proof_is_atomic_and_keeps_quarantine(tmp_path, monkeyp
     def fake_git(_repo, *args):
         if args == ("remote", "get-url", "origin"):
             return "https://github.com/jweter/test-repo.git\n"
+        if args == ("check-ref-format", "refs/heads/recovery/quarantine-test"):
+            return ""
         if args[0:2] == ("rev-parse", f"{commit}^{{commit}}"):
             return commit + "\n"
         if args == ("rev-parse", "origin/recovery/quarantine-test"):
@@ -213,3 +221,57 @@ def test_absent_owner_controller_fails_closed(tmp_path):
     (tmp_path / "human-mode.json").write_text('{"enabled": false}\n', encoding="utf-8")
     assert terminalize_abandoned_preclaim_quarantines(tmp_path) == {}
     assert json.loads(lifecycle.read_text())["grants"]["g"]["recovery_state"] == "QUARANTINED"
+
+
+def _expired_issue():
+    return {"state": "ABANDONED", "recovery_state": "QUARANTINED",
+            "result_status": "ISSUE_LEASE_EXPIRED_ISSUER_DEAD", "issuer_liveness": "DEAD",
+            "recovery_attempts": 5, "authorized_repositories": ["o/a", "o/b"],
+            "execution_slice": {"repository": "o/a", "slice_id": "s"}}
+
+
+def test_proven_unclaimed_expired_issuer_releases_without_spending_attempt(tmp_path):
+    grant_owner_authority(tmp_path)
+    lifecycle = tmp_path / "hands-off-grant-lifecycle.json"
+    _write(lifecycle, {"g": _expired_issue()})
+    assert terminalize_abandoned_preclaim_quarantines(tmp_path) == {
+        "g": "TERMINALIZED_PRECLAIM_NO_PRODUCT_WORK"}
+    row = json.loads(lifecycle.read_text())["grants"]["g"]
+    assert row["state"] == "ABANDONED" and row["recovery_state"] == "RECOVERED"
+    assert row["recovery_attempts"] == 5
+    assert terminalize_abandoned_preclaim_quarantines(tmp_path) == {}
+
+
+@pytest.mark.parametrize("extra", [
+    {"issuer_liveness": "UNKNOWN"}, {"claimed_at": None}, {"worker_pid": 123},
+    {"execution_stage": "EXECUTING"}, {"base_sha": "a"*40},
+    {"branch": "actor/claimed"}, {"recovery_generation": "active"},
+    {"preserved_work_evidence": {"capture_status": "CAPTURED"}},
+])
+def test_expired_issuer_with_ambiguous_execution_remains_quarantined(tmp_path, extra):
+    grant_owner_authority(tmp_path)
+    lifecycle = tmp_path / "hands-off-grant-lifecycle.json"
+    _write(lifecycle, {"g": {**_expired_issue(), **extra}})
+    before = lifecycle.read_bytes()
+    terminalize_abandoned_preclaim_quarantines(tmp_path)
+    assert lifecycle.read_bytes() == before
+
+
+@pytest.mark.parametrize("advertised", [None, "", "c"*40+"\trefs/heads/recovery/quarantine-test\n"])
+def test_cached_remote_ref_does_not_prove_live_preservation(tmp_path, monkeypatch, advertised):
+    record = _preserved_record("diff")
+    commit = "b"*40
+    def fake_git(_root, *args):
+        if args == ("remote", "get-url", "origin"):
+            return "https://github.com/jweter/test-repo.git"
+        if args[0] == "check-ref-format":
+            return ""
+        if args[0] == "rev-parse":
+            return commit
+        if args[0] == "ls-remote":
+            return advertised
+        raise AssertionError(args)
+    monkeypatch.setattr(recovery_manager, "_git_text", fake_git)
+    assert recovery_manager._verified_durable_preservation(record, {
+        "repository_path": str(tmp_path), "commit_sha": commit,
+        "remote_ref": "origin/recovery/quarantine-test"}) is None
