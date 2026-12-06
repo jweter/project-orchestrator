@@ -69,6 +69,8 @@ def run(worktree: Path, result_path: Path, *, preflight: Callable[[Path, Callabl
         outcome = preflight(worktree, check, PREFLIGHT_TIMEOUT_S)
         result = {"ok": bool(outcome.get("ok")), "returncode": outcome.get("returncode"),
                   "output_tail": evidence_of(outcome.get("output_tail", ""))}
+        if outcome.get("environment") == "DEPENDENCY_BLOCKED":
+            result["environment"] = "DEPENDENCY_BLOCKED"
     except Exception as exc:  # a failed run must be recorded, not raised into a silent hang
         result = {"ok": False, "returncode": None, "output_tail": f"{type(exc).__name__}: {str(exc)[:600]}"}
     if head(worktree) != commit:
