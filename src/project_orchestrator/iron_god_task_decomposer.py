@@ -316,6 +316,66 @@ def _example_problems(sub: dict[str, Any]) -> list[str]:
     return problems
 
 
+def _opposite_membership_tests(test_source: str, targets: list[str]) -> list[str]:
+    """Flag opposite membership assertions under identical explicit test setup.
+
+    Only model-generated, undecorated, parameter-free tests with a straight-line
+    assignment prefix are examined. This is a conservative review signal, not
+    a general proof of test semantics. Never run or evaluate the test source.
+    """
+    try:
+        tree = ast.parse(test_source)
+    except SyntaxError:
+        return []
+    seen: dict[tuple[str, str, str], dict[bool, str]] = {}
+    conflicts = []
+    for fn in tree.body:
+        if (not isinstance(fn, ast.FunctionDef) or not fn.name.startswith("test_")
+                or fn.decorator_list or fn.args.posonlyargs or fn.args.args
+                or fn.args.kwonlyargs or fn.args.vararg or fn.args.kwarg):
+            continue
+        prefix = []
+        target_called = False
+        for stmt in fn.body:
+            if isinstance(stmt, ast.Assign) and all(isinstance(t, ast.Name) for t in stmt.targets):
+                value = stmt.value
+                if isinstance(value, ast.Call):
+                    callee = value.func
+                    name = callee.id if isinstance(callee, ast.Name) else (
+                        callee.attr if isinstance(callee, ast.Attribute) else None)
+                    if name not in targets:
+                        break
+                    if not all(isinstance(arg, (ast.Name, ast.Constant)) for arg in value.args):
+                        break
+                    if value.keywords:
+                        break
+                    target_called = True
+                else:
+                    try:
+                        ast.literal_eval(value)
+                    except (ValueError, SyntaxError):
+                        break
+                prefix.append(ast.dump(stmt, include_attributes=False))
+                continue
+            if target_called and isinstance(stmt, ast.Assert) and isinstance(stmt.test, ast.Compare):
+                test = stmt.test
+                if (len(test.ops) == len(test.comparators) == 1
+                        and isinstance(test.ops[0], (ast.In, ast.NotIn))
+                        and isinstance(test.left, ast.Constant)
+                        and isinstance(test.left.value, str)):
+                    identity = (";".join(prefix), ast.dump(test.left), ast.dump(test.comparators[0]))
+                    positive = isinstance(test.ops[0], ast.In)
+                    previous = seen.setdefault(identity, {})
+                    if positive not in previous and (not positive) in previous:
+                        conflicts.append(f"{previous[not positive]} and {fn.name} assert opposite membership "
+                                         "under identical explicit setup")
+                    previous[positive] = fn.name
+            # Only the first assertion after the setup is comparable; later
+            # statements may deliberately change state or depend on prior effects.
+            break
+    return conflicts
+
+
 def _edit_subtask(
     sub: dict[str, Any],
     key: str,
@@ -374,6 +434,8 @@ def _edit_subtask(
         problems.append(f"{key}: the test must parse, define test_*, assert, and exercise a named unit")
     if _missing_pytest_import(sub["test_source"]):
         problems.append(f"{key}: UNBOUND_PYTEST_REFERENCE: import pytest before using pytest")
+    for conflict in _opposite_membership_tests(sub["test_source"], targets):
+        problems.append(f"{key}: CONTRADICTORY_DIRECTED_ACCEPTANCE: {conflict}; clarify independent inputs or expected behaviour")
     if len(sub["done_when"].strip()) < 20:
         problems.append(f"{key}: done_when must state the required behaviour (20+ characters)")
     if problems:

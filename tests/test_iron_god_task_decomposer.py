@@ -1059,6 +1059,14 @@ def edit_check(raw: Any, **kw):
     return td.validate_plan(raw, PARENT, exists=kw.get("exists", file_exists), read=kw.get("read", file_read))
 
 
+def test_model_directed_plan_rejects_opposite_membership_assertions():
+    source = ("def test_absent():\n    result = one()\n    assert 'field' not in result\n"
+              "def test_present():\n    result = one()\n    assert 'field' in result\n")
+    plan, problems = edit_check(edit_variant(test_source=source))
+    assert plan is None
+    assert any("CONTRADICTORY_DIRECTED_ACCEPTANCE" in problem for problem in problems)
+
+
 def test_a_level_two_edit_subtask_is_accepted_when_the_units_exist_and_the_test_is_well_formed() -> None:
     plan, problems = edit_check(EDIT_PLAN)
     assert problems == [] and plan is not None
