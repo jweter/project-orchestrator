@@ -44,6 +44,7 @@ from typing import Any, Callable
 from .iron_god_local_model import OllamaClient, bare_name, installed_ollama, is_memory_wait, require_installed_model
 from . import iron_god_roadmap_refill as refill
 from .state_io import atomic_json
+from .iron_god_example_literals import validate_example_argument
 
 JOBS = "draft-jobs"
 RESULTS = "draft-results"
@@ -271,7 +272,7 @@ def _parsed_roadmap_examples(request: dict[str, Any]) -> tuple[list[dict[str, An
             if any(k.arg is None for k in tree.keywords):
                 continue
             for arg in [*tree.args, *(k.value for k in tree.keywords)]:
-                ast.literal_eval(arg)
+                validate_example_argument(arg, function_name=name)
             ast.literal_eval(repr(example["expected"]))
         except (SyntaxError, ValueError):
             continue
