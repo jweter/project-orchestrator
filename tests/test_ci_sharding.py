@@ -133,3 +133,25 @@ def test_real_split_run_exports_each_group_and_rejects_wrong_assignment(tmp_path
     assert profile[heavy + "::test_a"]["cases"] == 3
     with pytest.raises(ValueError):
         verify(receipts, 2)
+
+
+@pytest.mark.parametrize("alias", ["same", "relative", "hardlink"])
+def test_verify_rejects_overlapping_profiles_without_destroying_input(tmp_path, alias):
+    source = tmp_path / "profile.json"
+    original = json.dumps({"schema": 1, "modules": {"test_a.py": {"cases": 1, "milliseconds": 123}}})
+    source.write_text(original, encoding="utf-8")
+    target = source
+    if alias == "relative":
+        target = Path("profile.json")
+    elif alias == "hardlink":
+        target = tmp_path / "alias.json"
+        target.hardlink_to(source)
+    result = subprocess.run([sys.executable, str(DRIVER), "verify", "--count", "1",
+                             "--directory", str(tmp_path), "--profile", str(source),
+                             "--write-profile", str(target)],
+                            cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 2
+    assert "distinct files" in result.stderr
+    assert source.read_text(encoding="utf-8") == original
+    if alias == "hardlink":
+        assert target.read_text(encoding="utf-8") == original
