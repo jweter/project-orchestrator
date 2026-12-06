@@ -610,7 +610,7 @@ class GitHub:
     """The only outward-facing operations of the lane: push, open, inspect and merge one pull request."""
 
     PR_FIELDS = ("number,headRefOid,baseRefName,state,isDraft,mergeStateStatus,reviewDecision,"
-                 "statusCheckRollup,createdAt,author")
+                 "statusCheckRollup,createdAt,author,mergeCommit")
 
     def __init__(self, release_repo: Path | None = None) -> None:
         self.release_repo = release_repo
@@ -764,6 +764,51 @@ def _request_review_repair(lane: ProductLane, packet_id: str, item: dict[str, An
                           pr={**item["pr"], "state": "OPEN_BLOCKED"})
 
 
+def reconcile_terminal_publication(lane: ProductLane, github: GitHub, packet_id: str,
+                                   item: dict[str, Any]) -> bool:
+    """Observe externally merged PRs without claiming an unverified head or performing a merge.
+
+    A blocked PR is not necessarily still open. Retain changed-head evidence
+    for independent revalidation rather than treating an owner's merge as
+    proof that the engine's old verification covers different source.
+    """
+    if item.get("state") not in {"BLOCKED", "AWAITING_OWNER_REVIEW"} or not item.get("pr"):
+        return False
+    if item.get("external_merge_observed"):
+        return False  # immutable terminal observation; don't poll it every supervisor pass
+    repo = item["repository"]
+    number = int(item["pr"]["number"])
+    try:
+        observed = github.pull_request(repo, number)
+    except Exception:  # unavailable remote evidence must not release a reservation
+        return False
+    merge_sha = (observed.get("mergeCommit") or {}).get("oid")
+    head = observed.get("headRefOid")
+    if (observed.get("number") != number or observed.get("state") != "MERGED"
+            or observed.get("baseRefName") != "main"
+            or not isinstance(merge_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", merge_sha)
+            or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)):
+        return False
+    receipt = {"head_sha": head, "merge_sha": merge_sha, "observed_at_utc": _now()}
+    item["external_merge_observed"] = receipt
+    receipt["locally_verified_head"] = (
+        head == item["head_sha"] and _verified(lane, str(item.get("verified_by") or packet_id), head)
+    )
+    # Even a locally verified identical head is NOT proof of remote CI and
+    # review compliance. Keep the reservation until independent acceptance.
+    item.update(state="BLOCKED", reason=backlog.EXTERNAL_MERGE_REVALIDATION_REQUIRED)
+    try:
+        packet = json.loads((lane.packets / f"{packet_id}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        packet = {}
+    if packet.get("slice"):
+        backlog.record_external_merge_observation(lane.root, packet["slice"]["id"], packet_id=packet_id)
+    working_memory.record(lane.state_root, repo, "EXTERNAL_MERGE_OBSERVED", packet_id=packet_id,
+                          outcome=backlog.EXTERNAL_MERGE_REVALIDATION_REQUIRED,
+                          pr={**item["pr"], "state": "MERGED"})
+    return True
+
+
 def advance_publications(lane: ProductLane, release_repo: Path, *, github: GitHub, memory_root: Path | None,
                          now: Callable[[], float] = time.time, merge: str = "auto") -> list[dict[str, Any]]:
     """Move every open publication one step: push+PR, then CI, then squash merge (authority already checked).
@@ -774,6 +819,9 @@ def advance_publications(lane: ProductLane, release_repo: Path, *, github: GitHu
     events = []
     for packet_id, item in sorted(items.items()):
         if item["state"] not in PUBLICATION_OPEN:
+            if reconcile_terminal_publication(lane, github, packet_id, item):
+                _save_publications(lane, items)
+                events.append({"packet_id": packet_id, "state": item["state"], "reason": item.get("reason")})
             continue
         repo = item["repository"]
         try:
