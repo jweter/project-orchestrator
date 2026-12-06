@@ -161,9 +161,16 @@ def main() -> int:
     check.add_argument("--write-profile", type=Path)
     args = parser.parse_args()
     if args.command == "verify":
+        if args.profile is not None and args.write_profile is not None:
+            source, target = args.profile, args.write_profile
+            if source.resolve() == target.resolve() or (
+                source.exists() and target.exists() and source.samefile(target)
+            ):
+                parser.error("--profile and --write-profile must identify distinct files")
+        profile = load_profile(args.profile)
         if args.write_profile is not None:
             args.write_profile.unlink(missing_ok=True)
-        total = verify(args.directory, args.count, load_profile(args.profile), write_profile=args.write_profile,
+        total = verify(args.directory, args.count, profile, write_profile=args.write_profile,
                        split_modules=frozenset(args.split_module))
         print(f"Verified complete disjoint coverage of {total} collected tests")
         return 0
