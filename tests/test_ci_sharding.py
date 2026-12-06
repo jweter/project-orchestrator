@@ -183,3 +183,41 @@ def test_weighted_run_and_aggregate_bind_profile(tmp_path):
     profile["modules"]["test_a.py"]["milliseconds"] += 1
     with pytest.raises(ValueError, match="assignment profile digest"):
         verify(receipts, 2, profile["modules"])
+
+
+def test_local_qualification_requires_independent_native_collection(tmp_path):
+    for name in "abcd":
+        (tmp_path / f"test_{name}.py").write_text("def test_x(): pass\n", encoding="utf-8")
+    reference = tmp_path / "reference.json"
+    def invoke(*args):
+        return subprocess.run([sys.executable, str(DRIVER), *args], cwd=tmp_path,
+                              capture_output=True, text=True, timeout=60)
+    result = invoke("collect-reference", "--output", str(reference), "--ignore", "test_d.py",
+                    "--basetemp", str(tmp_path / "reference-temp"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    expected = json.loads(reference.read_text(encoding="utf-8"))
+    assert expected == [f"test_{name}.py::test_x" for name in "abc"]
+    original = reference.read_bytes()
+    assert invoke("collect-reference", "--output", str(reference)).returncode != 0
+    assert reference.read_bytes() == original
+    receipts = tmp_path / "receipts"
+    for index in range(2):
+        result = invoke("run", "--count", "2", "--index", str(index),
+                        "--receipt", str(receipts / f"shard-{index}.json"),
+                        "--ignore", "test_d.py", "--basetemp", str(tmp_path / f"temp-{index}"))
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert verify(receipts, 2, expected_collection=expected) == 3
+    result = invoke("verify", "--count", "2", "--directory", str(receipts),
+                    "--expected-collection", str(reference))
+    assert result.returncode == 0, result.stdout + result.stderr
+    # A consistent but incomplete set of receipts cannot qualify.
+    reference.write_text(json.dumps(expected + ["test_d.py::test_x"]), encoding="utf-8")
+    result = invoke("verify", "--count", "2", "--directory", str(receipts),
+                    "--expected-collection", str(reference))
+    assert result.returncode != 0
+    assert "independent reference collection" in result.stderr
+    before = reference.read_bytes()
+    result = invoke("verify", "--count", "2", "--directory", str(receipts),
+                    "--expected-collection", str(reference), "--write-profile", str(reference))
+    assert result.returncode != 0
+    assert reference.read_bytes() == before
