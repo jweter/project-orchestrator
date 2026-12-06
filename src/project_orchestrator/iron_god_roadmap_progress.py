@@ -392,7 +392,9 @@ def _retry_dependency_failure(workspace: Path, job: dict[str, Any], context: str
         if (not isinstance(evidence, dict) or evidence.get("schema_version") != 2
                 or evidence.get("head") != job["commit_sha"] or evidence.get("ok") is not False
                 or evidence.get("environment") != "DEPENDENCY_BLOCKED"
-                or evidence.get("returncode") is not None):
+                or evidence.get("returncode") is not None
+                or (job.get("launch_id") is not None and
+                    (evidence.get("launch_id") != job["launch_id"] or evidence.get("terminal") is not True))):
             return False
         tree = Path(job["worktree"]).resolve(strict=True)
         if tree != tree_path(workspace, job["branch"]).resolve():
@@ -409,13 +411,7 @@ def _retry_dependency_failure(workspace: Path, job: dict[str, Any], context: str
             return False
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return False
-    job["prior_dependency_failure"] = {"context": job["dependency_context"], "result": str(result),
-                                       "reason": job["reason"], "detail": job.get("detail", "")}
-    job.update(stage="PREPARED", dependency_retry_count=1, dependency_context=context)
-    job.pop("reason", None)
-    job.pop("detail", None)
-    _save(workspace, job)
-    return True
+    return True  # eligibility only: the retry is consumed with durable launch intent
 
 
 def verifying(workspace: Path) -> bool:
@@ -509,15 +505,16 @@ def _advance(job: dict[str, Any], *, workspace: Path, publisher: Callable[[str, 
     tree, branch, repository = Path(job["worktree"]), job["branch"], job["repository"]
     while True:
         stage = job["stage"]
-        if stage == "PREPARED":
-            if job.get("dependency_retry_count") == 1 and dependency_inputs != job.get("dependency_context"):
-                return {"status": "BLOCKED", "reason": "DEPENDENCY_CONTEXT_MOVED_BEFORE_RETRY", "branch": branch}
+        if stage in {"PREPARED", "FAILED"}:
+            retry = stage == "FAILED"
+            if retry and not _retry_dependency_failure(workspace, job, dependency_inputs):
+                return {"status": "BLOCKED", "reason": job.get("reason", "PRIOR_ATTEMPT_FAILED"), "branch": branch}
             if not may_start:  # the lane is busy with a worker; heavy checks run serially
                 return {"status": "WAITING_FOR_IDLE", "branch": branch}
             lease = reserve() if reserve is not None else None  # the shared runtime lease: heavy checks stay serial
             if reserve is not None and lease is None:
                 return {"status": "WAITING_FOR_IDLE", "branch": branch}
-            suffix = "-dependency-retry1" if job.get("dependency_retry_count") == 1 else ""
+            suffix = "-dependency-retry1" if retry else ""
             result = Path(workspace) / "results" / (branch.replace("/", "-") + suffix + ".json")
             intent = result.with_suffix(".launch.json")
             if result.exists() or intent.exists():
@@ -526,6 +523,14 @@ def _advance(job: dict[str, Any], *, workspace: Path, publisher: Callable[[str, 
                 return {"status": "BLOCKED", "reason": "PREFLIGHT_RESULT_ALREADY_EXISTS", "branch": branch}
             # Popen can succeed immediately before the process is interrupted.
             # Persist the intent first and never retry an ambiguous launch.
+            if retry:
+                job["prior_dependency_failure"] = {
+                    "context": job["dependency_context"], "result": str(Path(job["result"]).resolve()),
+                    "reason": job["reason"], "detail": job.get("detail", ""),
+                }
+                job.update(dependency_retry_count=1, dependency_context=dependency_inputs)
+                job.pop("reason", None)
+                job.pop("detail", None)
             job.update(stage="LAUNCH_UNCONFIRMED", started_at=now(), pid=None,
                        result=str(result), lease_id=lease, launch_id=uuid.uuid4().hex)
             if not job.get("dependency_retry_count") and _digest(dependency_inputs):

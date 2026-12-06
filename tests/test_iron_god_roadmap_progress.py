@@ -888,3 +888,33 @@ def test_ambiguous_progress_launch_harvests_only_bound_completion(world, defect)
         assert step(world, items, state, publications, **kwargs)["status"] == "OPENED"
         assert len(publisher.calls) == 1
     assert len(started) == 1
+
+def test_dependency_retry_budget_and_context_are_bound_only_when_lease_is_admitted(world):
+    items, state, publications = merged_item(world)
+    workspace = world["tmp"] / "scratch"
+    pool = LeasePool()
+    spawned = []
+    def spawn(tree, result):
+        spawned.append(result)
+        first = len(spawned) == 1
+        write_terminal_result(result, {"head": run(tree, "rev-parse", "HEAD"),
+            "ok": not first, "environment": "DEPENDENCY_BLOCKED" if first else None,
+            "returncode": None if first else 0})
+        return 4242
+    kwargs = {"preflight": spawn, "reserve": pool.reserve, "release": pool.release}
+    assert step(world, items, state, publications, dependency_inputs="a"*64, **kwargs)["status"] == "VERIFYING"
+    assert step(world, items, state, publications, dependency_inputs="a"*64, **kwargs)["status"] == "BLOCKED"
+    original = progress._jobs(workspace)[0]
+    original_receipt = spawned[0].read_bytes()
+    pool.held = "other"
+    for context in ("b"*64, "c"*64):
+        assert step(world, items, state, publications, dependency_inputs=context, **kwargs)["status"] == "WAITING_FOR_IDLE"
+        assert progress._jobs(workspace)[0] == original
+        assert len(spawned) == 1
+    pool.held = None
+    assert step(world, items, state, publications, dependency_inputs="d"*64, **kwargs)["status"] == "VERIFYING"
+    retry = progress._jobs(workspace)[0]
+    assert retry["dependency_retry_count"] == 1 and retry["dependency_context"] == "d"*64
+    assert retry["prior_dependency_failure"]["context"] == "a"*64
+    assert step(world, items, state, publications, dependency_inputs="d"*64, **kwargs)["status"] == "OPENED"
+    assert len(spawned) == 2 and spawned[0].read_bytes() == original_receipt
