@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import pytest
 
 from project_orchestrator.self_improvement import (
-    build_fix_it_ci_plan, build_self_improvement_proposals, collect_ci_latency_events,
+    build_fix_it_ci_plan, build_self_improvement_proposals, collect_ci_experiment_trials, collect_ci_latency_events,
 )
 
 
@@ -155,3 +155,75 @@ def test_fix_it_deduplicates_and_does_not_propose_when_target_met():
     assert all(row["state"] == "MEASURED" for row in result["ci_evidence"]["observations"])
     with pytest.raises(ValueError, match="outside"):
         collect_ci_latency_events(CiTransport(), "outside/repo", [1], now=NOW)
+
+
+def trial_request():
+    def arm(run_id):
+        return {"run_id": run_id, "attempt": 2, "workload_sha256": "c" * 64,
+                "environment_sha256": "d" * 64, "elapsed_seconds": 1, "total_job_seconds": 1}
+    return {"schema_version": 1, "repository": CI_REPO, "baseline_head": "a" * 40,
+            "candidate_head": "b" * 40,
+            "pairs": [{"baseline": arm(i), "candidate": arm(i + 10),
+                       "match_evidence_ref": f"match-{i}"} for i in range(1, 4)]}
+
+
+class TrialTransport(CiTransport):
+    def get_json(self, path):
+        result = super().get_json(path)
+        run_id = int(path.split("/runs/")[1].split("/")[0])
+        head = ("b" if run_id > 10 else "a") * 40
+        if "/jobs?" in path:
+            result["jobs"][0]["head_sha"] = head
+        else:
+            result["head_sha"] = head
+        return result
+
+
+def test_trial_collection_uses_live_timings_not_supplied_numbers():
+    transport = TrialTransport()
+    result = collect_ci_experiment_trials(transport, trial_request(), now=NOW)
+    assert result["state"] == "TIMINGS_COLLECTED"
+    assert result["authority"] == "OBSERVATION_ONLY"
+    assert result["matching"] == "CALLER_ATTESTED"
+    assert result["measured_pair_count"] == 3
+    assert not result["blockers"]
+    assert len(transport.paths) == 12
+    for pair in result["comparison_evidence"]["pairs"]:
+        for name in ("baseline", "candidate"):
+            assert pair[name]["elapsed_seconds"] == 600
+            assert pair[name]["total_job_seconds"] == 580
+            assert pair[name]["evidence_ref"].endswith("/attempts/2")
+
+
+@pytest.mark.parametrize("kind", ["head", "attempt", "failed", "incomplete", "stale", "too_few"])
+def test_trial_collection_never_emits_comparison_for_unverified_or_missing_pairs(kind):
+    request = trial_request()
+    transport = TrialTransport()
+    if kind == "head":
+        request["candidate_head"] = "f" * 40
+    elif kind == "attempt":
+        request["pairs"][0]["candidate"]["attempt"] = 1
+    elif kind == "failed":
+        transport = TrialTransport(job_changes={"conclusion": "failure"})
+    elif kind == "incomplete":
+        transport = TrialTransport(incomplete=True)
+    elif kind == "stale":
+        transport = TrialTransport(run_changes={"updated_at": "2026-11-01T03:10:00Z"})
+    else:
+        request["pairs"].pop()
+    result = collect_ci_experiment_trials(transport, request, now=NOW)
+    assert result["state"] == "INSUFFICIENT_DATA"
+    assert result["comparison_evidence"] is None
+    if kind != "too_few":
+        assert result["blockers"]
+
+
+@pytest.mark.parametrize("field,value", [("run_id", 1), ("attempt", True),
+    ("workload_sha256", "f" * 64), ("environment_sha256", "invalid")])
+def test_trial_collection_validates_all_specs_before_any_network_read(field, value):
+    request = trial_request()
+    request["pairs"][1]["candidate"][field] = value
+    transport = TrialTransport()
+    with pytest.raises(ValueError):
+        collect_ci_experiment_trials(transport, request, now=NOW)
+    assert transport.paths == []

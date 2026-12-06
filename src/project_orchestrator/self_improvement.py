@@ -316,3 +316,97 @@ def build_fix_it_ci_plan(
     plan = build_self_improvement_proposals(memory, store, observed["friction_events"])
     return {"fix_it_stage": "DESIGN" if plan["proposal_count"] else "OBSERVE",
             "ci_evidence": observed, **plan}
+
+
+def collect_ci_experiment_trials(
+    transport: Transport, request: dict[str, Any], *, now: datetime | None = None,
+) -> dict[str, Any]:
+    """Resolve requested trial measurements from GitHub, not caller timings.
+
+    Workload/environment matching still requires independent attestation. Never
+    equate authenticated run timing with verified experimental comparability.
+    This produces evidence for the existing comparator, not a KEEP decision.
+    """
+    if not isinstance(request, dict) or request.get("schema_version") != 1:
+        raise ValueError("invalid CI experiment request schema")
+    repository = request.get("repository")
+    if not isinstance(repository, str) or repository not in COLLECTIBLE_REPOSITORIES:
+        raise ValueError("repository outside the registered portfolio")
+    heads = [request.get("baseline_head"), request.get("candidate_head")]
+    if (any(not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head) for head in heads)
+            or heads[0] == heads[1]):
+        raise ValueError("distinct exact baseline/candidate heads required")
+    pairs = request.get("pairs")
+    if not isinstance(pairs, list) or not 1 <= len(pairs) <= 5:
+        raise ValueError("one to five trial pairs required")
+    run_ids: set[int] = set()
+    contexts = set()
+    specs = []
+    for pair in pairs:
+        if not isinstance(pair, dict):
+            raise ValueError("invalid trial pair")
+        match_ref = pair.get("match_evidence_ref")
+        if not isinstance(match_ref, str) or not match_ref.strip():
+            raise ValueError("matching evidence reference required")
+        arms = []
+        for name, head in zip(("baseline", "candidate"), heads):
+            arm = pair.get(name)
+            if not isinstance(arm, dict):
+                raise ValueError("invalid trial arm")
+            run_id, attempt = arm.get("run_id"), arm.get("attempt")
+            if (type(run_id) is not int or run_id <= 0 or run_id in run_ids
+                    or type(attempt) is not int or attempt <= 0):
+                raise ValueError("distinct run IDs and positive exact attempts required")
+            run_ids.add(run_id)
+            digests = tuple(arm.get(key) for key in ("workload_sha256", "environment_sha256"))
+            if any(not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                   for digest in digests):
+                raise ValueError("workload and environment digests required")
+            contexts.add(digests)
+            if len(contexts) != 1:
+                raise ValueError("mixed workload or environment contexts")
+            arms.append({"name": name, "head_sha": head, "run_id": run_id, "attempt": attempt,
+                         "workload_sha256": digests[0], "environment_sha256": digests[1]})
+        specs.append((match_ref.strip(), arms))
+    observed = collect_ci_latency_events(transport, repository, sorted(run_ids), now=now)
+    by_run = {row["run_id"]: row for row in observed["observations"]}
+    blockers = []
+    measured_pairs = []
+    for match_ref, arms in specs:
+        measured: dict[str, Any] = {"match_evidence_ref": match_ref}
+        for spec in arms:
+            run_id = spec["run_id"]
+            row = by_run.get(run_id, {})
+            ref = f"https://github.com/{repository}/actions/runs/{run_id}/attempts/{spec['attempt']}"
+            if row.get("state") != "MEASURED":
+                reason = row.get("state", "MISSING_OBSERVATION")
+            elif row.get("head_sha") != spec["head_sha"] or row.get("evidence_ref") != ref:
+                reason = "EXACT_HEAD_OR_ATTEMPT_MISMATCH"
+            elif row["total_job_seconds"] <= 0:
+                reason = "INVALID_JOB_DURATION"
+            else:
+                # Copy only live measurements and separately labeled context.
+                measured[spec["name"]] = {
+                    "run_id": run_id, "state": "MEASURED", "head_sha": row["head_sha"],
+                    "evidence_ref": ref, "elapsed_seconds": row["elapsed_seconds"],
+                    "total_job_seconds": row["total_job_seconds"],
+                    "workload_sha256": spec["workload_sha256"],
+                    "environment_sha256": spec["environment_sha256"],
+                }
+                continue
+            blockers.append({"run_id": run_id, "arm": spec["name"], "reason": reason})
+        if "baseline" in measured and "candidate" in measured:
+            measured_pairs.append(measured)
+    result: dict[str, Any] = {
+        "schema_version": 1, "repository": repository, "authority": "OBSERVATION_ONLY",
+        "timing_source": "GITHUB_RUN_AND_EXACT_ATTEMPT_JOBS", "matching": "CALLER_ATTESTED",
+        "pair_count": len(pairs), "measured_pair_count": len(measured_pairs),
+        "blockers": blockers, "observations": observed["observations"],
+        "comparison_evidence": None,
+    }
+    if blockers or len(measured_pairs) < 3:
+        return {**result, "state": "INSUFFICIENT_DATA"}
+    return {**result, "state": "TIMINGS_COLLECTED", "comparison_evidence": {
+        "schema_version": 1, "repository": repository, "baseline_head": heads[0],
+        "candidate_head": heads[1], "pairs": measured_pairs,
+    }}
