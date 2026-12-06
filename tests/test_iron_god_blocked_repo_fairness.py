@@ -20,6 +20,7 @@ from tests.test_iron_god_product_lane import (
     Runner,
     git,
     make_env,
+    remote_templates,  # noqa: F401 (fixture)
     step,
 )
 
@@ -27,9 +28,9 @@ pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows product lane")
 
 
 def test_two_repositories_make_verified_progress_while_third_waits_for_ci(
-    tmp_path_factory: pytest.TempPathFactory,
+    tmp_path_factory: pytest.TempPathFactory, remote_templates,
 ) -> None:
-    env = make_env(tmp_path_factory.mktemp("ig-fairness"))
+    env = make_env(tmp_path_factory.mktemp("ig-fairness"), remote_templates)
     lane = lane_module.ProductLane(env.state)
     blocked = REPOS[2]
     ready_repos = set(REPOS[:2])
