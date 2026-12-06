@@ -218,16 +218,36 @@ def _local_endpoint_ready_or_recoverable() -> bool:
     return True
 
 
-def outage_recovery_available(lane_root: Path, rows: list[dict[str, Any]], spent: int) -> bool:
-    """One extra Level 1 draft after verified pre-plan outages; no reset of genuine failures."""
-    if spent != MAX_ATTEMPTS or any(
-        row.get("outage_recovery") and not _interrupted(row) for row in rows
-    ):
+def outage_recovery_candidate(lane_root: Path, rows: list[dict[str, Any]], spent: int) -> bool:
+    """A bounded recovery is still owed; availability may change between passes."""
+    if (spent != MAX_ATTEMPTS or len(rows) - spent >= MAX_INTERRUPTIONS
+            or any(row.get("outage_recovery") and not _interrupted(row) for row in rows)):
         return False
     charged = [row for row in rows if not _interrupted(row) and not _refused_for_released_name(lane_root, row)]
-    return (len(charged) == MAX_ATTEMPTS
-            and all(_preplan_ollama_refusal(lane_root, row) for row in charged)
-            and _local_endpoint_ready_or_recoverable())
+    return len(charged) == MAX_ATTEMPTS and all(_preplan_ollama_refusal(lane_root, row) for row in charged)
+
+
+def outage_recovery_available(lane_root: Path, rows: list[dict[str, Any]], spent: int) -> bool:
+    """One extra Level 1 draft after verified pre-plan outages; no reset of genuine failures."""
+    return outage_recovery_candidate(lane_root, rows, spent) and _local_endpoint_ready_or_recoverable()
+
+
+def draft_attempt_kind(lane_root: Path, rows: list[dict[str, Any]], *, directed: bool,
+                       require_endpoint: bool = True) -> str | None:
+    """Common attempt verdict for scheduling, planning priority and terminal settlement.
+
+    An unavailable service can defer a legitimate recovery, but must not cause
+    an active decomposition to be settled as exhausted and abandoned.
+    """
+    spent = spent_attempts(lane_root, rows)
+    if len(rows) - spent >= MAX_INTERRUPTIONS:
+        return None
+    if spent < (1 if directed else MAX_ATTEMPTS):
+        return "NORMAL"
+    if not directed and outage_recovery_candidate(lane_root, rows, spent):
+        if not require_endpoint or _local_endpoint_ready_or_recoverable():
+            return "OUTAGE_RECOVERY"
+    return None
 
 
 def _job_path(lane_root: Path, ident: str, attempt: int) -> Path:
@@ -666,16 +686,10 @@ def advance(lane_root: Path, requests: list[dict[str, Any]], clone: Path, base: 
             continue  # a valid draft is already admitted for this request: a second model run only burns RAM and time
         rows = [row for row in _jobs(lane_root) if row["id"] == request["id"]]
         attempt = len(rows)  # the next free record number: interrupted attempts keep their files
-        spent = spent_attempts(lane_root, rows)
-        if attempt - spent >= MAX_INTERRUPTIONS:  # also bounds attempts voided by a released name
+        kind = draft_attempt_kind(lane_root, rows, directed=request.get("capability_level") == DIRECTED_LEVEL)
+        if kind is None:
             continue
-        recovery = False
-        if spent >= (1 if request.get("capability_level") == DIRECTED_LEVEL else MAX_ATTEMPTS):
-            # Only a Level 1 model draft can have this pre-plan environment failure.
-            recovery = (request.get("capability_level") == SUPPORTED_LEVEL
-                        and outage_recovery_available(lane_root, rows, spent))
-            if not recovery:
-                continue
+        recovery = kind == "OUTAGE_RECOVERY"
         lease = reserve() if reserve is not None else None
         if reserve is not None and lease is None:
             continue  # the shared local model is in use

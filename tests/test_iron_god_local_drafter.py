@@ -1253,3 +1253,23 @@ def test_nonfinite_constructor_cannot_call_shadowed_subject():
 
     with pytest.raises(ValueError):
         validate_example_argument(ast.parse("float('nan')", mode="eval").body, function_name="float")
+
+
+def test_recoverable_draft_is_not_abandoned_by_decomposition_or_displaced_by_planning(world, monkeypatch):
+    from project_orchestrator import iron_god_task_decomposer as decomposer
+
+    request = request_of(world)
+    spawner = Spawner()
+    _outage_attempts(world, request, spawner)
+    monkeypatch.setattr(drafter, "_local_endpoint_ready_or_recoverable", lambda: False)
+    assert not decomposer.drafting_exhausted(world["lane"], request["id"])
+    assert not decomposer.local_work_waiting(world["lane"], [request])
+    assert decomposer.drafting_exhausted(world["lane"], request["id"], directed=True)
+    monkeypatch.setattr(drafter, "_local_endpoint_ready_or_recoverable", lambda: True)
+    assert decomposer.local_work_waiting(world["lane"], [request])
+    assert not decomposer.drafting_exhausted(world["lane"], request["id"])
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner)[0]["status"] == "STARTED"
+    _finish_pending(world, "PlanRejected: real failure")
+    drafter.harvest(world["lane"])
+    assert decomposer.drafting_exhausted(world["lane"], request["id"])
+    assert not decomposer.local_work_waiting(world["lane"], [request])
