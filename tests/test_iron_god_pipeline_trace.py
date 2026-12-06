@@ -93,7 +93,7 @@ def test_a_decomposed_slice_is_progressing_and_counts_its_children() -> None:
 
 def test_a_local_slice_that_spent_its_attempts_is_named() -> None:
     local = request("RM-l", level=1, builder="LOCAL", reason="WITHIN_MEASURED_LOCAL_CAPABILITY", acceptance_examples=EXAMPLES_OK)
-    assert run(local)["stage"] == "LOCAL_BUILD" and run(local)["blocker"] is None
+    assert run(local)["blocker"]["code"] == "LOCAL_DRAFT_QUEUED"
     spent = run(local, context=ctx(backlog={"RM-l": {"attempts": 3, "outcome": "FAIL: preflight"}}))
     assert spent["blocker"]["code"] == "LOCAL_BUILD_EXHAUSTED"
 
@@ -196,7 +196,8 @@ def test_a_stopped_or_partial_plan_is_reported_as_such_never_as_progress() -> No
     taken = run(request(), context=ctx(plans={"RM-a": "PARTIAL"}, dispatched={"RM-a": "2026-11-08T14:00:00Z"}))
     assert taken["blocker"]["code"] == "CAPABLE_BUILDER_DISPATCHED"                 # the stronger builder has the residual
     active = run(request(), context=ctx(plans={"RM-a": "ACTIVE"}))
-    assert active["stage"] == "DECOMPOSED" and active["status"] == "PROGRESSING"
+    assert active["stage"] == "DECOMPOSED" and active["status"] == "WAITING"
+    assert active["blocker"]["code"] == "DECOMPOSITION_CHILDREN_UNOBSERVED"
 
 
 
@@ -336,14 +337,48 @@ def test_a_local_slice_the_local_builder_cannot_start_is_named_not_shown_as_prog
     assert row["blocker"]["code"] == "LOCAL_NEEDS_DRAFT" and row["evidence"]["missing"] == "acceptance_examples"
 
 
-def test_a_local_slice_with_its_independent_examples_is_progressing() -> None:
+def test_a_local_slice_with_its_independent_examples_is_queued() -> None:
     row = run(request("RM-ok", level=1, builder="LOCAL", reason="WITHIN_MEASURED_LOCAL_CAPABILITY", acceptance_examples=EXAMPLES_OK))
-    assert row["status"] == "PROGRESSING" and row["blocker"] is None
+    assert row["status"] == "WAITING" and row["blocker"]["code"] == "LOCAL_DRAFT_QUEUED"
 
 
-def test_an_admitted_local_slice_is_progressing_even_without_declared_examples() -> None:
+def test_an_admitted_local_slice_waits_without_verified_worker_even_without_declared_examples() -> None:
     """A draft written by a stronger agent was admitted: the lane builds it, so it is not waiting for a draft."""
     local = request("RM-adm", level=2, builder="LOCAL", reason="WITHIN_MEASURED_LOCAL_CAPABILITY")
     admitted = ctx(events={"RM-adm": [{"kind": "ADMITTED", "at": "2026-11-12T01:00:00Z"}]})
     row = run(local, context=admitted)
-    assert row["status"] == "PROGRESSING" and row["blocker"] is None
+    assert row["status"] == "WAITING" and row["blocker"]["code"] == "LOCAL_BUILD_QUEUED"
+    live = run(local, context={**admitted, "active_local": "RM-adm"})
+    assert live["status"] == "PROGRESSING" and live["evidence"]["worker_liveness"] == "ALIVE"
+
+
+def test_terminal_capable_dispatches_are_not_live_and_spent_attempts_are_visible(tmp_path):
+    req = request("RM-rock", level=3, slice_acceptance=[])
+    directory = tmp_path / "roadmap-requests"
+    directory.mkdir()
+    (directory / "RM-rock.json").write_text(json.dumps(req), encoding="utf-8")
+    dispatch = tmp_path / "capable-dispatches"
+    dispatch.mkdir()
+    for n in range(pt.capable_builder.MAX_ATTEMPTS):
+        (dispatch / f"{n}.json").write_text(json.dumps({
+            "task_key": f"RM-rock#a{n}", "status": "FAIL",
+        }), encoding="utf-8")
+    report = pt.scan(tmp_path, now=NOW)
+    assert report["slices"][0]["status"] == "BLOCKED"
+    assert report["slices"][0]["blocker"]["code"] == "CAPABLE_ATTEMPTS_EXHAUSTED"
+
+
+def test_historical_draft_failures_are_not_current_local_progress(tmp_path):
+    req = request("RM-local", level=1, builder="LOCAL", acceptance_examples=EXAMPLES_OK)
+    directory = tmp_path / "roadmap-requests"
+    directory.mkdir()
+    (directory / "RM-local.json").write_text(json.dumps(req), encoding="utf-8")
+    jobs = tmp_path / pt.drafter.JOBS
+    jobs.mkdir()
+    for n in range(pt.drafter.MAX_ATTEMPTS):
+        (jobs / f"RM-local.a{n}.json").write_text(json.dumps({
+            "id": "RM-local", "attempt": n, "stage": "FAILED", "reason": "ConnectionRefusedError",
+        }), encoding="utf-8")
+    row = pt.scan(tmp_path, now=NOW)["slices"][0]
+    assert row["status"] == "WAITING" and row["blocker"]["code"] == "LOCAL_DRAFT_ATTEMPTS_SPENT"
+    assert row["evidence"]["attempts"] == pt.drafter.MAX_ATTEMPTS
