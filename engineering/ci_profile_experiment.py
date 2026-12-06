@@ -16,7 +16,7 @@ from engineering.compare_verified_ci import REPOSITORY, ROOT, _sha, _tree, previ
 from project_orchestrator.evidence_collector import UrllibArtifactDownloader
 from project_orchestrator.github_evidence import UrllibGitHubTransport
 
-PROFILE = "engineering/ci-timing-profile.json"
+PROFILE = "engineering/fixtures/ci-timing-profile.json"
 WORKFLOW = ".github/workflows/ci.yml"
 MAX_BLOB = 2 * 1024 * 1024
 
