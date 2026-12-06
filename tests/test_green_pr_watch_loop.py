@@ -208,3 +208,30 @@ def test_commissioning_reuses_scoped_review_intake_without_legacy_router(tmp_pat
     monkeypatch.setattr(watcher, "_owner_veto", lambda root: next(statuses))
     assert watcher.commissioning_review_intake(tmp_path, [row], port=port) == []
     assert len(calls) == 1
+
+
+def test_commissioning_intake_reapplies_only_current_verified_owner_exceptions(tmp_path, monkeypatch):
+    from tests.test_iron_god_portfolio_merger import FakePort, REPO, HEAD, file_row
+
+    port = FakePort(files_rows=[file_row("docs/approved-repair.md")])
+    port.pull_summary = lambda repo, number: FakePort.summary()
+    row = {"repository": REPO, "pr": 7, "head": HEAD,
+           "next_action": "REVIEW_SCOPE_VALIDATION_REQUIRED"}
+    exception = {"repository": REPO, "pr": 7, "head": HEAD,
+                 "paths": ["docs/approved-repair.md"]}
+    active = [exception]
+    monkeypatch.setattr(watcher, "_owner_veto", lambda root: None)
+    # The loader verifies signatures; this fixture supplies its verified output.
+    monkeypatch.setattr(watcher.portfolio_merger, "load_exceptions", lambda root: list(active))
+    calls = []
+    monkeypatch.setattr(watcher.pr_review_intake, "observe", lambda *a:
+                        calls.append(a) or {"state": "REVIEW_INTAKE_RECORDED"})
+    assert watcher.commissioning_review_intake(tmp_path, [row], port=port)
+    for stale in ([], [{**exception, "head": "d" * 40}],
+                  [{**exception, "pr": 8}], [{**exception, "repository": "jweter/VoiceStudio"}]):
+        active[:] = stale
+        assert watcher.commissioning_review_intake(tmp_path, [row], port=port) == []
+    active[:] = [exception]
+    port.files_rows = [file_row(".github/workflows/ci.yml")]
+    assert watcher.commissioning_review_intake(tmp_path, [row], port=port) == []
+    assert len(calls) == 1
