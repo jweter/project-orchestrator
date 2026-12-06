@@ -97,7 +97,8 @@ def inspect_run(transport, downloader, run_id, head, base, attempt=1):
             "authority": "OBSERVATION_ONLY"}
 
 
-def preview_decision(transport, downloader, experiment, request, *, now=None):
+def preview_decision(transport, downloader, experiment, request, *, now=None,
+                     expected_assignment_profiles=None):
     """Re-fetch evidence and use the existing decision function without writing stores.
 
     Matching means identical observed context, not identical CPU load or proof
@@ -115,6 +116,11 @@ def preview_decision(transport, downloader, experiment, request, *, now=None):
         raise ValueError("distinct exact base and arm heads required")
     if experiment.get("change_ref") != f"https://github.com/{REPOSITORY}/commit/{candidate}":
         raise ValueError("candidate does not match activated experiment")
+    if expected_assignment_profiles is not None and (
+            not isinstance(expected_assignment_profiles, dict)
+            or set(expected_assignment_profiles) != {"baseline", "candidate"}
+            or any(value is not None and not _sha(value, 64) for value in expected_assignment_profiles.values())):
+        raise ValueError("invalid expected assignment profiles")
     pairs = request.get("pairs")
     if not isinstance(pairs, list) or not 3 <= len(pairs) <= 5:
         raise ValueError("three to five trial pairs required")
@@ -151,6 +157,11 @@ def preview_decision(transport, downloader, experiment, request, *, now=None):
         for name, (run, head, attempt) in arms.items():
             replay = inspect_run(transport, downloader, run, head, base, attempt)
             refs.append(replay["evidence_ref"])
+            if expected_assignment_profiles is not None and (
+                    "assignment_profile_sha256" not in replay
+                    or replay["assignment_profile_sha256"] != expected_assignment_profiles[name]):
+                blockers.append({"run_id": run, "reason": "ASSIGNMENT_PROFILE_MISMATCH"})
+                continue
             row = timings.get(run, {})
             if (not replay["comparison_eligible"] or row.get("state") != "MEASURED"
                     or row.get("head_sha") != head or row.get("evidence_ref") != replay["evidence_ref"]):
