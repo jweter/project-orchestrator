@@ -42,12 +42,18 @@ paths. This avoids giving the model unrestricted shell access.
 python engineering/free_builder_benchmark/benchmark.py inventory
 python -m unittest discover -s tests -p test_free_builder_benchmark.py -v
 python engineering/free_builder_benchmark/benchmark.py prepare --workspace C:\Temp\iron-god-benchmark-task
-# If Iron God supervisor is stopped and RAM >= 3 GiB:
-python engineering/free_builder_benchmark/benchmark.py local-patch --workspace C:\Temp\iron-god-benchmark-task --model qwen2.5-coder:7b
+# Only in a separately approved isolated session, with explicit owner hold,
+# positive stopped-supervisor evidence, empty runtime leases and RAM >= 3 GiB:
+python engineering/free_builder_benchmark/benchmark.py local-patch --workspace C:\Temp\iron-god-benchmark-task --model qwen2.5-coder:7b --proposal C:\Temp\iron-god-proposal.json --isolated-session-confirmed
 ```
 
-`local-patch` refuses to call Ollama when Iron God's supervisor heartbeat is
-fresh or available memory is below the 3-GiB threshold.
+`local-patch` writes a proposal only, not executable source. It requires
+explicit isolated-session confirmation, positive stopped-supervisor evidence,
+owner hold, empty existing runtime leases and at least 3 GiB of available RAM.
+Missing or uncertain records fail closed. Quiescence is rechecked after generation.
+Do not execute untrusted proposals outside an approved OS sandbox. These
+checks are admission safeguards, not continuous cancellation or sandbox
+guarantees; do not change owner control or start another workload during a run.
 
 ## Sequential candidate qualification
 

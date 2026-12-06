@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-import csv
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -93,49 +92,71 @@ def memory_gib() -> float:
     return round(state.ullAvailPhys / (1024**3), 2)
 
 
+def _read_object(path: Path) -> dict:
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError("Not an object")
+    return data
+
+
 def live_supervisor() -> bool:
+    """True means live OR not positively proven stopped."""
     root = os.environ.get("LOCALAPPDATA")
     if not root:
-        return False
-    file = (
-        Path(root)
-        / "ExponentialEngine"
-        / "flow-state"
-        / "supervisor-generation-heartbeat.json"
-    )
-    if not file.exists():
-        return False
+        return True
+    state = Path(root) / "ExponentialEngine" / "flow-state"
     try:
         import datetime as dt
+        import re
 
-        value = json.loads(file.read_text(encoding="utf-8-sig"))
-        at = dt.datetime.fromisoformat(value["heartbeat_at_utc"].replace("Z", "+00:00"))
+        # Support direct invocation from the checkout, not installed code.
+        checkout = Path(__file__).resolve().parents[2]
+        sys.path.insert(0, str(checkout))
+        sys.path.insert(0, str(checkout / "src"))
+        from project_orchestrator.recovery_manager import worker_liveness
+
+        heartbeat = _read_object(state / "supervisor-generation-heartbeat.json")
+        instance = _read_object(state / "supervisor-process-instance.json")
+        at = dt.datetime.fromisoformat(heartbeat["heartbeat_at_utc"].replace("Z", "+00:00"))
         age = (dt.datetime.now(dt.timezone.utc) - at).total_seconds()
-        if value.get("status") == "RUNNING_CURRENT" and -10 <= age <= 120:
+        if age < -10 or (heartbeat.get("status") == "RUNNING_CURRENT" and age <= 120):
             return True
-        # A heartbeat can go stale while a live worker saturates CPU/RAM.
-        instance_file = file.parent / "supervisor-process-instance.json"
-        if not instance_file.exists():
+        worker = instance["worker"]
+        ident = instance.get("process_instance_id")
+        if (not isinstance(ident, str) or not ident
+                or heartbeat.get("process_instance_id") != ident
+                or not isinstance(worker, dict) or worker.get("instance_id") != ident
+                or type(worker.get("pid")) is not int or worker["pid"] <= 0
+                or not isinstance(worker.get("process_start_fingerprint"), str)
+                or not re.fullmatch(r"windows:[0-9]+", worker["process_start_fingerprint"])):
+            return True
+        return worker_liveness(worker) != "DEAD"
+    except Exception:
+        return True  # missing, malformed, inaccessible or unknown is not stopped
+
+
+def quiescence_verified() -> bool:
+    """Read the existing authority and lease records; never issue grants."""
+    if live_supervisor():
+        return False
+    try:
+        from project_orchestrator.human_ownership import owner_control_status, OWNER_CONTROL_ACTIVE
+
+        root = Path(os.environ["LOCALAPPDATA"]) / "ExponentialEngine" / "flow-state"
+        if owner_control_status(root) != OWNER_CONTROL_ACTIVE:
             return False
-        instance = json.loads(instance_file.read_text(encoding="utf-8-sig"))
-        pid = int(instance["worker"]["pid"])
-        if pid <= 0:
-            return True
-        proc = subprocess.run(
-            ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-            capture_output=True,
-            text=True,
-            timeout=8,
-        )
-        if proc.returncode:
-            return True
-        return any(
-            row[1] == str(pid) and row[0].lower().startswith("python")
-            for row in csv.reader(proc.stdout.splitlines())
-            if len(row) >= 2
-        )
-    except (OSError, KeyError, ValueError, TypeError, subprocess.TimeoutExpired):
-        return True  # Unreadable evidence fails closed.
+        lease_root = Path(os.environ.get("EXPONENTIAL_ENGINE_STATE", Path.home() / ".exponential-engine" / "state"))
+        pool = _read_object(lease_root / "runtime-leases.json")
+        running, capacities = pool.get("running"), pool.get("capacities")
+        return (pool.get("schema_version") == 2 and pool.get("leases") == []
+                and isinstance(running, dict) and isinstance(capacities, dict)
+                and {"resource:ollama", "native-windows", "laptop-actor", "resource:unreal"} <= set(capacities)
+                and set(running) == set(capacities)
+                and all(type(v) is int and v == 0 for v in running.values())
+                and all(type(v) is int and v > 0 for v in capacities.values()))
+    except Exception:
+        return False
+
 
 
 def _git(path: Path, *args: str) -> str:
@@ -255,13 +276,15 @@ def verify(destination: Path) -> dict:
     return outcome
 
 
-def local_ollama_proposal(model: str) -> str:
+def local_ollama_proposal(model: str, *, isolated_session_confirmed: bool = False) -> str:
     if live_supervisor():
         raise RuntimeError(
             "Iron God supervisor is active; decline competing local-model inference"
         )
     if memory_gib() < 3.0:
         raise RuntimeError("Below 3-GiB available-RAM admission floor")
+    if not isolated_session_confirmed or not quiescence_verified():
+        raise RuntimeError("Isolated owner-held session and empty runtime leases must be verified")
     payload = {
         "model": model,
         "stream": False,
@@ -284,6 +307,8 @@ def local_ollama_proposal(model: str) -> str:
     )
     with urllib.request.urlopen(req, timeout=420) as response:
         result = json.load(response)
+    if not quiescence_verified():
+        raise RuntimeError("Quiescence changed during inference; discard proposal")
     return result["message"]["content"]
 
 
@@ -314,6 +339,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--proposal", type=Path)
     parser.add_argument("--model", default="qwen2.5-coder:7b")
+    parser.add_argument("--isolated-session-confirmed", action="store_true",
+                        help="Explicitly approved, isolated, quiescent experiment; no concurrent workloads")
     args = parser.parse_args(argv)
     if args.command == "inventory":
         print(
@@ -351,7 +378,18 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--proposal is required for apply")
         apply_proposal(args.workspace, args.proposal.read_text(encoding="utf-8"))
     elif args.command == "local-patch":
-        apply_proposal(args.workspace, local_ollama_proposal(args.model))
+        if args.proposal is None:
+            parser.error("--proposal is required for proposal-only local-patch")
+        if args.proposal.exists():
+            parser.error("refusing to overwrite proposal")
+        proposal = local_ollama_proposal(args.model, isolated_session_confirmed=args.isolated_session_confirmed)
+        # Generated code is untrusted. Writing a proposal is not permission
+        # to import or execute it on the host. Independent sandbox validation
+        # is a separate step.
+        with args.proposal.open("x", encoding="utf-8") as stream:
+            stream.write(proposal)
+        print("PROPOSAL_ONLY: independent isolated verification required")
+        return 0
     result = verify(args.workspace)
     print(json.dumps(result, indent=2))
     return 0 if result["accepted"] else 2
