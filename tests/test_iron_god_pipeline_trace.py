@@ -408,3 +408,34 @@ def test_blocked_decomposition_with_spent_capable_attempts_reports_both():
     row = run(request(), context=ctx(plans={"RM-a": "BLOCKED"}, capable_spent={"RM-a"}))
     assert row["blocker"]["code"] == "CAPABLE_ATTEMPTS_EXHAUSTED"
     assert row["evidence"]["plan_status"] == "BLOCKED"
+
+
+@pytest.mark.parametrize("state,liveness,base,status,blocker", [
+    ("RUNNING", "ALIVE", "a"*40, "PROGRESSING", None),
+    ("RUNNING", "DEAD", "a"*40, "WAITING", "GODOT_WORKER_UNVERIFIED"),
+    ("RUNNING", "UNKNOWN", "a"*40, "WAITING", "GODOT_WORKER_UNVERIFIED"),
+    ("RUNNING", "ALIVE", "b"*40, "WAITING", "GODOT_WORKER_UNVERIFIED"),
+    ("BUILT", "DEAD", "a"*40, "WAITING", "GODOT_PUBLICATION_PENDING"),
+    ("NEEDS_RECONCILIATION", "UNKNOWN", "a"*40, "WAITING", "GODOT_WORKER_UNVERIFIED"),
+])
+def test_godot_jobs_use_their_own_worker_identity(tmp_path, monkeypatch, state, liveness, base, status, blocker):
+    req = request("RM-godot", repository="jweter/Project-Everward", level=1, builder="LOCAL",
+                  gdscript={"entry": "test"}, exact_head="a"*40, owner_approved=True)
+    directory = tmp_path / "roadmap-requests"
+    directory.mkdir()
+    (directory / "RM-godot.json").write_text(json.dumps(req), encoding="utf-8")
+    path = pt.godot_lane.job_path(tmp_path, req)
+    path.parent.mkdir()
+    path.write_text(json.dumps({"id": req["id"], "repository": req["repository"],
+                                "base": base, "state": state,
+                                "worker": {"pid": 123, "host": "host", "process_start_fingerprint": "known"}}),
+                    encoding="utf-8")
+    monkeypatch.setattr(pt, "worker_liveness", lambda worker: liveness)
+    row = pt.scan(tmp_path, now=NOW)["slices"][0]
+    assert row["stage"] == "GODOT_BUILD" and row["status"] == status
+    assert (row["blocker"] or {}).get("code") == blocker
+
+
+def test_unstarted_godot_work_is_not_a_python_draft():
+    req = request("RM-godot", level=1, builder="LOCAL", gdscript={})
+    assert run(req)["blocker"]["code"] == "GODOT_BUILD_QUEUED"

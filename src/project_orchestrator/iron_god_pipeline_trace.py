@@ -28,6 +28,7 @@ from typing import Any
 from . import iron_god_roadmap_refill as refill
 from . import iron_god_task_decomposer as decomposer
 from . import iron_god_local_drafter as drafter
+from . import iron_god_gdscript_lane as godot_lane
 from . import iron_god_capable_builder as capable_builder
 from .recovery_manager import worker_liveness
 from .state_io import atomic_json
@@ -54,6 +55,10 @@ BLOCKERS = {
     "CAPABLE_PR_PENDING": "A product pull request is recorded but merge is not confirmed.",
     "CAPABLE_ATTEMPTS_EXHAUSTED": "The stronger builder has used its allowed attempts; no live dispatch is recorded.",
     "LOCAL_DRAFT_ATTEMPTS_SPENT": "The normal draft attempts are spent. Await bounded recovery or engineering review; no draft is running.",
+    "GODOT_WORKER_UNVERIFIED": "A Godot worker is recorded but its exact process identity or base needs reconciliation.",
+    "GODOT_BUILD_QUEUED": "A graph-declared Godot build is waiting for admission or retry.",
+    "GODOT_ATTEMPTS_EXHAUSTED": "The Godot worker spent its allowed attempts.",
+    "GODOT_PUBLICATION_PENDING": "The Godot lane recorded a build or publication; final merge is not yet confirmed.",
     "LOCAL_DRAFT_QUEUED": "This slice has an independent acceptance contract but no observed running draft.",
     "LOCAL_BUILD_QUEUED": "This slice has an admitted draft but no verified live product worker.",
     "DECOMPOSITION_CHILDREN_UNOBSERVED": "The plan is recorded as active, but no current child requests are visible. Reconcile the plan before claiming progress.",
@@ -86,6 +91,19 @@ def _epoch(stamp: Any) -> float | None:
 def refill_can_start(request: dict[str, Any]) -> bool:
     """Whether the local drafter can take this LOCAL-routed request (same rule the refill uses for its lookahead)."""
     return refill.can_start_locally({**request, "route": {**(request.get("route") or {}), "builder": refill.LOCAL}})
+
+
+def _godot_jobs(root: Path) -> list[dict[str, Any]]:
+    folder = root / godot_lane.JOB_DIR
+    jobs = []
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        if path.name.endswith((".request.json", ".result.json")):
+            continue
+        job = _read_json(path)
+        if isinstance(job, dict) and isinstance(job.get("id"), str) and isinstance(job.get("repository"), str):
+            if path == godot_lane.job_path(root, job):
+                jobs.append(job)
+    return jobs
 
 
 def gather(lane_root: Path, *, now: float | None = None) -> dict[str, Any]:
@@ -153,11 +171,19 @@ def gather(lane_root: Path, *, now: float | None = None) -> dict[str, Any]:
         if (isinstance(worker, dict) and worker.get("process_start_fingerprint")
                 and worker_liveness(worker) == "ALIVE"):
             active_local = active.get("task_id")
+    godot_jobs = {(j["repository"], j["id"]): j for j in _godot_jobs(root)}
+    godot_live = set()
+    for key, job in godot_jobs.items():
+        worker = job.get("worker")
+        if (job.get("state") == "RUNNING" and isinstance(worker, dict)
+                and worker.get("process_start_fingerprint") and worker_liveness(worker) == "ALIVE"):
+            godot_live.add(key)
     backlog_state = _read_json(root / "backlog-state.json") or {}
     return {"requests": requests, "superseded": superseded, "jobs": jobs, "plans": plans, "events": events,
             "dispatched": dispatched, "capable_spent": capable_builder.spent_request_ids(root),
             "unverified_dispatches": unverified_dispatches, "pending_prs": pending_prs, "merged_prs": merged_prs,
             "draft_jobs": draft_jobs, "draft_spent": draft_spent, "active_local": active_local,
+            "godot_jobs": godot_jobs, "godot_live": godot_live, "godot_merged": godot_lane.merged_request_ids(root),
             "backlog": backlog_state.get("items", {}) if isinstance(backlog_state, dict) else {}}
 
 
@@ -187,6 +213,8 @@ def _in_flight_ids(root: Path) -> set[str]:
         record = _read_json(path)
         if isinstance(record, dict) and str(record.get("status") or "ACTIVE") == "ACTIVE":
             ids.add(str(record.get("parent_id") or path.stem))
+    ids.update(j["id"] for j in _godot_jobs(root)
+               if j.get("state") in {"STARTING", "RUNNING", "NEEDS_RECONCILIATION", "BUILT", "PUBLISHED"})
     return ids
 
 
@@ -259,6 +287,28 @@ def classify(request: dict[str, Any], ctx: dict[str, Any], *, now: float, free_g
         elif any((e.get("detail") or {}).get("reason") == "DAILY_BUDGET_EXHAUSTED" for e in events if isinstance(e.get("detail"), dict)):
             return block("WAITING_FOR_CAPABLE_BUILDER_BUDGET", "PLANNING_TASK", "WAITING")
         return row
+
+    if builder == refill.LOCAL and isinstance(request.get("gdscript"), dict):
+        stage = "GODOT_BUILD"
+        if rid in ctx.get("godot_merged", set()):
+            row.update(stage=stage, status="DONE", evidence={"recorded_pr_state": "MERGED"})
+            return row
+        key = (request.get("repository"), rid)
+        job = ctx.get("godot_jobs", {}).get(key, {})
+        state = job.get("state", "NEW")
+        if job and job.get("base") != request.get("exact_head"):
+            return block("GODOT_WORKER_UNVERIFIED", stage, "WAITING", job_state=state)
+        if state == "RUNNING" and key in ctx.get("godot_live", set()):
+            row.update(stage=stage, status="PROGRESSING", evidence={"worker_liveness": "ALIVE"})
+            return row
+        if state in {"STARTING", "RUNNING", "NEEDS_RECONCILIATION"}:
+            return block("GODOT_WORKER_UNVERIFIED", stage, "WAITING", job_state=state)
+        if state in {"BUILT", "PUBLISHED"}:
+            return block("GODOT_PUBLICATION_PENDING", stage, "WAITING", job_state=state)
+        attempts = job.get("attempts", 0)
+        if type(attempts) is int and attempts >= godot_lane.MAX_ATTEMPTS:
+            return block("GODOT_ATTEMPTS_EXHAUSTED", stage, attempts=attempts)
+        return block("GODOT_BUILD_QUEUED", stage, "WAITING", job_state=state)
 
     if builder == refill.LOCAL:
         row.update(stage="LOCAL_BUILD", status="WAITING")
