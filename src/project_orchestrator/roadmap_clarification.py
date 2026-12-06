@@ -27,6 +27,11 @@ _GUIDANCE = {
         ["Translate the approved outcome into a bounded slice.",
          "Provide completion evidence if the outcome is already delivered."],
         "Check existing roadmap and completion evidence first."),
+    "IMPLEMENTED_UNVERIFIED": ("VERIFICATION",
+        "The capability is declared implemented; its completion evidence has not yet been verified.",
+        ["Run the declared acceptance checks and collect exact-head evidence.",
+         "Clarify acceptance criteria only if the existing documents cannot establish them."],
+        "Verify the existing implementation rather than commission another implementation slice."),
     "PRODUCT_COMPLETION_EVIDENCE_REQUIRED": ("VERIFICATION",
         "The graph does not establish verified product completion.",
         ["Collect the required completion evidence.",
@@ -107,7 +112,7 @@ def explain(repository: str, head: str, source: str, graph: dict | None,
 
 
 def explain_rows(repository, head, source, graph, rows, continuing):
-    """Expand a blocked frontier only into its explicit dependency-ready blocked nodes."""
+    """Explain explicit dependency-ready product-choice and verification blockers."""
     nodes = _objects((graph or {}).get("capabilities"))
     done = {node.get("id") for node in nodes if node.get("state") == "VERIFIED_COMPLETE"
             and isinstance(node.get("id"), str) and node.get("verification")}
@@ -115,16 +120,20 @@ def explain_rows(repository, head, source, graph, rows, continuing):
     for row in rows:
         blocked = []
         if row.get("reason") == "BLOCKED" and not row.get("capability"):
-            blocked = [node for node in nodes if node.get("state") == "BLOCKED"
+            blocked = [node for node in nodes if node.get("state") in {"BLOCKED", "IMPLEMENTED_UNVERIFIED"}
                        and isinstance(node.get("id"), str)
                        and isinstance(node.get("depends_on", []), list)
                        and all(isinstance(dep, str) and dep in done for dep in node.get("depends_on", []))]
         if blocked:
             for node in blocked:
+                verification = node["state"] == "IMPLEMENTED_UNVERIFIED"
                 result.append(explain(repository, head, source, graph, {
                     **row, "capability": node["id"],
-                    "reason": "capability state is BLOCKED; requires a human product choice",
-                    "question": f"What intended behavior and acceptance criteria should unblock {node['id']}?",
+                    "reason": "IMPLEMENTED_UNVERIFIED" if verification else
+                              "capability state is BLOCKED; requires a human product choice",
+                    "question": (f"What declared acceptance evidence remains to verify {node['id']}?"
+                                 if verification else
+                                 f"What intended behavior and acceptance criteria should unblock {node['id']}?"),
                 }, continuing))
         else:
             result.append(explain(repository, head, source, graph, row, continuing))
