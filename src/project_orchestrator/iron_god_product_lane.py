@@ -2486,7 +2486,8 @@ def record_roadmap_progress(lane: ProductLane, name: str, clone: Path, head: str
             spawn=lambda tree, out: spawn_progress_preflight(release_repo, release_sha, tree, out,
                                                              lane.reports / f"progress-{out.stem}.log"),
             may_start=lane.active() is None and not local_drafter.drafting_in_progress(lane.root),
-            reserve=reserve if lease_pool is not None else None, release=give_back)
+            reserve=reserve if lease_pool is not None else None, release=give_back,
+            dependency_inputs=roadmap_progress.dependency_context(release_repo, clone))
     except Exception as exc:  # recording progress is best-effort; the overlay already lets the engine continue
         result = {"status": "ERROR", "reason": f"{type(exc).__name__}: {str(exc)[:200]}"}
     if result["status"] in {"OPENED", "BLOCKED", "ERROR"}:

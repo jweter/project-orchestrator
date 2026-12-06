@@ -67,16 +67,28 @@ def run(worktree: Path, result_path: Path, *, preflight: Callable[[Path, Callabl
     try:
         check()
         outcome = preflight(worktree, check, PREFLIGHT_TIMEOUT_S)
-        result = {"ok": bool(outcome.get("ok")), "returncode": outcome.get("returncode"),
-                  "output_tail": evidence_of(outcome.get("output_tail", ""))}
-        if result["ok"] is False and outcome.get("environment") == "DEPENDENCY_BLOCKED":
+        check()
+        # A baseline-equivalent failure is not a green native preflight for
+        # a graph progress commit. Do not coerce truthy values or accept a
+        # nonzero/missing return code.
+        rc = outcome.get("returncode")
+        strict = (outcome.get("ok") is True and type(rc) is int and rc == 0
+                  and not outcome.get("baseline_match"))
+        result = {"ok": strict, "returncode": rc,
+                  "output_tail": evidence_of(outcome.get("failure_diagnostic") or outcome.get("output_tail", ""))}
+        if not strict and outcome.get("ok") is True:
+            result["output_tail"] = evidence_of("NATIVE_PREFLIGHT_NOT_STRICTLY_GREEN: " + result["output_tail"])
+        if not strict and outcome.get("environment") == "DEPENDENCY_BLOCKED":
             result["environment"] = "DEPENDENCY_BLOCKED"
     except Exception as exc:  # a failed run must be recorded, not raised into a silent hang
         result = {"ok": False, "returncode": None, "output_tail": f"{type(exc).__name__}: {str(exc)[:600]}"}
     if head(worktree) != commit:
         result.update(ok=False, output_tail="HEAD MOVED DURING VERIFICATION")
         result.pop("environment", None)
-    result.update(head=commit, finished_at=datetime.now(UTC).isoformat())
+    if not re.fullmatch(r"[0-9a-f]{40}", commit) or commit == "0"*40:
+        result.update(ok=False, output_tail="PREFLIGHT_HEAD_UNVERIFIED")
+        result.pop("environment", None)
+    result.update(schema_version=2, head=commit, finished_at=datetime.now(UTC).isoformat())
     result_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = result_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(result, indent=2), encoding="utf-8")

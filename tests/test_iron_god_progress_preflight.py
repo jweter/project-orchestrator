@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import pytest
 from pathlib import Path
 
 from scripts import iron_god_progress_preflight as runner
@@ -129,3 +130,29 @@ def test_dependency_blocker_receipt_is_bound_to_verified_head(tmp_path: Path) ->
                       head=lambda _tree: next(heads))
     assert moved["ok"] is False and "HEAD MOVED" in moved["output_tail"]
     assert "environment" not in moved
+
+@pytest.mark.parametrize("outcome", [
+    {"ok": True, "returncode": 1, "baseline_match": True},
+    {"ok": True, "returncode": 0, "baseline_match": True},
+    {"ok": "yes", "returncode": 0},
+    {"ok": True, "returncode": False},
+    {"ok": True},
+])
+def test_non_strict_preflight_is_never_green(tmp_path, outcome):
+    result = result_of(tmp_path, preflight=lambda *_: outcome, authority=lambda: True)
+    assert result["ok"] is False and result["schema_version"] == 2
+
+
+def test_native_first_failure_diagnostic_survives_short_tail(tmp_path):
+    result = result_of(tmp_path, preflight=lambda *_: {
+        "ok": False, "returncode": 1, "output_tail": "FAILED summary",
+        "failure_diagnostic": "src/a.py:3: error: missing dependency"
+    }, authority=lambda: True)
+    assert "missing dependency" in result["output_tail"]
+
+
+def test_revocation_after_last_native_check_cannot_publish_green(tmp_path):
+    answers = iter([True, False])
+    result = result_of(tmp_path, preflight=lambda *_: {"ok": True, "returncode": 0},
+                       authority=lambda: next(answers))
+    assert not result["ok"] and "AUTHORITY_REVOKED" in result["output_tail"]

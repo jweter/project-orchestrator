@@ -1068,6 +1068,10 @@ def production_preflight(worktree: Path, check: Callable[[], None], timeout: int
         if core_head is not None:
             record["core_fixture_head"] = core_head
         if result.returncode != 0:
+            # Preserve the first actionable failure before the normal short
+            # handback tail discards it (especially long native test suites).
+            from scripts.iron_god_progress_preflight import evidence_of
+            record["failure_diagnostic"] = evidence_of((result.stdout or "") + "\n" + (result.stderr or ""))
             record["baseline"] = baseline_after_failure(worktree, env, check)
             if record["baseline"]["ok"]:
                 record["ok"] = True

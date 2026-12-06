@@ -195,12 +195,13 @@ class Preflight:
 
 
 def step(world: dict, items, state, publications, *, publisher=None, preflight=None, lookup=None, may_start=True,
-         now=None, reserve=None, release=None, pr_state=None) -> dict:
+         now=None, reserve=None, release=None, pr_state=None, dependency_inputs=None) -> dict:
     return progress.record_progress(
         world["lane"], world["state_root"], REPO, world["clone"], world["head"], items=items, state=state,
         publications=publications, workspace=world["tmp"] / "scratch", publisher=publisher or Publisher(),
         spawn=preflight or Preflight(), pr_lookup=lookup or (lambda _r, _b: None), may_start=may_start,
-        now=now or (lambda: 1000.0), reserve=reserve, release=release, pr_state=pr_state or (lambda _url: "OPEN"))
+        now=now or (lambda: 1000.0), reserve=reserve, release=release, pr_state=pr_state or (lambda _url: "OPEN"),
+        dependency_inputs=dependency_inputs)
 
 
 def remote_branches(world: dict) -> list[str]:
@@ -778,3 +779,63 @@ def test_dependency_blocked_progress_receipt_never_authorizes_publication(tmp_pa
     outcome = progress.settle_verification(tmp_path, job, now=lambda: 1.0, release=released.append)
     assert outcome is not None and outcome["status"] == "BLOCKED" and outcome["reason"] == reason
     assert job["stage"] == "FAILED" and released == ["test-lease"]
+
+@pytest.mark.parametrize("blocker", [None, "same_context", "legacy", "generic_failure", "dirty", "retry_failed",
+                                      "wrong_head", "old_schema", "missing_context"])
+def test_dependency_retry_preserves_original_receipt_and_reuses_exact_commit(world, blocker):
+    items, state, publications = merged_item(world)
+    spawned = []
+    def spawn(tree, result):
+        spawned.append((tree, result))
+        result.parent.mkdir(parents=True, exist_ok=True)
+        first = len(spawned) == 1
+        result.write_text(json.dumps({
+            "schema_version": 1 if blocker == "old_schema" and first else 2,
+            "head": "f"*40 if blocker == "wrong_head" and first else run(tree, "rev-parse", "HEAD"),
+            "ok": not first and blocker != "retry_failed",
+            "environment": None if blocker == "generic_failure" else "DEPENDENCY_BLOCKED",
+            "returncode": None if first or blocker == "retry_failed" else 0,
+            "output_tail": "CORE_CLI_MISSING"
+        }), encoding="utf-8")
+        return 4242
+    previous = None if blocker == "legacy" else "a"*64
+    current = "a"*64 if blocker == "same_context" else None if blocker == "missing_context" else "b"*64
+    assert step(world, items, state, publications, preflight=spawn, dependency_inputs=previous)["status"] == "VERIFYING"
+    failed = step(world, items, state, publications, preflight=spawn, dependency_inputs=previous)
+    assert failed["status"] == "BLOCKED"
+    tree, original = spawned[0]
+    saved = original.read_bytes()
+    if blocker == "dirty":
+        (tree / "unexpected.py").write_text("x=1", encoding="utf-8")
+    retry = step(world, items, state, publications, preflight=spawn, dependency_inputs=current)
+    if blocker not in (None, "retry_failed"):
+        assert retry["status"] == "BLOCKED" and len(spawned) == 1
+        return
+    assert retry["status"] == "VERIFYING" and len(spawned) == 2
+    assert spawned[1][0] == tree and spawned[1][1] != original
+    assert original.read_bytes() == saved
+    outcome = step(world, items, state, publications, preflight=spawn, dependency_inputs=current)
+    if blocker == "retry_failed":
+        assert outcome["status"] == "BLOCKED"
+        assert step(world, items, state, publications, preflight=spawn,
+                    dependency_inputs="c"*64)["status"] == "BLOCKED"
+    else:
+        assert outcome["status"] == "OPENED"
+    assert len(spawned) == 2 and original.read_bytes() == saved
+
+def test_uncertain_progress_launch_keeps_durable_intent_and_lease(world):
+    items, state, publications = merged_item(world)
+    workspace = world["tmp"] / "scratch"
+    started, released = [], []
+    def spawn(tree, result):
+        started.append(result)
+        job = progress._jobs(workspace)[0]
+        assert job["stage"] == "LAUNCH_UNCONFIRMED" and job["lease_id"] == "lease"
+        raise OSError("launch result unknown")
+    kwargs = {"preflight": spawn, "reserve": lambda: "lease", "release": released.append,
+              "dependency_inputs": "a"*64}
+    for _ in range(2):
+        assert step(world, items, state, publications, **kwargs)["reason"] == "PREFLIGHT_LAUNCH_UNCONFIRMED"
+    assert len(started) == 1 and released == [] and progress.verifying(workspace)
+    assert progress.harvest(workspace, now=lambda: 100000.0, release=released.append) == []
+    assert released == []
