@@ -837,6 +837,89 @@ def git_pin_reinstall_argv(python: str, pins: list[str]) -> tuple[str, ...] | No
             *git_pins)
 
 
+def verify_poetry_environment(worktree: Path, python: str, pins: list[str],
+                              env: dict[str, str], check: Callable[[], None]) -> None:
+    """Verify the selected exact-version and VCS pins in the actual interpreter.
+
+    A cache marker is only an installation hint. This read-only probe checks
+    distribution metadata in isolated Python, including PEP 610 git provenance,
+    then pip's dependency consistency. It does not certify wheel file hashes,
+    intentionally omitted local sources, or canonical repository preflight.
+    """
+    probe = """
+import importlib.metadata as m
+import json
+import re
+import sys
+from pip._vendor.packaging.utils import canonicalize_name
+from pip._vendor.packaging.version import Version
+distributions = {}
+for d in m.distributions():
+    name = d.metadata.get('Name')
+    if name:
+        distributions.setdefault(canonicalize_name(name), []).append(d)
+issues = []
+for pin in json.loads(sys.argv[1]):
+    if pin.startswith('--extra-index-url '):
+        continue
+    if ' @ git+https://' in pin:
+        name, url = pin.split(' @ git+', 1)
+        url, commit = url.rsplit('@', 1)
+        expected = None
+        if not re.fullmatch(r'[0-9a-f]{40}', commit):
+            issues.append(name + ': invalid git pin')
+            continue
+    elif '==' in pin:
+        name, expected = pin.split('==', 1)
+    else:
+        issues.append('unsupported pin')
+        continue
+    found = distributions.get(canonicalize_name(name), [])
+    if len(found) != 1:
+        issues.append(name + ': missing or duplicate distribution')
+        continue
+    d = found[0]
+    if expected is not None:
+        if Version(d.version) != Version(expected):
+            issues.append(name + ': expected ' + expected + ', installed ' + d.version)
+    else:
+        try:
+            direct = json.loads(d.read_text('direct_url.json') or '{}')
+            vcs = direct.get('vcs_info', {})
+            valid = (direct.get('url', '').removesuffix('.git') == url.removesuffix('.git')
+                     and vcs.get('vcs') == 'git' and vcs.get('commit_id') == commit)
+        except (TypeError, ValueError, AttributeError):
+            valid = False
+        if not valid:
+            issues.append(name + ': exact git provenance mismatch')
+print(json.dumps({'issues': issues, 'checked_pins': sum(not p.startswith('--') for p in json.loads(sys.argv[1]))}))
+sys.exit(1 if issues else 0)
+"""
+    check()
+    runtime = NativeWindowsRuntime()
+    result = runtime.execute_supervised(
+        RuntimeRequest((python, "-I", "-c", probe, json.dumps(pins)), worktree, env, 120),
+        check, interval=0.2)
+    if result.returncode != 0:
+        raise RuntimeError("ENVIRONMENT_LOCK_VERIFICATION_FAILED: " +
+                           _tail((result.stdout or "") + (result.stderr or ""))[-400:])
+    try:
+        receipt = json.loads(result.stdout)
+        valid = (isinstance(receipt, dict) and receipt.get("issues") == []
+                 and type(receipt.get("checked_pins")) is int
+                 and receipt["checked_pins"] == sum(not pin.startswith("--") for pin in pins))
+    except (TypeError, ValueError):
+        valid = False
+    if not valid:
+        raise RuntimeError("ENVIRONMENT_LOCK_VERIFICATION_UNCONFIRMED")
+    result = runtime.execute_supervised(
+        RuntimeRequest((python, "-I", "-m", "pip", "check"), worktree, env, 120), check, interval=0.2)
+    if result.returncode != 0:
+        raise RuntimeError("ENVIRONMENT_DEPENDENCY_CONSISTENCY_FAILED: " +
+                           _tail((result.stdout or "") + (result.stderr or ""))[-400:])
+    check()
+
+
 def repository_environment(worktree: Path, check: Callable[[], None], *,
                            environment_dir: Path | None = None) -> dict[str, Any]:
     """A persistent installed environment per repository, shared by every turn's worktree.
@@ -865,12 +948,33 @@ def repository_environment(worktree: Path, check: Callable[[], None], *,
                  "POETRY_VIRTUALENVS_CREATE": "false", "UV_PROJECT_ENVIRONMENT": str(envdir)}
     record.update(overrides=overrides, python=str(python), envdir=str(envdir), lock_sha256=digest)
     marker = envdir / ".iron-god-env.json"
+    pins = poetry_lock_pins(worktree / "poetry.lock") if kind == "poetry" else []
+    effective_env = {**os.environ, **overrides}
     try:
-        if json.loads(marker.read_text(encoding="utf-8")).get("lock_sha256") == digest and python.is_file():
+        cached = json.loads(marker.read_text(encoding="utf-8"))
+        reusable = isinstance(cached, dict) and cached.get("lock_sha256") == digest and python.is_file()
+    except (OSError, ValueError):
+        reusable = False
+    if reusable:
+        if kind == "poetry":
+            try:
+                verify_poetry_environment(worktree, str(python), pins, effective_env, check)
+            except RuntimeError as exc:
+                if not str(exc).startswith(("ENVIRONMENT_LOCK_VERIFICATION_",
+                                            "ENVIRONMENT_DEPENDENCY_CONSISTENCY_FAILED:")):
+                    raise
+                # Invalidate the matched marker before touching the environment.
+                # A failed repair must not make corrupted metadata reusable.
+                check()
+                marker.unlink()
+            else:
+                record["status"] = "REUSED"
+                record["lock_verification"] = "SELECTED_POETRY_PINS_AND_PIP_CHECK"
+                return record
+        else:
             record["status"] = "REUSED"
             return record
-    except (OSError, ValueError):
-        pass
+    check()
     if not python.is_file():
         envdir.parent.mkdir(parents=True, exist_ok=True)
         import subprocess
@@ -883,7 +987,7 @@ def repository_environment(worktree: Path, check: Callable[[], None], *,
         # Poetry's own installer cannot reach PyPI on this machine while pip can (measured), so the
         # exact versions pinned in poetry.lock are installed with the environment's pip.
         requirements = envdir / "iron-god-lock-requirements.txt"
-        requirements.write_text("\n".join(poetry_lock_pins(worktree / "poetry.lock")) + "\n", encoding="utf-8")
+        requirements.write_text("\n".join(pins) + "\n", encoding="utf-8")
         argv = (str(python), "-m", "pip", "install", "--disable-pip-version-check", "-q", "-r", str(requirements))
     else:
         argv = ("uv", "sync", "--frozen")
@@ -903,7 +1007,12 @@ def repository_environment(worktree: Path, check: Callable[[], None], *,
         if reinstalled.returncode != 0:
             raise RuntimeError("ENVIRONMENT_GIT_PIN_INSTALL_FAILED: "
                                f"{_tail((reinstalled.stdout or '') + (reinstalled.stderr or ''))[-400:]}")
-    marker.write_text(json.dumps({"lock_sha256": digest, "kind": kind}), encoding="utf-8")
+    if kind == "poetry":
+        verify_poetry_environment(worktree, str(python), pins, effective_env, check)
+        record["lock_verification"] = "SELECTED_POETRY_PINS_AND_PIP_CHECK"
+    check()
+    from project_orchestrator.state_io import atomic_json
+    atomic_json(marker, {"lock_sha256": digest, "kind": kind})
     record["status"] = "INSTALLED"
     return record
 

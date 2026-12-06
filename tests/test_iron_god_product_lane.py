@@ -800,7 +800,9 @@ def test_poetry_lock_pins_keep_exact_versions_and_their_indexes_for_this_platfor
                     "@2eee4cc9ba76f99e669d2e52669e84d8b5199a41", "ruff==0.17.1", "torch==2.14.1+cpu"]
 
 
-def test_repository_environment_is_reused_until_the_lockfile_changes(env):
+def test_repository_environment_is_reused_until_the_lockfile_changes(env, monkeypatch):
+    checked = []
+    monkeypatch.setattr(WORKER, "verify_poetry_environment", lambda *a: checked.append(a[2]))
     lane = pl.ProductLane(env.state)
     clone, base = env.sync(lane, REPOS[0])
     worktree = env.tmp / "envwt"
@@ -816,6 +818,8 @@ def test_repository_environment_is_reused_until_the_lockfile_changes(env):
     reused = WORKER.repository_environment(worktree, lambda: None)
     assert reused["status"] == "REUSED" and reused["overrides"]["POETRY_VIRTUALENVS_CREATE"] == "false"
     assert reused["overrides"]["VIRTUAL_ENV"] == str(envdir)
+    assert checked == [WORKER.poetry_lock_pins(worktree / "poetry.lock")]
+    assert reused["lock_verification"] == "SELECTED_POETRY_PINS_AND_PIP_CHECK"
 
 
 def test_a_plan_reusing_an_existing_module_name_gets_a_new_module_named_after_its_function(env):
@@ -2919,8 +2923,11 @@ def test_a_rebuilt_environment_force_reinstalls_the_pinned_git_commit(env, monke
             return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(WORKER, "NativeWindowsRuntime", FakeRuntime)
+    checked = []
+    monkeypatch.setattr(WORKER, "verify_poetry_environment", lambda *a: checked.append(a[2]))
     record = WORKER.repository_environment(worktree, lambda: None)
     assert record["status"] == "INSTALLED" and len(calls) == 2
+    assert checked == [WORKER.poetry_lock_pins(worktree / "poetry.lock")]
     assert "-r" in calls[0] and "--force-reinstall" not in calls[0]
     assert "--force-reinstall" in calls[1] and "--no-deps" in calls[1]
     assert calls[1][-1].endswith("@2eee4cc9ba76f99e669d2e52669e84d8b5199a41")
@@ -3136,3 +3143,57 @@ def test_actual_github_merge_transport_rejects_wrong_confirmation(monkeypatch, b
     monkeypatch.setattr(github, "pull_request", lambda *_: {**expected, **bad})
     with pytest.raises(RuntimeError, match="MERGE_UNCONFIRMED"):
         github.merge(REPOS[1], 7, "b"*40)
+
+@pytest.mark.parametrize("failure", [None, "bad_metadata", "bad_receipt", "pip_check", "revoked"])
+def test_poetry_pin_verification_refuses_invalid_receipts(tmp_path, monkeypatch, failure):
+    calls = []
+    class Runtime:
+        def execute_supervised(self, request, check, interval):
+            calls.append(request.argv)
+            if failure == "revoked":
+                raise RuntimeError("EXECUTION_AUTHORITY_REVOKED")
+            if "-c" in request.argv:
+                return types.SimpleNamespace(returncode=1 if failure == "bad_metadata" else 0,
+                    stdout=json.dumps({"issues": [], "checked_pins": 0 if failure == "bad_receipt" else 1}),
+                    stderr="")
+            return types.SimpleNamespace(returncode=1 if failure == "pip_check" else 0, stdout="", stderr="")
+    monkeypatch.setattr(WORKER, "NativeWindowsRuntime", Runtime)
+    def verify():
+        WORKER.verify_poetry_environment(tmp_path, "py", ["ruff==0.17.1"], {}, lambda: None)
+    if failure is None:
+        verify()
+        assert len(calls) == 2 and calls[1] == ("py", "-I", "-m", "pip", "check")
+    else:
+        with pytest.raises(RuntimeError, match={
+            "bad_metadata": "ENVIRONMENT_LOCK_VERIFICATION_FAILED",
+            "bad_receipt": "ENVIRONMENT_LOCK_VERIFICATION_UNCONFIRMED",
+            "pip_check": "ENVIRONMENT_DEPENDENCY_CONSISTENCY_FAILED",
+            "revoked": "EXECUTION_AUTHORITY_REVOKED",
+        }[failure]):
+            verify()
+
+
+def test_corrupt_matching_poetry_cache_cannot_survive_failed_repair(env, monkeypatch):
+    import hashlib
+    lane = pl.ProductLane(env.state)
+    clone, base = env.sync(lane, REPOS[0])
+    tree = env.tmp / "envwt4"
+    git(clone, "worktree", "add", "-q", "--detach", str(tree), base)
+    (tree / "poetry.lock").write_text(LOCK, encoding="utf-8")
+    envdir = clone.parent / ".envs" / clone.name
+    (envdir / "Scripts").mkdir(parents=True)
+    (envdir / "Scripts" / "python.exe").write_text("", encoding="utf-8")
+    marker = envdir / ".iron-god-env.json"
+    digest = hashlib.sha256(WORKER.ENV_RECIPE.encode() + (tree / "poetry.lock").read_bytes()).hexdigest()
+    marker.write_text(json.dumps({"lock_sha256": digest}), encoding="utf-8")
+    def invalid(*_):
+        raise RuntimeError("ENVIRONMENT_LOCK_VERIFICATION_FAILED: bad pin")
+    monkeypatch.setattr(WORKER, "verify_poetry_environment", invalid)
+    class Runtime:
+        def execute_supervised(self, request, check, interval=2.0):
+            assert not marker.exists()
+            return types.SimpleNamespace(returncode=1, stdout="", stderr="install failed")
+    monkeypatch.setattr(WORKER, "NativeWindowsRuntime", Runtime)
+    with pytest.raises(RuntimeError, match="ENVIRONMENT_INSTALL_FAILED"):
+        WORKER.repository_environment(tree, lambda: None)
+    assert not marker.exists()
