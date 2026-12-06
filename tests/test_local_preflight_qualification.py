@@ -62,7 +62,9 @@ def test_real_two_worker_qualification_preserves_full_reference(tmp_path, monkey
     (ref / qualification.PROFILE).write_text(
         '{"schema":1,"modules":{"test_a.py":{"cases":1,"milliseconds":10}}}', encoding="utf-8")
     for name in "abcd":
-        (ref / f"test_{name}.py").write_text("def test_ok(): assert True\n", encoding="utf-8")
+        (ref / f"test_{name}.py").write_text(
+            "from engineering.run_ci_shard import group_key\n\ndef test_ok():\n"
+            "    assert group_key(\"a::b\", frozenset()) == \"a\"\n", encoding="utf-8")
     (ref / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n", encoding="utf-8")
 
     def git(root, *args):
