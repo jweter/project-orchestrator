@@ -24,25 +24,37 @@ def load_profile(path: Path | None) -> dict[str, dict[str, int]]:
     return data["modules"]
 
 
+def group_key(nodeid: str, split_modules: frozenset[str]) -> str:
+    """Only explicitly reviewed modules may split; keep classes and parameter families together."""
+    module, _, test = nodeid.partition("::")
+    if module not in split_modules or not test:
+        return module
+    return module + "::" + test.split("[", 1)[0].split("::", 1)[0]
+
+
 def partition(nodeids: list[str], count: int,
-              profile: dict[str, dict[str, int]] | None = None) -> list[list[str]]:
+              profile: dict[str, dict[str, int]] | None = None, *,
+              split_modules: frozenset[str] = frozenset()) -> list[list[str]]:
     if count < 1 or len(nodeids) != len(set(nodeids)):
         raise ValueError("invalid shard count or duplicate test IDs")
     groups = defaultdict(list)
     for nodeid in nodeids:
-        groups[nodeid.split("::", 1)[0]].append(nodeid)
+        groups[group_key(nodeid, split_modules)].append(nodeid)
     if len(groups) < count:
         raise ValueError("not enough test files for nonempty shards")
     shards = [[] for _ in range(count)]
     # Use measured module cost when available, scaled for changed case counts.
     # Unmeasured files use the observed mean per case, or count-only fallback.
     profile = profile or {}
-    known = [profile[name] for name in groups if name in profile]
+    # A previous whole-module measurement is a useful initial estimate for
+    # its newly split groups. Count each historical measurement only once.
+    matched = {name if name in profile else name.split("::", 1)[0] for name in groups}
+    known = [profile[name] for name in sorted(matched) if name in profile]
     cases = sum(row["cases"] for row in known)
     fallback = max(1, (sum(row["milliseconds"] for row in known) + cases - 1) // cases) if cases else 1
     costs = {}
     for name, members in groups.items():
-        row = profile.get(name)
+        row = profile.get(name) or profile.get(name.split("::", 1)[0])
         costs[name] = (max(1, (row["milliseconds"] * len(members) + row["cases"] - 1) // row["cases"])
                        if row else len(members) * fallback)
     loads = [0] * count
@@ -54,7 +66,7 @@ def partition(nodeids: list[str], count: int,
 
 
 class Shard:
-    def __init__(self, count: int, index: int, profile=None) -> None:
+    def __init__(self, count: int, index: int, profile=None, *, split_modules: frozenset[str] = frozenset()) -> None:
         if not 0 <= index < count:
             raise ValueError("invalid shard index")
         self.count, self.index = count, index
@@ -62,13 +74,14 @@ class Shard:
         self.selected: list[str] = []
         self.finished: list[str] = []
         self.profile = profile or {}
+        self.split_modules = split_modules
         self.started: dict[str, int] = {}
         self.module_ms: dict[str, int] = defaultdict(int)
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, config, items) -> None:
         self.collected = sorted(item.nodeid for item in items)
-        self.selected = partition(self.collected, self.count, self.profile)[self.index]
+        self.selected = partition(self.collected, self.count, self.profile, split_modules=self.split_modules)[self.index]
         wanted = set(self.selected)
         excluded = [item for item in items if item.nodeid not in wanted]
         items[:] = [item for item in items if item.nodeid in wanted]
@@ -79,7 +92,7 @@ class Shard:
 
     def pytest_runtest_logfinish(self, nodeid, location) -> None:
         started = self.started.pop(nodeid)
-        self.module_ms[nodeid.split("::", 1)[0]] += max(0, (time.monotonic_ns() - started) // 1_000_000)
+        self.module_ms[group_key(nodeid, self.split_modules)] += max(0, (time.monotonic_ns() - started) // 1_000_000)
         self.finished.append(nodeid)
 
     def receipt(self) -> dict:
@@ -90,7 +103,8 @@ class Shard:
                 "module_ms": dict(sorted(self.module_ms.items()))}
 
 
-def verify(directory: Path, count: int, profile=None, *, write_profile: Path | None = None) -> int:
+def verify(directory: Path, count: int, profile=None, *, write_profile: Path | None = None,
+           split_modules: frozenset[str] = frozenset()) -> int:
     paths = sorted(directory.glob("shard-*.json"))
     if len(paths) != count:
         raise ValueError("missing or extra shard receipts")
@@ -109,12 +123,12 @@ def verify(directory: Path, count: int, profile=None, *, write_profile: Path | N
             common = manifest
         if manifest != common or manifest != sorted(manifest):
             raise ValueError("test collection differs between runners")
-        expected = partition(manifest, count, profile)[index]
+        expected = partition(manifest, count, profile, split_modules=split_modules)[index]
         if row["selected"] != expected or row["finished"] != expected:
             raise ValueError("incomplete or incorrect shard coverage")
         module_cases = defaultdict(int)
         for nodeid in expected:
-            module_cases[nodeid.split("::", 1)[0]] += 1
+            module_cases[group_key(nodeid, split_modules)] += 1
         module_ms = row.get("module_ms")
         if (not isinstance(module_ms, dict) or set(module_ms) != set(module_cases)
                 or any(type(ms) is not int or ms < 0 for ms in module_ms.values())):
@@ -138,20 +152,23 @@ def main() -> int:
     run.add_argument("--index", type=int, required=True)
     run.add_argument("--receipt", type=Path, required=True)
     run.add_argument("--profile", type=Path)
+    run.add_argument("--split-module", action="append", default=[])
     check = sub.add_parser("verify")
     check.add_argument("--count", type=int, required=True)
     check.add_argument("--directory", type=Path, required=True)
     check.add_argument("--profile", type=Path)
+    check.add_argument("--split-module", action="append", default=[])
     check.add_argument("--write-profile", type=Path)
     args = parser.parse_args()
     if args.command == "verify":
         if args.write_profile is not None:
             args.write_profile.unlink(missing_ok=True)
-        total = verify(args.directory, args.count, load_profile(args.profile), write_profile=args.write_profile)
+        total = verify(args.directory, args.count, load_profile(args.profile), write_profile=args.write_profile,
+                       split_modules=frozenset(args.split_module))
         print(f"Verified complete disjoint coverage of {total} collected tests")
         return 0
     args.receipt.unlink(missing_ok=True)
-    shard = Shard(args.count, args.index, load_profile(args.profile))
+    shard = Shard(args.count, args.index, load_profile(args.profile), split_modules=frozenset(args.split_module))
     result = pytest.main(["-q", "--durations=25"], plugins=[shard])
     if result != 0:
         return int(result)

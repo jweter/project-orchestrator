@@ -94,3 +94,42 @@ def test_measured_cost_balances_unequal_modules_without_losing_tests(tmp_path):
                     encoding="utf-8")
     with pytest.raises(ValueError, match="invalid module timing"):
         load_profile(path)
+
+
+def test_explicit_split_preserves_parameter_families_and_class_groups():
+    heavy = "tests/test_heavy.py"
+    ordinary = "tests/test_ordinary.py"
+    ids = [f"{heavy}::test_{i}[{j}]" for i in range(8) for j in range(3)]
+    ids += [f"{heavy}::TestState::test_{i}" for i in range(3)]
+    ids += [f"{ordinary}::test_{i}" for i in range(4)]
+    split = frozenset({heavy})
+    profile = {heavy: {"cases": 27, "milliseconds": 27000},
+               ordinary: {"cases": 4, "milliseconds": 400}}
+    shards = partition(ids, 4, profile, split_modules=split)
+    assert sorted(x for shard in shards for x in shard) == sorted(ids)
+    assert shards == partition(list(reversed(ids)), 4, profile, split_modules=split)
+    assert all(any(x.startswith(heavy + "::") for x in shard) for shard in shards)
+    for family in [f"{heavy}::test_{i}[" for i in range(8)] + [heavy + "::TestState::", ordinary + "::"]:
+        assert sum(any(x.startswith(family) for x in shard) for shard in shards) == 1
+
+
+def test_real_split_run_exports_each_group_and_rejects_wrong_assignment(tmp_path):
+    heavy = "test_heavy.py"
+    (tmp_path / heavy).write_text(
+        "import pytest\n@pytest.mark.parametrize('n', [1,2,3])\ndef test_a(n): assert n > 0\n"
+        "def test_b(): assert True\ndef test_c(): assert True\ndef test_d(): assert True\n",
+        encoding="utf-8")
+    receipts = tmp_path / "receipts"
+    for index in range(2):
+        result = subprocess.run([sys.executable, str(DRIVER), "run", "--count", "2",
+                                 "--index", str(index), "--split-module", heavy,
+                                 "--receipt", str(receipts / f"shard-{index}.json")],
+                                cwd=tmp_path, capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stdout + result.stderr
+    profile_path = tmp_path / "profile.json"
+    assert verify(receipts, 2, split_modules=frozenset({heavy}), write_profile=profile_path) == 6
+    profile = load_profile(profile_path)
+    assert set(profile) == {heavy + "::test_" + letter for letter in "abcd"}
+    assert profile[heavy + "::test_a"]["cases"] == 3
+    with pytest.raises(ValueError):
+        verify(receipts, 2)
