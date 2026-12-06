@@ -99,7 +99,7 @@ def _assignment_profile(transport, checkout, rows, root):
 
 
 def verify_ci_run(transport: Transport, downloader: ArtifactDownloader, run_id: int,
-                  head: str, base: str, attempt: int = 1) -> dict:
+                  head: str, base: str, attempt: int = 1, *, include_measurements=False) -> dict:
     """Replay four-shard coverage with the exact assignment profile; fail closed on drift."""
     if (type(run_id) is not int or run_id <= 0 or type(attempt) is not int or attempt <= 0
             or not _sha(head) or not _sha(base) or head == base):
@@ -191,7 +191,12 @@ def verify_ci_run(transport: Transport, downloader: ArtifactDownloader, run_id: 
             "test_count": count, "context": published, "artifact_receipts": receipts,
             "evidence_ref": f"https://github.com/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}",
             "assignment_profile_sha256": digest(assignment) if assignment else None,
-            "matching": "NOT_ESTABLISHED"}
+            "matching": "NOT_ESTABLISHED",
+            **({"measurements": {"collected": rows[0]["collected"],
+                                 "modules": data["ci-module-timings"]["modules"],
+                                 "run_started_at": run["run_started_at"],
+                                 "run_completed_at": run["updated_at"]}}
+               if include_measurements else {})}
 
 
 def main() -> int:
