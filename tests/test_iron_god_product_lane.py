@@ -1229,6 +1229,7 @@ def test_core_dependency_block_before_model_does_not_spend_unbounded_retries(com
     env = compact_env
     monkeypatch.setattr(WORKER, "core_fixture_required", lambda *_a: True)
     monkeypatch.setattr(WORKER, "repository_environment", lambda *_a: {"overrides": {}})
+    monkeypatch.setattr(WORKER, "prepare_core_fixture_environment", lambda tree, env, scratch, check: (env, None))
     monkeypatch.setattr(WORKER, "core_fixture_dependency_problem", lambda *_a: "CORE_CLI_MISSING: ke")
     runner = Runner(plan=lambda *_a: pytest.fail("planner consumed model work before dependency readiness"))
     dispatched = step(env, runner)
@@ -1244,6 +1245,73 @@ def test_core_dependency_block_before_model_does_not_spend_unbounded_retries(com
     row = backlog_mod.record_item(lane.root, "test-dependency", packet_id="late-failure",
                                   outcome="ENVIRONMENT_FAILURE: CORE_FIXTURE_DEPENDENCY_BLOCKED: after build")
     assert row["attempts"] == 2
+
+
+def test_core_fixture_provisioning_uses_committed_source_and_private_environment(tmp_path, monkeypatch):
+    import sys
+
+    core = tmp_path / "knowledge-engine-core"
+    core.mkdir()
+    git(core, "init", "-b", "main")
+    git(core, "remote", "add", "origin", "https://github.com/jweter/knowledge-engine-core.git")
+    (core / "knowledge_engine").mkdir()
+    (core / "knowledge_engine" / "command_surface.py").write_text(
+        "def app():\n    print('committed-fixture')\n", encoding="utf-8")
+    (core / "pyproject.toml").write_text(
+        '[tool.poetry.scripts]\nke = "knowledge_engine.command_surface:app"\n', encoding="utf-8")
+    (core / "poetry.lock").write_text("# test lock\n", encoding="utf-8")
+    git(core, "add", ".")
+    git(core, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "fixture")
+    head = git(core, "rev-parse", "HEAD")
+    git(core, "update-ref", "refs/remotes/origin/main", head)
+    (core / "knowledge_engine" / "command_surface.py").write_text(
+        "raise RuntimeError('dirty source must never run')\n", encoding="utf-8")
+    consumer = tmp_path / "knowledge-engine-ai"
+    consumer.mkdir()
+    git(consumer, "init", "-b", "main")
+    marker = consumer / WORKER.CORE_FIXTURE_TESTS[0]
+    marker.parent.mkdir()
+    marker.touch()
+    scratch = tmp_path / "scratch"
+    observed = {}
+
+    def dependency(source, check, *, environment_dir):
+        check()
+        observed["environment"] = environment_dir
+        assert "committed-fixture" in (source / "knowledge_engine" / "command_surface.py").read_text()
+        assert (source / "poetry.lock").is_file()
+        return {"python": sys.executable, "overrides": {}}
+
+    monkeypatch.setattr(WORKER, "repository_environment", dependency)
+    original = {"PATH": os.environ.get("PATH", "")}
+    env, actual = WORKER.prepare_core_fixture_environment(consumer, original, scratch, lambda: None)
+    assert actual == head
+    assert observed["environment"] == tmp_path / ".envs" / "knowledge-engine-ai-core-fixture"
+    assert env["PATH"].split(os.pathsep)[0] == str(scratch / "bin")
+    assert original["PATH"] == os.environ.get("PATH", "")
+    import shutil
+    import subprocess
+
+    launcher = shutil.which("ke", path=str(scratch / "bin"))
+    assert launcher is not None
+    result = subprocess.run([launcher], env=env, capture_output=True, text=True, check=True, timeout=30)
+    assert result.stdout.strip() == "committed-fixture"
+
+
+def test_core_fixture_provisioning_rejects_unregistered_origin(tmp_path, monkeypatch):
+    core = tmp_path / "knowledge-engine-core"
+    core.mkdir()
+    git(core, "init", "-b", "main")
+    git(core, "remote", "add", "origin", "https://example.invalid/untrusted.git")
+    consumer = tmp_path / "knowledge-engine-web"
+    consumer.mkdir()
+    git(consumer, "init", "-b", "main")
+    marker = consumer / WORKER.CORE_FIXTURE_TESTS[1]
+    marker.parent.mkdir()
+    marker.touch()
+    monkeypatch.setattr(WORKER, "repository_environment", lambda *a, **k: pytest.fail("untrusted dependency"))
+    with pytest.raises(RuntimeError, match="CORE_FIXTURE_ORIGIN_MISMATCH"):
+        WORKER.prepare_core_fixture_environment(consumer, {}, tmp_path / "scratch", lambda: None)
 
 
 def test_the_preflight_sees_a_ci_width_console_whatever_the_worker_console_is(tmp_path, monkeypatch):
