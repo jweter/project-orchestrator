@@ -111,7 +111,8 @@ class Shard:
 
 
 def verify(directory: Path, count: int, profile=None, *, write_profile: Path | None = None,
-           split_modules: frozenset[str] = frozenset()) -> int:
+           split_modules: frozenset[str] = frozenset(),
+           expected_collection: list[str] | None = None) -> int:
     paths = sorted(directory.glob("shard-*.json"))
     if len(paths) != count:
         raise ValueError("missing or extra shard receipts")
@@ -146,11 +147,37 @@ def verify(directory: Path, count: int, profile=None, *, write_profile: Path | N
             timings[name] = {"cases": cases, "milliseconds": module_ms[name]}
     if common is None:
         raise ValueError("empty collection")
+    if expected_collection is not None and common != expected_collection:
+        raise ValueError("shard collection differs from independent reference collection")
     if write_profile is not None:
         write_profile.parent.mkdir(parents=True, exist_ok=True)
         write_profile.write_text(json.dumps({"schema": 1, "modules": timings}, sort_keys=True, indent=2),
                                  encoding="utf-8")
     return len(common)
+
+
+class CollectionReference:
+    """Capture the native collection without assigning or running tests."""
+
+    def __init__(self) -> None:
+        self.nodeids: list[str] = []
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_collection_finish(self, session) -> None:
+        self.nodeids = sorted(item.nodeid for item in session.items)
+
+
+def scope_arguments(parser) -> None:
+    # Optional qualification-only inputs; existing CI invocations stay unchanged.
+    parser.add_argument("--ignore", action="append", default=[])
+    parser.add_argument("--basetemp", type=Path)
+
+
+def pytest_scope(args) -> list[str]:
+    flags = [f"--ignore={path}" for path in args.ignore]
+    if args.basetemp is not None:
+        flags.extend(["--basetemp", str(args.basetemp)])
+    return flags
 
 
 def main() -> int:
@@ -163,6 +190,10 @@ def main() -> int:
     run.add_argument("--profile", type=Path)
     run.add_argument("--split-module", action="append", default=[])
     run.add_argument("--capture-context", action="store_true")
+    scope_arguments(run)
+    collect = sub.add_parser("collect-reference")
+    collect.add_argument("--output", type=Path, required=True)
+    scope_arguments(collect)
     check = sub.add_parser("verify")
     check.add_argument("--count", type=int, required=True)
     check.add_argument("--directory", type=Path, required=True)
@@ -170,7 +201,23 @@ def main() -> int:
     check.add_argument("--split-module", action="append", default=[])
     check.add_argument("--write-profile", type=Path)
     check.add_argument("--write-context", type=Path)
+    check.add_argument("--expected-collection", type=Path)
     args = parser.parse_args()
+    if args.command == "collect-reference":
+        if args.output.exists():
+            parser.error("reference output must be a new file")
+        reference = CollectionReference()
+        result = pytest.main(["-q", "--collect-only", *pytest_scope(args)], plugins=[reference])
+        if result != 0:
+            return int(result)
+        ids = reference.nodeids
+        if not ids or len(ids) != len(set(ids)):
+            raise ValueError("empty or duplicate reference collection")
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        with args.output.open("x", encoding="utf-8") as output:
+            json.dump(ids, output)
+        print(f"Reference collection: {len(ids)} test cases")
+        return 0
     if args.command == "verify":
         if args.write_context is not None:
             reserved = [p for p in (args.profile, args.write_profile) if p is not None]
@@ -187,11 +234,23 @@ def main() -> int:
                 source.exists() and target.exists() and source.samefile(target)
             ):
                 parser.error("--profile and --write-profile must identify distinct files")
+        reference = None
+        if args.expected_collection is not None:
+            source = args.expected_collection
+            targets = [path for path in (args.write_profile, args.write_context) if path is not None]
+            if any(source.resolve() == path.resolve() or (
+                    source.exists() and path.exists() and source.samefile(path)) for path in targets):
+                parser.error("reference collection and outputs must identify distinct files")
+            reference = json.loads(source.read_text(encoding="utf-8"))
+            if (not isinstance(reference, list) or not reference
+                    or any(not isinstance(node, str) or not node for node in reference)
+                    or reference != sorted(set(reference))):
+                parser.error("invalid independent reference collection")
         profile = load_profile(args.profile)
         if args.write_profile is not None:
             args.write_profile.unlink(missing_ok=True)
         total = verify(args.directory, args.count, profile, write_profile=args.write_profile,
-                       split_modules=frozenset(args.split_module))
+                       split_modules=frozenset(args.split_module), expected_collection=reference)
         if args.write_context is not None:
             rows = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(args.directory.glob("shard-*.json"))]
             context = summarize_context(rows, run_identity(os.environ))
@@ -203,7 +262,7 @@ def main() -> int:
     args.receipt.unlink(missing_ok=True)
     shard = Shard(args.count, args.index, load_profile(args.profile), split_modules=frozenset(args.split_module))
     context = capture_context(Path.cwd(), os.environ) if args.capture_context else None
-    result = pytest.main(["-q", "--durations=25"], plugins=[shard])
+    result = pytest.main(["-q", "--durations=25", *pytest_scope(args)], plugins=[shard])
     if result != 0:
         return int(result)
     receipt = shard.receipt()
