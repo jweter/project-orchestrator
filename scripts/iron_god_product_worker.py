@@ -138,11 +138,22 @@ def planning_prompt(packet: dict[str, Any], brief: str) -> str:
     )
 
 
-def ollama_json(prompt: str, *, model: str | None = None, timeout: int = 1800) -> dict[str, Any]:
+def inference_authority_reason(check: Callable[[], None]) -> str | None:
+    """Adapt the authenticated packet check to the cancellable model door."""
+    try:
+        check()
+    except Exception:  # unavailable authority is not permission to continue inference
+        return "EXECUTION_AUTHORITY_REVOKED_OR_UNVERIFIED"
+    return None
+
+
+def ollama_json(prompt: str, *, model: str | None = None, timeout: int = 1800,
+                check: Callable[[], None] | None = None) -> dict[str, Any]:
     """A JSON reply from the shared guarded local door (3B unless a larger model is admitted right now)."""
     from project_orchestrator.iron_god_local_model import guarded_generate
 
-    reply = guarded_generate(prompt, requested=model, num_ctx=8192, num_predict=1200, json_mode=True, timeout=timeout)
+    reply = guarded_generate(prompt, requested=model, num_ctx=8192, num_predict=1200, json_mode=True, timeout=timeout,
+                             should_abort=(lambda: inference_authority_reason(check)) if check is not None else None)
     return json.loads(reply.get("response") or "{}")
 
 
@@ -418,7 +429,7 @@ def production_planner(worktree: Path, packet: dict[str, Any], check: Callable[[
                        feedback: str = "") -> dict[str, Any]:
     check()
     prompt = planning_prompt(packet, repository_brief(worktree, packet["base_sha"], packet["paths"]))
-    raw = ollama_json(prompt + ("\n\n" + feedback if feedback else ""), model=packet.get("planner_model"))
+    raw = ollama_json(prompt + ("\n\n" + feedback if feedback else ""), model=packet.get("planner_model"), check=check)
     check()
     return raw
 
@@ -1511,7 +1522,8 @@ def production_generate(prompt: str, num_predict: int, check: Callable[[], None]
     check()
     try:
         reply = guarded_generate(prompt, requested=default_ollama_model(), num_ctx=DIRECT_NUM_CTX,
-                                 num_predict=num_predict, timeout=1800)
+                                 num_predict=num_predict, timeout=1800,
+                                 should_abort=lambda: inference_authority_reason(check))
     except ConnectionRefusedError as exc:
         # Only the configured Ollama request is in this try block: errors in
         # repository tests cannot masquerade as a pre-generation model outage.
