@@ -3057,3 +3057,48 @@ def test_product_lane_skips_conflicted_item_and_dispatches_independent_approved_
     assert result["status"] == "DISPATCHED"
     assert result["backlog_item"] == good["id"]
     assert runner.spawned == 1
+
+
+@pytest.mark.parametrize("observation", ["network", "malformed"])
+def test_unavailable_ci_observation_keeps_reservation_and_recovers(compact_env, monkeypatch, observation):
+    env = compact_env
+    runner, github = Runner(), FakeGitHub(("pass",))
+    _packet_id, original, head = published(env, runner, github)
+    real_checks = github.checks
+
+    def unavailable(*args):
+        if observation == "network":
+            raise RuntimeError("PR_CHECKS_UNAVAILABLE: transport")
+        return {"unexpected": "shape"}
+
+    monkeypatch.setattr(github, "checks", unavailable)
+    step(env, runner, github, allow=False)
+    waiting = only_item(env)
+    assert waiting["state"] == "AWAITING_CI"
+    assert waiting["published_at"] == original["published_at"]
+    assert waiting["head_sha"] == head and waiting["pr"] == original["pr"]
+    assert waiting["ci_observation_error"]["class"] in {"RuntimeError", "ValueError"}
+    assert not github.merged
+    monkeypatch.setattr(github, "checks", real_checks)
+    step(env, runner, github, allow=False)
+    assert only_item(env)["state"] == "MERGED"
+    assert github.merged == [(original["repository"], 1, head)]
+    assert "ci_observation_error" not in only_item(env)
+
+
+def test_unavailable_ci_observation_expires_without_extending_deadline(compact_env, monkeypatch):
+    env = compact_env
+    runner, github = Runner(), FakeGitHub(("pass",))
+    _packet_id, original, head = published(env, runner, github)
+
+    def unavailable(*args):
+        raise RuntimeError("PR_CHECKS_UNAVAILABLE: transport")
+
+    monkeypatch.setattr(github, "checks", unavailable)
+    lane = pl.ProductLane(env.state)
+    pl.advance_publications(lane, env.release, github=github, memory_root=env.memory,
+                            now=lambda: original["published_at"] + pl.CI_TOTAL_SECONDS + 1)
+    result = only_item(env)
+    assert result["state"] == "BLOCKED" and result["reason"] == "BLOCKED_CI_OBSERVATION_TIMEOUT"
+    assert result["published_at"] == original["published_at"]
+    assert result["head_sha"] == head and github.merged == []

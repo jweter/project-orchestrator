@@ -838,8 +838,25 @@ def advance_publications(lane: ProductLane, release_repo: Path, *, github: GitHu
                 working_memory.record(lane.state_root, repo, "PULL_REQUEST_OPENED", packet_id=packet_id,
                                       pr={"number": pr["number"], "state": "AWAITING_CI", "url": pr["url"]})
             else:
-                verdict = ci_verdict(github.checks(repo, item["pr"]["number"]),
-                                     published_at=item["published_at"], now=now())
+                # A failed read is not a failed check. Keep the existing reservation
+                # and retry observation within the original CI deadline. Never apply
+                # this recovery to a push, merge, or thread-resolution mutation.
+                try:
+                    observed_checks = github.checks(repo, item["pr"]["number"])
+                    if not isinstance(observed_checks, list) or any(
+                            not isinstance(check, dict) for check in observed_checks):
+                        raise ValueError("PR_CHECKS_MALFORMED")
+                except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+                    item["ci_observation_error"] = {"class": type(exc).__name__, "at_utc": _now()}
+                    if now() - item["published_at"] <= CI_TOTAL_SECONDS:
+                        events.append({"packet_id": packet_id, "state": item["state"],
+                                       "reason": "CI_OBSERVATION_UNAVAILABLE"})
+                        _save_publications(lane, items)
+                        continue
+                    verdict = "BLOCKED_CI_OBSERVATION_TIMEOUT"
+                else:
+                    item.pop("ci_observation_error", None)
+                    verdict = ci_verdict(observed_checks, published_at=item["published_at"], now=now())
                 if verdict == "PASS" and merge == "review":
                     item.update(state="AWAITING_OWNER_REVIEW", ci_passed_at_utc=_now())
                     working_memory.record(lane.state_root, repo, "AWAITING_OWNER_REVIEW", packet_id=packet_id,

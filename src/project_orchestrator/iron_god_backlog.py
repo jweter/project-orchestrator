@@ -65,6 +65,8 @@ MAX_ITEM_ATTEMPTS = 3
 MAX_ENVIRONMENT_RETRIES = 10  # existing bound for non-attempting environment failures
 LOCAL_OLLAMA_REFUSAL = "ENVIRONMENT_FAILURE: LOCAL_OLLAMA_REFUSED_BEFORE_FIRST_MODEL_REPLY"
 LOCAL_OLLAMA_RETRY_COOLDOWN_SECONDS = 300  # avoid rapid redispatch while the local service is offline
+CORE_DEPENDENCY_BLOCK = "ENVIRONMENT_FAILURE: CORE_FIXTURE_DEPENDENCY_BLOCKED_BEFORE_BUILD:"
+CORE_DEPENDENCY_RETRY_COOLDOWN_SECONDS = 300  # let dependency provisioning/recovery finish before another attempt
 MAX_TEXT = 1100  # Canon bounds handoff text at 1200 characters; the packet adds an id prefix
 BUILDABLE_LEVELS = {1, 2}  # the levels the local product worker can build (measured)
 DIRECT_ATTEMPTS = 1  # measured: a repeated directed edit re-emits the same answer; a failure goes back to planning
@@ -229,12 +231,19 @@ def _record_item_unlocked(lane_root: Path, item_id: str, *, packet_id: str, outc
             row["terminal_outcome_conflict"] = True
             atomic_json(state_path(lane_root), state)
         return row
-    # Replayed endpoint-refusal handbacks must not extend the outage cooldown.
-    # A late receipt for an older packet must not overwrite a newer outcome.
-    if outcome == LOCAL_OLLAMA_REFUSAL and packet_id in row["packets"]:
+    # A replayed pre-build outage cannot extend its cooldown, change its
+    # diagnostic, or overwrite a newer packet's outcome.
+    if (outcome == LOCAL_OLLAMA_REFUSAL or outcome.startswith(CORE_DEPENDENCY_BLOCK)) and packet_id in row["packets"]:
         if row["packets"][-1] != packet_id:
             return row
-        if row.get("outcome") == outcome and packet_id in row.get("environment_packets", []):
+        previous = str(row.get("outcome", ""))
+        same_outage = (previous == outcome if outcome == LOCAL_OLLAMA_REFUSAL
+                       else previous.startswith(CORE_DEPENDENCY_BLOCK))
+        if same_outage and packet_id in row.get("environment_packets", []):
+            return row
+        # Dependency readiness is checked before any build; a delayed
+        # handback cannot replace another result for the same packet.
+        if outcome.startswith(CORE_DEPENDENCY_BLOCK) and previous != "DISPATCHED":
             return row
     if packet_id not in row["packets"]:
         row["packets"].append(packet_id)
@@ -246,7 +255,7 @@ def _record_item_unlocked(lane_root: Path, item_id: str, *, packet_id: str, outc
     # memory brake cancelled, is refunded the same way (same bound).
     if outcome.startswith("ENVIRONMENT_FAILURE") and (
         "AUTHORITY_REVOKED" in outcome or _memory_wait(outcome) or outcome == LOCAL_OLLAMA_REFUSAL
-        or outcome.startswith("ENVIRONMENT_FAILURE: CORE_FIXTURE_DEPENDENCY_BLOCKED_BEFORE_BUILD:")
+        or outcome.startswith(CORE_DEPENDENCY_BLOCK)
     ):
         environmental.append(packet_id)
     row["environment_packets"] = environmental
@@ -492,18 +501,23 @@ def exclusion(item: dict[str, Any], state: dict[str, Any], *, items: list[dict[s
         if outcome.startswith("ENVIRONMENT_FAILURE"):
             return "ENVIRONMENT_ATTEMPTS_EXHAUSTED", f"{attempts} of {MAX_ITEM_ATTEMPTS}: {outcome}"
         return "ATTEMPTS_EXHAUSTED", f"{attempts} of {MAX_ITEM_ATTEMPTS}: {outcome}"
-    if outcome == LOCAL_OLLAMA_REFUSAL:
-        # Do not repeatedly launch a local builder into a confirmed endpoint outage.
+    if outcome == LOCAL_OLLAMA_REFUSAL or outcome.startswith(CORE_DEPENDENCY_BLOCK):
+        # Do not repeatedly launch a builder into a confirmed pre-build outage.
         # The next pass must still satisfy owner, lease, capability and RAM gates.
+        dependency = outcome.startswith(CORE_DEPENDENCY_BLOCK)
         try:
             observed = datetime.fromisoformat(str(row["updated_at_utc"]).replace("Z", "+00:00"))
             if observed.tzinfo is None:
                 raise ValueError("timestamp has no UTC offset")
         except (KeyError, TypeError, ValueError):
-            return "LOCAL_OLLAMA_OUTAGE_TIME_UNVERIFIED", "Cannot establish safe retry time"
-        retry_at = observed + timedelta(seconds=LOCAL_OLLAMA_RETRY_COOLDOWN_SECONDS)
+            reason = "CORE_DEPENDENCY_OUTAGE_TIME_UNVERIFIED" if dependency else "LOCAL_OLLAMA_OUTAGE_TIME_UNVERIFIED"
+            return reason, "Cannot establish safe retry time"
+        seconds = CORE_DEPENDENCY_RETRY_COOLDOWN_SECONDS if dependency else LOCAL_OLLAMA_RETRY_COOLDOWN_SECONDS
+        retry_at = observed + timedelta(seconds=seconds)
         if datetime.now(UTC) < retry_at:
-            return "WAITING_FOR_LOCAL_OLLAMA", f"Local Ollama refused the connection; retry after {retry_at.isoformat()}"
+            reason = "WAITING_FOR_CORE_DEPENDENCY" if dependency else "WAITING_FOR_LOCAL_OLLAMA"
+            detail = "Core fixture dependency blocked" if dependency else "Local Ollama refused the connection"
+            return reason, f"{detail}; retry after {retry_at.isoformat()}"
     if row.get("outcome") not in IN_FLIGHT and lineage_capped(state, item["id"]):
         return "NEEDS_DIFFERENT_CAPABILITY", f"{lineage_test_failures(state, item['id'])} slice-test failures across {lineage_base(item['id'])}"
     if repeated_failed_source(row):

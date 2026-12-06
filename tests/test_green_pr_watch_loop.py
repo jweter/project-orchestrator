@@ -173,3 +173,65 @@ def test_the_watcher_hands_the_merger_a_live_owner_veto(tmp_path, monkeypatch):
     monkeypatch.setattr(watcher, "owner_control_status", lambda root: next(statuses))
     assert watcher._owner_veto(tmp_path) is None                       # engine authorized: the merger may act
     assert watcher._owner_veto(tmp_path) == "OWNER_HOLDS_CONTROL"      # owner clicked Give Me Control: it must stop at once
+
+
+def test_commissioning_reuses_scoped_review_intake_without_legacy_router(tmp_path, monkeypatch):
+    from tests.test_iron_god_portfolio_merger import FakePort, REPO, HEAD
+
+    port = FakePort(thread_rows=[{"id": "t", "resolved": False}])
+    port.pull_summary = lambda repo, number: FakePort.summary()
+    row = {"repository": REPO, "pr": 7, "head": HEAD, "decision": "REFUSE",
+           "next_action": "REVIEW_SCOPE_VALIDATION_REQUIRED"}
+    calls = []
+    monkeypatch.setattr(watcher, "_owner_veto", lambda root: None)
+    monkeypatch.setattr(watcher.pr_review_intake, "observe", lambda repo, pr, root:
+                        calls.append((repo, pr["headRefOid"], root)) or {"state": "REVIEW_INTAKE_RECORDED"})
+    assert watcher.commissioning_review_intake(tmp_path, [row], port=port) == [
+        {"state": "REVIEW_INTAKE_RECORDED"}]
+    assert calls == [(REPO, HEAD, tmp_path)]
+    assert not any(call[0] in {"ready", "merge"} for call in port.calls)
+
+    # Neither ignored ordinary PRs nor stale scope/head may enter intake.
+    assert watcher.commissioning_review_intake(tmp_path, [{**row, "next_action":
+        "OWNER_PR_OUTSIDE_ROADMAP_MERGER"}], port=port) == []
+    port.pull_summary = lambda repo, number: FakePort.summary(headRefOid="d" * 40)
+    assert watcher.commissioning_review_intake(tmp_path, [row], port=port) == []
+    port.pull_summary = lambda repo, number: FakePort.summary()
+    port.files_rows = [{"path": ".github/workflows/ci.yml", "status": "modified",
+                       "additions": 1, "deletions": 0, "patch": "+unsafe"}]
+    assert watcher.commissioning_review_intake(tmp_path, [row], port=port) == []
+    assert len(calls) == 1
+
+    # Owner revocation after the fresh scope read is also a veto.
+    port.files_rows = FakePort().files_rows
+    statuses = iter([None, "OWNER_HOLDS_CONTROL"])
+    monkeypatch.setattr(watcher, "_owner_veto", lambda root: next(statuses))
+    assert watcher.commissioning_review_intake(tmp_path, [row], port=port) == []
+    assert len(calls) == 1
+
+
+def test_commissioning_intake_reapplies_only_current_verified_owner_exceptions(tmp_path, monkeypatch):
+    from tests.test_iron_god_portfolio_merger import FakePort, REPO, HEAD, file_row
+
+    port = FakePort(files_rows=[file_row("docs/approved-repair.md")])
+    port.pull_summary = lambda repo, number: FakePort.summary()
+    row = {"repository": REPO, "pr": 7, "head": HEAD,
+           "next_action": "REVIEW_SCOPE_VALIDATION_REQUIRED"}
+    exception = {"repository": REPO, "pr": 7, "head": HEAD,
+                 "paths": ["docs/approved-repair.md"]}
+    active = [exception]
+    monkeypatch.setattr(watcher, "_owner_veto", lambda root: None)
+    # The loader verifies signatures; this fixture supplies its verified output.
+    monkeypatch.setattr(watcher.portfolio_merger, "load_exceptions", lambda root: list(active))
+    calls = []
+    monkeypatch.setattr(watcher.pr_review_intake, "observe", lambda *a:
+                        calls.append(a) or {"state": "REVIEW_INTAKE_RECORDED"})
+    assert watcher.commissioning_review_intake(tmp_path, [row], port=port)
+    for stale in ([], [{**exception, "head": "d" * 40}],
+                  [{**exception, "pr": 8}], [{**exception, "repository": "jweter/VoiceStudio"}]):
+        active[:] = stale
+        assert watcher.commissioning_review_intake(tmp_path, [row], port=port) == []
+    active[:] = [exception]
+    port.files_rows = [file_row(".github/workflows/ci.yml")]
+    assert watcher.commissioning_review_intake(tmp_path, [row], port=port) == []
+    assert len(calls) == 1

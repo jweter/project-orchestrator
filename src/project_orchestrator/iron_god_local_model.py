@@ -398,11 +398,89 @@ def _slot_reported(wait_s: float, directory: Path | None, poll_s: float, model: 
         raise
 
 
+def installed_ollama() -> Path | None:
+    """Only the already installed Windows executable, never a download or PATH fallback."""
+    local = os.environ.get("LOCALAPPDATA")
+    if os.name != "nt" or not local:
+        return None
+    executable = Path(local) / "Programs" / "Ollama" / "ollama.exe"
+    return executable if executable.is_file() else None
+
+
+def require_installed_model(client: OllamaClient, model: str) -> None:
+    """Require an explicit inventory entry; never pull or substitute a model."""
+    inventory = client._request("GET", "/api/tags", timeout=3.0)
+    models = inventory.get("models")
+    if not isinstance(models, list) or any(not isinstance(row, dict) for row in models):
+        raise OSError("OLLAMA_INVALID_MODEL_INVENTORY")
+    if not any(row.get("name") == model or row.get("model") == model for row in models):
+        raise OSError("OLLAMA_REQUIRED_MODEL_UNAVAILABLE: " + model)
+
+
+def recover_local_ollama(client: OllamaClient, model: str, check: Callable[[], None], *,
+                         startup_timeout: float = 20.0) -> list[str]:
+    """Called only after connection refusal, inside the existing model slot and memory gate.
+
+    Start the existing local binary once. Do not install, update, pull, kill
+    unrelated processes or change persistent configuration. A failed or
+    revoked startup cleans up only the child we launched.
+    """
+    check()
+    if (client.host, client.port) != ("127.0.0.1", 11434):
+        raise ConnectionRefusedError("OLLAMA_RECOVERY_NONDEFAULT_ENDPOINT")
+    executable = installed_ollama()
+    if executable is None:
+        raise ConnectionRefusedError("OLLAMA_RECOVERY_INSTALLED_BINARY_UNAVAILABLE")
+    # Recheck after resolving the executable; another service may have recovered.
+    try:
+        loaded = client.loaded()
+    except ConnectionRefusedError:
+        pass
+    else:
+        require_installed_model(client, model)
+        check()
+        return loaded
+    check()
+    env = {**os.environ, "OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_NO_CLOUD": "1"}
+    child = subprocess.Popen([str(executable), "serve"], cwd=executable.parent, env=env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    deadline = time.monotonic() + startup_timeout
+    try:
+        while time.monotonic() < deadline:
+            check()
+            if child.poll() is not None:
+                raise ConnectionRefusedError(f"OLLAMA_RECOVERY_CHILD_EXIT: {child.returncode}")
+            try:
+                require_installed_model(client, model)
+                loaded = client.loaded()
+            except ConnectionRefusedError:
+                time.sleep(0.25)
+                continue
+            check()
+            if child.poll() is not None:
+                raise ConnectionRefusedError("OLLAMA_RECOVERY_CHILD_EXIT_AFTER_PROBE")
+            # A healthy idle daemon is reused by future guarded calls. No
+            # generation is started here; the caller rechecks authority.
+            return loaded
+        raise ConnectionRefusedError("OLLAMA_RECOVERY_STARTUP_TIMEOUT")
+    except BaseException:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+        raise
+
+
 def guarded_generate(prompt: str, *, requested: str | None = None, num_ctx: int, num_predict: int, json_mode: bool = False,
                      timeout: float = 1800.0, wait_s: float = 900.0, temperature: float = 0.2,
                      client: OllamaClient | None = None, probes: dict[str, Any] | None = None,
                      directory: Path | None = None, poll_s: float = 2.0,
-                     should_abort: Callable[[], str | None] | None = None) -> dict[str, Any]:
+                     should_abort: Callable[[], str | None] | None = None,
+                     recover_local_service: bool = False) -> dict[str, Any]:
     """Every local author's generation: single slot, 3B by default, admitted by memory, cancelled on pressure, then unloaded.
 
     Raises ``ModelNotAdmitted`` (never loads anything) when the slot or memory is not available within ``wait_s``, and
@@ -432,7 +510,25 @@ def guarded_generate(prompt: str, *, requested: str | None = None, num_ctx: int,
                 raise ModelNotAdmitted(why)
             time.sleep(poll_s)
         ensure_authority()
-        for other in [m for m in ollama.loaded() if m != name]:  # one resident model: evict strays before loading
+        if recover_local_service and client is None and should_abort is not None:
+            # Opt in only from an authenticated resident worker. The existing
+            # local slot prevents simultaneous engine recovery launches.
+            def check_recovery() -> None:
+                ensure_authority()
+                admitted, why = gate.admit()
+                if not admitted:
+                    raise ModelNotAdmitted(why)
+
+            try:
+                loaded = ollama.loaded()
+            except ConnectionRefusedError:
+                loaded = recover_local_ollama(ollama, name, check_recovery)
+            else:
+                require_installed_model(ollama, name)
+            check_recovery()
+        else:
+            loaded = ollama.loaded()
+        for other in [m for m in loaded if m != name]:  # one resident model: evict strays before loading
             ensure_authority()
             if not ollama.unload(other):  # an unconfirmed eviction would leave two models resident
                 raise ModelNotAdmitted(f"STRAY_MODEL_RESIDENT: {other} could not be unloaded")
