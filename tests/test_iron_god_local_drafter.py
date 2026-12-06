@@ -1098,3 +1098,108 @@ def test_the_builder_is_shown_the_newest_failures_when_a_slice_has_failed_in_mor
     draft = drafter.plan_to_draft(request, GOOD_PLAN, validated_good(world, request))
 
     assert draft["build"]["avoid"] == ["ValueError: second", "KeyError: newest"]
+
+
+def _outage_attempts(world, request, spawner, *, reason=drafter._OLLAMA_REFUSAL, include_plan=False):
+    for _ in range(drafter.MAX_ATTEMPTS):
+        drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner)
+        for job in (world["lane"] / drafter.JOBS).glob("*.json"):
+            row = json.loads(job.read_text(encoding="utf-8"))
+            if row["stage"] == "DRAFTING":
+                result = {"ok": False, "id": row["id"], "base": row["base"], "reason": reason}
+                if include_plan:
+                    result["plan"] = {}
+                path = Path(row["result"])
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(result), encoding="utf-8")
+        drafter.harvest(world["lane"])
+
+
+def test_recovered_ollama_unlocks_one_exhausted_draft_without_rewriting_history(world, monkeypatch):
+    request = request_of(world)
+    spawner = Spawner()
+    monkeypatch.setattr(drafter, "_local_endpoint_ready_or_recoverable", lambda: False)
+    _outage_attempts(world, request, spawner)
+    originals = {p: p.read_bytes() for p in (world["lane"] / drafter.JOBS).glob("*.json")}
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner) == []
+    monkeypatch.setattr(drafter, "_local_endpoint_ready_or_recoverable", lambda: True)
+    # A current owner/lease admission still has to permit the recovery attempt.
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner,
+                           reserve=lambda: None) == []
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner)[0]["status"] == "STARTED"
+    assert all(p.read_bytes() == data for p, data in originals.items())
+    _finish_pending(world, drafter._OLLAMA_REFUSAL)
+    drafter.harvest(world["lane"])
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner) == []
+    assert len(spawner.launched) == drafter.MAX_ATTEMPTS + 1
+
+
+@pytest.mark.parametrize("reason,include_plan", [
+    ("PlanRejected: real code failure", False),
+    (drafter._OLLAMA_REFUSAL, True),
+])
+def test_outage_recovery_does_not_refund_real_or_postplan_failures(world, monkeypatch, reason, include_plan):
+    request = request_of(world)
+    spawner = Spawner()
+    _outage_attempts(world, request, spawner, reason=reason, include_plan=include_plan)
+    monkeypatch.setattr(drafter, "_local_endpoint_ready_or_recoverable", lambda: True)
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner) == []
+    assert len(spawner.launched) == drafter.MAX_ATTEMPTS
+
+
+def test_interrupted_outage_recovery_resumes_without_spending_the_extra_attempt(world, monkeypatch):
+    request = request_of(world)
+    spawner = Spawner()
+    _outage_attempts(world, request, spawner)
+    monkeypatch.setattr(drafter, "_local_endpoint_ready_or_recoverable", lambda: True)
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner)[0]["status"] == "STARTED"
+    _finish_pending(world, "RuntimeError: EXECUTION_AUTHORITY_REVOKED")
+    assert drafter.harvest(world["lane"])[0]["status"] == "INTERRUPTED"
+    assert drafter.spent_attempts(world["lane"], drafter._jobs(world["lane"])) == drafter.MAX_ATTEMPTS
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner)[0]["status"] == "STARTED"
+    _finish_pending(world, "PlanRejected: actual recovery failure")
+    drafter.harvest(world["lane"])
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner) == []
+    assert len(spawner.launched) == drafter.MAX_ATTEMPTS + 2
+
+
+def test_interrupted_outage_recovery_still_obeys_max_interruptions(world, monkeypatch):
+    request = request_of(world)
+    spawner = Spawner()
+    _outage_attempts(world, request, spawner)
+    monkeypatch.setattr(drafter, "_local_endpoint_ready_or_recoverable", lambda: True)
+    monkeypatch.setattr(drafter, "MAX_INTERRUPTIONS", 2)
+    for _ in range(2):
+        assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner)[0]["status"] == "STARTED"
+        _finish_pending(world, "RuntimeError: EXECUTION_AUTHORITY_REVOKED")
+        assert drafter.harvest(world["lane"])[0]["status"] == "INTERRUPTED"
+    assert drafter.advance(world["lane"], [request], world["clone"], world["head"], spawn=spawner) == []
+    assert len(spawner.launched) == drafter.MAX_ATTEMPTS + 2
+
+
+@pytest.mark.parametrize("host,port,kind,installed,expected", [
+    ("127.0.0.1", 11434, "ready", False, True),
+    ("127.0.0.1", 11434, "refused", True, True),
+    ("127.0.0.1", 11434, "refused", False, False),
+    ("127.0.0.1", 11434, "invalid_inventory", True, False),
+    ("127.0.0.1", 12345, "refused", True, False),
+    ("example.invalid", 11434, "refused", True, False),
+])
+def test_outage_recovery_endpoint_probe_never_starts_a_daemon(monkeypatch, host, port, kind, installed, expected):
+    from types import SimpleNamespace
+
+    calls = []
+    monkeypatch.setattr(drafter, "OllamaClient", lambda: SimpleNamespace(host=host, port=port))
+    monkeypatch.setattr(drafter, "installed_ollama", lambda: Path("ollama.exe") if installed else None)
+
+    def inventory(client, model):
+        calls.append((client.host, client.port, model))
+        if kind == "refused":
+            raise ConnectionRefusedError("offline")
+        if kind == "invalid_inventory":
+            raise OSError("OLLAMA_REQUIRED_MODEL_UNAVAILABLE")
+
+    monkeypatch.setattr(drafter, "require_installed_model", inventory)
+    assert drafter._local_endpoint_ready_or_recoverable() is expected
+    if (host, port) != ("127.0.0.1", 11434):
+        assert calls == []
