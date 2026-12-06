@@ -8,6 +8,7 @@ This observer never releases a grant, starts a worker or changes authority.
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -34,6 +35,67 @@ def _stamp(raw: object) -> datetime | None:
 
 def _within(moment: datetime | None, started: datetime | None, current: datetime) -> bool:
     return moment is not None and started is not None and started <= moment <= current
+
+
+def _safe_id(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,160}", value) is not None
+
+
+def _sha(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None and value != "0" * 40
+
+
+def product_lane_deliveries(state_root: Path, started: datetime | None, current: datetime) -> list[dict]:
+    """Correlate current-run native product lane receipts, separately from legacy grants.
+
+    Read-only accounting. Missing or conflicting local evidence never becomes
+    delivery credit or a qualification/owner grant. External reconciliation
+    is excluded even if it completed the roadmap slice.
+    """
+    root = state_root / "iron-god-products"
+    pubs = _read(root / "publications.json").get("items")
+    rows = _read(root / "backlog-state.json").get("items")
+    if not isinstance(pubs, dict) or not isinstance(rows, dict) or started is None:
+        return []
+    accepted = []
+    seen = set()
+    for packet_id, item in sorted(pubs.items()):
+        if (not _safe_id(packet_id) or not isinstance(item, dict)
+                or item.get("state") != "MERGED" or item.get("external_merge_observed")
+                or item.get("external_merge_revalidated")):
+            continue
+        receipt = item.get("autonomous_delivery_receipt")
+        pr = item.get("pr")
+        if not isinstance(receipt, dict) or not isinstance(pr, dict):
+            continue
+        repo, head, merge = item.get("repository"), item.get("head_sha"), item.get("merged_sha")
+        base, ident, verifier = receipt.get("base_sha"), receipt.get("slice_id"), receipt.get("verification_id")
+        number, merged_at = pr.get("number"), item.get("merged_at_utc")
+        if (not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+                or not all(_sha(v) for v in (head, merge, base)) or head == base or merge == base
+                or type(number) is not int or number <= 0 or not _safe_id(ident) or not _safe_id(verifier)
+                or receipt != {"packet_id": packet_id, "repository": repo, "slice_id": ident,
+                               "base_sha": base, "head_sha": head, "merge_sha": merge,
+                               "pr_number": number, "verification_id": str(item.get("verified_by") or packet_id),
+                               "merged_at_utc": merged_at, "source": "EXACT_HEAD_AUTONOMOUS_MERGE"}
+                or not _within(_stamp(merged_at), started, current)):
+            continue
+        packet = _read(root / "packets" / f"{packet_id}.json")
+        spec = packet.get("slice")
+        verify = _read(root / "reports" / f"{verifier}-verification.json")
+        row = rows.get(ident)
+        if (packet.get("packet_id") != packet_id or packet.get("repository") != repo
+                or packet.get("base_sha") != base or not isinstance(spec, dict) or spec.get("id") != ident
+                or verify.get("head_sha") != head or verify.get("passed") is not True
+                or not isinstance(row, dict) or row.get("outcome") != "MERGED"
+                or row.get("external_merge_revalidated") or row.get("terminal_outcome_conflict")
+                or not isinstance(row.get("packets"), list) or not row["packets"]
+                or row["packets"][-1] != packet_id
+                or (repo, number) in seen):
+            continue
+        seen.add((repo, number))
+        accepted.append(dict(receipt))
+    return accepted
 
 
 def assess_delivery_throughput(
@@ -102,6 +164,7 @@ def assess_delivery_throughput(
             reality_count += 1
         verified_ids.append(str(grant_id))
 
+    product_receipts = product_lane_deliveries(state_root, started, current)
     executing = pool_snapshot.get("executing_total")
     if type(executing) is not int or executing < 0:
         executing = 0  # malformed telemetry does not grant execution authority
@@ -129,6 +192,12 @@ def assess_delivery_throughput(
         "seconds_since_start": elapsed,
         "stall_after_seconds": stall_after_seconds,
         "verified_grant_ids": verified_ids[-10:],
+        "product_lane_verified_deliveries": len(product_receipts),
+        "product_lane_cycle_status": ("AUTONOMOUS_MERGE_RECEIPT_PRESENT" if product_receipts
+                                      else "NO_CURRENT_RUN_AUTONOMOUS_MERGE_RECEIPT"),
+        "product_lane_verified_receipts": product_receipts[-10:],
+        "product_lane_measurement_basis": "local-exact-head-publication-packet-verification-and-backlog-receipts",
+        "product_lane_execution_authorized": False,
         "measurement_basis": "current-supervisor-instance-terminal-grant-evidence",
         "execution_authorized": False,
     }

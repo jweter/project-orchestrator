@@ -672,12 +672,14 @@ class GitHub:
                                 timeout=600)
         if merged.returncode != 0:
             raise RuntimeError("MERGE_FAILED: " + merged.stderr[-300:])
-        view = subprocess.run(["gh", "pr", "view", str(number), "--repo", repo, "--json", "mergeCommit,state"],
-                              capture_output=True, text=True, check=False, timeout=300)
-        data = json.loads(view.stdout or "{}")
-        if data.get("state") != "MERGED":
+        data = self.pull_request(repo, number)
+        merge_sha = (data.get("mergeCommit") or {}).get("oid")
+        if (data.get("state") != "MERGED" or data.get("number") != number
+                or data.get("headRefOid") != head or data.get("baseRefName") != "main"
+                or not isinstance(merge_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", merge_sha)
+                or merge_sha == "0" * 40):
             raise RuntimeError("MERGE_UNCONFIRMED")
-        return (data.get("mergeCommit") or {}).get("oid", "")
+        return merge_sha
 
 
 def ci_verdict(checks: list[dict[str, Any]], *, published_at: float, now: float) -> str:
@@ -883,6 +885,19 @@ def advance_publications(lane: ProductLane, release_repo: Path, *, github: GitHu
                             working_memory.record(lane.state_root, repo, "MERGED", packet_id=packet_id,
                                                   outcome="MERGED", pr={**item["pr"], "state": "MERGED"})
                             _record_slice_outcome(lane, packet_id, "MERGED")
+                            slice_id = (packet.get("slice") or {}).get("id")
+                            if slice_id:
+                                # Bind the existing publication to the exact admitted slice and
+                                # independently verified head. The read-only observer also checks
+                                # the original packet, verification file and backlog receipt.
+                                item["autonomous_delivery_receipt"] = {
+                                    "packet_id": packet_id, "repository": repo, "slice_id": slice_id,
+                                    "base_sha": packet["base_sha"], "head_sha": item["head_sha"],
+                                    "merge_sha": merged_sha, "pr_number": item["pr"]["number"],
+                                    "verification_id": str(item.get("verified_by") or packet_id),
+                                    "merged_at_utc": item["merged_at_utc"],
+                                    "source": "EXACT_HEAD_AUTONOMOUS_MERGE",
+                                }
                     elif gate.status == readiness.REPAIR:
                         _request_review_repair(lane, packet_id, item, gate)
                     elif gate.status == readiness.RESOLVE:

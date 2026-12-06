@@ -1832,6 +1832,10 @@ def test_a_successful_merge_is_recorded_as_a_completed_delivery(env):
     step(env, runner, github, allow=False)
     assert only_item(env)["state"] == "MERGED" and only_item(env)["merged_sha"] == "f" * 40
     assert backlog_mod.load_state(pl.ProductLane(env.state).root)["items"]["RS-1"]["outcome"] == "MERGED"
+    receipt = only_item(env)["autonomous_delivery_receipt"]
+    assert receipt["slice_id"] == "RS-1" and receipt["merge_sha"] == "f" * 40
+    assert receipt["source"] == "EXACT_HEAD_AUTONOMOUS_MERGE"
+    assert receipt["head_sha"] == only_item(env)["head_sha"]
     lesson = load_shared_memory(env.memory)["entries"][-1]
     assert lesson["evidence_state"] == "VERIFIED" and lesson["repository"] == REPOS[1]
     assert wm.load(env.state)["repositories"][REPOS[1]]["last_outcome"] == "MERGED"
