@@ -345,3 +345,53 @@ def test_existing_remote_recovery_commit_can_preserve_tracked_work_despite_works
     else:
         assert result == {}
         assert lifecycle.read_bytes() == before
+
+@pytest.mark.parametrize("mode", ["unchanged", "changed", "revoked", "explicit_changed"])
+def test_preservation_probe_outside_lifecycle_lock_and_exact_record_cas(tmp_path, monkeypatch, mode):
+    grant_owner_authority(tmp_path)
+    lifecycle = tmp_path / "hands-off-grant-lifecycle.json"
+    record = _preserved_record("diff")
+    _write(lifecycle, {"g": record})
+    proof = {"repository_path": str(tmp_path), "commit_sha": "b"*40,
+             "remote_ref": "origin/recovery/old"}
+    held = False
+    real_acquire = recovery_manager.acquire_lifecycle_lock
+    real_release = recovery_manager.release_lifecycle_lock
+
+    def acquire(path):
+        nonlocal held
+        lock = real_acquire(path)
+        held = True
+        return lock
+
+    def release(lock):
+        nonlocal held
+        real_release(lock)
+        held = False
+
+    def probe(*_):
+        assert not held, "network probe under lifecycle lock"
+        if mode in {"changed", "explicit_changed"}:
+            _write(lifecycle, {"g": {**record, "recovery_generation": "new"}})
+        elif mode == "revoked":
+            revoke_owner_authority(tmp_path)
+        return proof["commit_sha"] if mode == "explicit_changed" else proof
+
+    monkeypatch.setattr(recovery_manager, "acquire_lifecycle_lock", acquire)
+    monkeypatch.setattr(recovery_manager, "release_lifecycle_lock", release)
+    if mode == "explicit_changed":
+        monkeypatch.setattr(recovery_manager, "_verified_durable_preservation", probe)
+        result = terminalize_abandoned_preclaim_quarantines(tmp_path, preserved_proofs={"g": proof})
+    else:
+        monkeypatch.setattr(recovery_manager, "discover_preserved_proof", probe)
+        result = terminalize_abandoned_preclaim_quarantines(tmp_path, workspace_root=tmp_path)
+    final = json.loads(lifecycle.read_text())["grants"]["g"]
+    if mode == "unchanged":
+        assert result == {"g": "TERMINALIZED_DURABLY_PRESERVED_WORK"}
+        assert final["recovery_state"] == "RECOVERED"
+    else:
+        assert final["recovery_state"] == "QUARANTINED"
+        if mode == "explicit_changed":
+            assert result == {"g": "PRESERVATION_PROOF_REJECTED"}
+        else:
+            assert result == {}

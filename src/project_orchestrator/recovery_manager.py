@@ -579,52 +579,63 @@ def terminalize_abandoned_preclaim_quarantines(
 ) -> dict[str, str]:
     """Release only quarantines with proof that ownership can end safely."""
     path = state_root / "hands-off-grant-lifecycle.json"
+    # Read an atomic snapshot, then perform bounded Git/network probes without
+    # holding the global lifecycle lock. A heartbeat or new claim must not wait
+    # behind historical recovery. Recheck complete records and owner control
+    # under the lock before applying any terminal outcome.
+    from .human_ownership import human_mode_active
+
+    if not path.exists() or human_mode_active(state_root):
+        return {}
+    try:
+        snapshot = json.loads(path.read_text(encoding="utf-8")).get("grants", {})
+    except (OSError, json.JSONDecodeError, TypeError, AttributeError):
+        return {}
+    if not isinstance(snapshot, dict):
+        return {}
+    explicit = dict(preserved_proofs or {})
+    proofs = dict(explicit)
+    verified_preserved: dict[str, str] = {}
+    for grant_id, proof in explicit.items():
+        record = snapshot.get(grant_id)
+        if not isinstance(record, dict) or not isinstance(proof, dict):
+            return {grant_id: "PRESERVATION_PROOF_REJECTED"}
+        commit = _verified_durable_preservation(record, proof)
+        if not commit:
+            return {grant_id: "PRESERVATION_PROOF_REJECTED"}
+        verified_preserved[grant_id] = commit
+    if workspace_root is not None:
+        for grant_id, record in sorted(snapshot.items()):
+            if grant_id in verified_preserved or not isinstance(record, dict):
+                continue
+            proof = discover_preserved_proof(workspace_root, record)
+            if proof:
+                proofs[grant_id] = proof
+                verified_preserved[grant_id] = proof["commit_sha"]
     lock = acquire_lifecycle_lock(path)
     try:
-        # Imported here: human_ownership -> iron_god_owner_control imports this
-        # module, so a top-level import would be circular.
-        from .human_ownership import human_mode_active
-
-        if not path.exists() or human_mode_active(state_root):
+        if human_mode_active(state_root):
             return {}
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
             grants = payload.get("grants", {})
-        except (OSError, json.JSONDecodeError, TypeError):
+        except (OSError, json.JSONDecodeError, TypeError, AttributeError):
             return {}
+        if not isinstance(grants, dict):
+            return {}
+        for grant_id in explicit:
+            if grants.get(grant_id) != snapshot.get(grant_id):
+                return {grant_id: "PRESERVATION_PROOF_REJECTED"}
         current = now or datetime.now(UTC)
         outcomes: dict[str, str] = {}
         changed = False
-        preserved_proofs = dict(preserved_proofs or {})
-        verified_preserved: dict[str, str] = {}
-        for grant_id, proof in preserved_proofs.items():
-            record = grants.get(grant_id)
-            if (
-                not isinstance(record, dict)
-                or record.get("state") != "ABANDONED"
-                or record.get("recovery_state") != "QUARANTINED"
-                or record.get("result_status") != "CLAIM_LEASE_EXPIRED_WORKER_DEAD"
-                or not isinstance(proof, dict)
-            ):
-                return {grant_id: "PRESERVATION_PROOF_REJECTED"}
-            commit = _verified_durable_preservation(record, proof)
-            if not commit:
-                return {grant_id: "PRESERVATION_PROOF_REJECTED"}
-            verified_preserved[grant_id] = commit
-        # Explicit proofs retain their atomic rejection behavior. Automatic
-        # discovery is independent per grant and never vetoes unrelated recovery.
-        if workspace_root is not None:
-            for grant_id, record in sorted(grants.items()):
-                if grant_id in verified_preserved or not isinstance(record, dict):
-                    continue
-                proof = discover_preserved_proof(workspace_root, record)
-                if proof:
-                    preserved_proofs[grant_id] = proof
-                    verified_preserved[grant_id] = proof["commit_sha"]
+        preserved_proofs = proofs
         for grant_id, record in grants.items():
             if not isinstance(record, dict):
                 continue
             if record.get("state") != "ABANDONED" or record.get("recovery_state") != "QUARANTINED":
+                continue
+            if record != snapshot.get(grant_id):
                 continue
             result_status = str(record.get("result_status") or "")
             if result_status == "CLAIM_LEASE_EXPIRED_WORKER_DEAD":
