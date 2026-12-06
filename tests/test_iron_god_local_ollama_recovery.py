@@ -176,3 +176,80 @@ def test_late_refusal_cannot_overwrite_newer_worker_outcome(tmp_path):
         after = backlog.record_item(tmp_path, item["id"], packet_id="P1", outcome=backlog.LOCAL_OLLAMA_REFUSAL)
         assert after == before
         assert backlog.load_state(tmp_path)["items"][item["id"]] == before
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("EXECUTION_AUTHORITY_REVOKED"), OSError("controller unavailable")])
+@pytest.mark.parametrize("planner", [False, True])
+def test_product_model_door_receives_live_authority_callback(monkeypatch, failure, planner):
+    revoked = False
+
+    def check():
+        if revoked:
+            raise failure
+
+    def guarded(*args, **kwargs):
+        nonlocal revoked
+        abort = kwargs["should_abort"]
+        assert abort() is None
+        revoked = True
+        reason = abort()
+        assert reason == "EXECUTION_AUTHORITY_REVOKED_OR_UNVERIFIED"
+        raise iron_god_local_model.ModelCancelled(reason)
+
+    monkeypatch.setattr(iron_god_local_model, "guarded_generate", guarded)
+    with pytest.raises(iron_god_local_model.ModelCancelled, match="EXECUTION_AUTHORITY_REVOKED"):
+        if planner:
+            worker.ollama_json("plan", check=check)
+        else:
+            worker.production_generate("build", 128, check)
+
+
+def test_production_planner_forwards_authority_to_json_door(tmp_path, monkeypatch):
+    check = lambda: None  # noqa: E731
+    monkeypatch.setattr(worker, "repository_brief", lambda *args: "")
+    monkeypatch.setattr(worker, "planning_prompt", lambda *args: "plan")
+
+    def plan(prompt, *, model, check):
+        assert prompt == "plan" and model == "local-model"
+        assert check is expected
+        return {"plan": "ok"}
+
+    expected = check
+    monkeypatch.setattr(worker, "ollama_json", plan)
+    assert worker.production_planner(tmp_path, {"base_sha": BASE, "paths": [], "planner_model": "local-model"},
+                                     check) == {"plan": "ok"}
+
+
+@pytest.mark.parametrize(("reason", "summary"), [
+    ("EXECUTION_AUTHORITY_REVOKED_OR_UNVERIFIED", "EXECUTION_AUTHORITY_REVOKED_DURING_PLANNING"),
+    ("MEMORY_PRESSURE: test", "PLANNER_CANCELLED: MEMORY_PRESSURE: test"),
+])
+def test_planner_cancellation_is_environment_not_model_failure(tmp_path, monkeypatch, reason, summary):
+    monkeypatch.setattr(worker.execution_status, "Trace", _QuietTrace)
+    monkeypatch.setattr(worker.execution_status, "dir_from_env", lambda: tmp_path)
+    monkeypatch.setattr(worker, "_git", lambda _root, *args: SimpleNamespace(
+        returncode=0, stdout="repair-branch" if "--abbrev-ref" in args else BASE))
+    monkeypatch.setattr(worker, "changed_paths", lambda _worktree: [])
+    packet = {
+        "packet_id": "PRODUCT-TEST", "project": "Knowledge Engine AI", "repository": REPO,
+        "branch": "repair-branch", "base_sha": BASE, "worktree": str(tmp_path),
+        "paths": [], "slice": {},
+    }
+
+    def cancelled(*args):
+        raise iron_god_local_model.ModelCancelled(reason)
+
+    result = worker.execute_product_packet(packet, authority=lambda: True, plan=cancelled)
+    assert result["status"] == "ENVIRONMENT_FAILURE"
+    assert result["summary"] == summary
+    (tmp_path / "ledger").mkdir()
+    row = backlog.record_item(tmp_path / "ledger", "slice", packet_id="P1",
+                              outcome=result["status"] + ": " + result["summary"])
+    assert row["attempts"] == 0
+
+
+def test_directed_authority_cancellation_preserves_environment_refund(tmp_path, monkeypatch):
+    result = _directed_handback(tmp_path, monkeypatch,
+                                iron_god_local_model.ModelCancelled("EXECUTION_AUTHORITY_REVOKED_OR_UNVERIFIED"))
+    assert result["status"] == "ENVIRONMENT_FAILURE"
+    assert result["summary"] == "EXECUTION_AUTHORITY_REVOKED_DURING_DIRECTED_SLICE"
