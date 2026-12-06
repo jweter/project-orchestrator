@@ -418,13 +418,51 @@ def _git_text(repo_root: Path, *args: str) -> str | None:
     return completed.stdout if completed.returncode == 0 else None
 
 
+def _only_private_builder_bookkeeping(evidence: dict) -> bool:
+    """Do not treat arbitrary untracked data as represented by a tracked diff.
+
+    Recognized Aider bookkeeping is never staged, copied or published by this
+    recovery path. It is deliberately outside the recovered product commit.
+    """
+    rows = evidence.get("untracked")
+    if not isinstance(rows, list):
+        return False
+    for row in rows:
+        if not isinstance(row, dict) or row.get("kind") != "file":
+            return False
+        path = row.get("path")
+        if (not isinstance(path, str) or "\\" in path or ":" in path
+                or any(part in {"", ".", ".."} for part in path.split("/"))):
+            return False
+        if path not in {".aider.chat.history.md", ".aider.input.history"} and not path.startswith(
+                ".aider.tags.cache.v4/"):
+            return False
+        if (type(row.get("bytes")) is not int or row["bytes"] < 0
+                or not isinstance(row.get("sha256"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", row["sha256"])):
+            return False
+    return True
+
+
+def _preservation_record_eligible(record: dict) -> bool:
+    evidence = record.get("preserved_work_evidence")
+    return (record.get("state") == "ABANDONED"
+            and record.get("recovery_state") == "QUARANTINED"
+            and record.get("result_status") == "CLAIM_LEASE_EXPIRED_WORKER_DEAD"
+            and not record.get("recovery_generation")
+            and isinstance(evidence, dict) and evidence.get("capture_status") == "CAPTURED"
+            and record.get("preserved_work_revalidation") in {"PRESERVED_WORK_EXACT", "PRESERVED_WORK_CHANGED"}
+            and isinstance(evidence.get("status_porcelain"), str)
+            and len(evidence["status_porcelain"]) < 12000
+            and isinstance(evidence.get("changed_paths"), list)
+            and 0 < len(evidence["changed_paths"]) < 500
+            and type(evidence.get("diff_bytes")) is int and evidence["diff_bytes"] > 0
+            and _only_private_builder_bookkeeping(evidence))
+
+
 def _verified_durable_preservation(record: dict, proof: dict) -> str | None:
     evidence = record.get("preserved_work_evidence")
-    if (
-        not isinstance(evidence, dict)
-        or evidence.get("capture_status") != "CAPTURED"
-        or record.get("preserved_work_revalidation") != "PRESERVED_WORK_EXACT"
-    ):
+    if not _preservation_record_eligible(record):
         return None
     try:
         repo_root = Path(proof["repository_path"]).resolve()
@@ -460,6 +498,8 @@ def _verified_durable_preservation(record: dict, proof: dict) -> str | None:
     if advertised is None or advertised.splitlines() != [f"{commit_hint}\t{branch_ref}"]:
         return None
     commit = commit_hint
+    if _git_text(repo_root, "merge-base", "--is-ancestor", base, commit) is None:
+        return None
     diff = _git_text(repo_root, "diff", "--binary", base, commit)
     names = _git_text(repo_root, "diff", "--name-only", base, commit)
     if diff is None or names is None:
@@ -474,10 +514,68 @@ def _verified_durable_preservation(record: dict, proof: dict) -> str | None:
     return commit
 
 
+def discover_preserved_proof(workspace_root: Path, record: dict) -> dict | None:
+    """Find an existing exact remote recovery commit without touching its workspace.
+
+    Limit candidate discovery to existing recovery tracking refs, and do not
+    interpret a clean/different current branch as evidence of preservation.
+    """
+    if not _preservation_record_eligible(record):
+        return None
+    repo = record.get("repository")
+    if not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        return None
+    if any(part in {".", ".."} for part in repo.split("/")):
+        return None
+    try:
+        root = workspace_root.resolve(strict=True)
+        ws = Path(record.get("workspace_path") or root / repo.split("/")[-1]).resolve(strict=True)
+        ws.relative_to(root)
+    except (OSError, ValueError, TypeError):
+        return None
+    if ws == root or not ws.is_dir():
+        return None
+    origin = _git_text(ws, "remote", "get-url", "origin")
+    if not origin or origin.strip().replace("git@github.com:", "https://github.com/").removesuffix(
+            ".git") != "https://github.com/" + repo:
+        return None
+    top = _git_text(ws, "rev-parse", "--show-toplevel")
+    if not top or Path(top.strip()).resolve() != ws:
+        return None
+    refs = _git_text(ws, "for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes/origin/recovery/")
+    if refs is None or len(refs.splitlines()) > 16:
+        return None
+    base = record.get("base_sha")
+    if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}", base):
+        return None
+    evidence = record["preserved_work_evidence"]
+    for line in refs.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        ref, commit = parts
+        if (not ref.startswith("refs/remotes/origin/recovery/")
+                or not re.fullmatch(r"[0-9a-f]{40}", commit) or commit == base):
+            continue
+        diff = _git_text(ws, "diff", "--binary", base, commit)
+        if diff is None:
+            continue
+        payload = diff.encode("utf-8", errors="replace")
+        if len(payload) != evidence["diff_bytes"] or hashlib.sha256(payload).hexdigest() != evidence.get("diff_sha256"):
+            continue
+        proof = {"repository_path": str(ws), "commit_sha": commit,
+                 "remote_ref": ref.removeprefix("refs/remotes/")}
+        if _verified_durable_preservation(record, proof):
+            return proof
+    return None
+
+
 def terminalize_abandoned_preclaim_quarantines(
     state_root: Path,
     now: datetime | None = None,
     preserved_proofs: dict[str, dict] | None = None,
+    *,
+    workspace_root: Path | None = None,
 ) -> dict[str, str]:
     """Release only quarantines with proof that ownership can end safely."""
     path = state_root / "hands-off-grant-lifecycle.json"
@@ -497,7 +595,7 @@ def terminalize_abandoned_preclaim_quarantines(
         current = now or datetime.now(UTC)
         outcomes: dict[str, str] = {}
         changed = False
-        preserved_proofs = preserved_proofs or {}
+        preserved_proofs = dict(preserved_proofs or {})
         verified_preserved: dict[str, str] = {}
         for grant_id, proof in preserved_proofs.items():
             record = grants.get(grant_id)
@@ -513,6 +611,16 @@ def terminalize_abandoned_preclaim_quarantines(
             if not commit:
                 return {grant_id: "PRESERVATION_PROOF_REJECTED"}
             verified_preserved[grant_id] = commit
+        # Explicit proofs retain their atomic rejection behavior. Automatic
+        # discovery is independent per grant and never vetoes unrelated recovery.
+        if workspace_root is not None:
+            for grant_id, record in sorted(grants.items()):
+                if grant_id in verified_preserved or not isinstance(record, dict):
+                    continue
+                proof = discover_preserved_proof(workspace_root, record)
+                if proof:
+                    preserved_proofs[grant_id] = proof
+                    verified_preserved[grant_id] = proof["commit_sha"]
         for grant_id, record in grants.items():
             if not isinstance(record, dict):
                 continue
@@ -528,6 +636,7 @@ def terminalize_abandoned_preclaim_quarantines(
                 record["recovery_result"] = "PRESERVED_AS_DURABLE_REMOTE_RECOVERY_COMMIT"
                 record["preserved_recovery_commit"] = commit
                 record["preserved_recovery_ref"] = proof["remote_ref"]
+                record["preserved_recovery_scope"] = "EXACT_TRACKED_DIFF_ONLY_PRIVATE_BOOKKEEPING_EXCLUDED"
                 record["recovered_at"] = current.isoformat()
                 record.pop("recovery_next_attempt_at", None)
                 outcomes[grant_id] = "TERMINALIZED_DURABLY_PRESERVED_WORK"

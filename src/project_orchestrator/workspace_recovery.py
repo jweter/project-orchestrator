@@ -131,8 +131,11 @@ def builder_artifacts_only(evidence:dict)->bool:
     return (evidence.get("capture_status")=="CAPTURED"
         and evidence.get("diff_bytes")==0 and not evidence.get("changed_paths")
         and bool(untracked)
-        and all(any(item.get("path","")==prefix or item.get("path","").startswith(prefix)
-                    for prefix in prefixes) for item in untracked))
+        and all(isinstance(item, dict) and isinstance(item.get("path"), str)
+                and (item["path"] in prefixes[:2] or item["path"].startswith(prefixes[2]))
+                and not any(part in {"", ".", ".."} for part in item["path"].split("/"))
+                and "\\" not in item["path"] and ":" not in item["path"]
+                and item.get("kind") == "file" for item in untracked))
 
 def preserved_work_evidence(ws:Path,base_sha:str)->dict:
     """Capture bounded, non-destructive identity for uncertain local work."""
@@ -143,6 +146,8 @@ def preserved_work_evidence(ws:Path,base_sha:str)->dict:
     diff=subprocess.run(["git","diff","--binary",base_sha],cwd=ws,text=True,capture_output=True,check=False)
     if any(x.returncode for x in (status,head,branch,names,diff)):
         return {"capture_status":"UNREADABLE"}
+    if len(status.stdout) >= 12000 or len(names.stdout.splitlines()) >= 500:
+        return {"capture_status": "EVIDENCE_LIMIT_EXCEEDED"}
     import hashlib
     payload=diff.stdout.encode("utf-8",errors="replace")
     untracked=subprocess.run(["git","ls-files","--others","--exclude-standard","-z"],cwd=ws,text=True,capture_output=True,check=False)

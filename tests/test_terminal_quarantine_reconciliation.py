@@ -95,6 +95,8 @@ def _preserved_record(diff_text: str):
             "diff_sha256": hashlib.sha256(payload).hexdigest(),
             "diff_bytes": len(payload),
             "changed_paths": ["file.py"],
+            "status_porcelain": " M file.py\n",
+            "untracked": [],
         },
         "authorized_repositories": ["jweter/test-repo"],
         "execution_slice": {"repository": "jweter/test-repo", "slice_id": "s"},
@@ -122,6 +124,8 @@ def test_durable_remote_preservation_releases_old_ownership(tmp_path, monkeypatc
             return commit + "\n"
         if args == ("rev-parse", "origin/recovery/quarantine-test"):
             return commit + "\n"
+        if args == ("merge-base", "--is-ancestor", "a" * 40, commit):
+            return ""
         if args == ("diff", "--binary", "a" * 40, commit):
             return diff_text
         if args == ("diff", "--name-only", "a" * 40, commit):
@@ -275,3 +279,69 @@ def test_cached_remote_ref_does_not_prove_live_preservation(tmp_path, monkeypatc
     assert recovery_manager._verified_durable_preservation(record, {
         "repository_path": str(tmp_path), "commit_sha": commit,
         "remote_ref": "origin/recovery/quarantine-test"}) is None
+
+@pytest.mark.parametrize("bad", [None, "unknown", "history_prefix", "symlink", "missing_untracked",
+                                  "truncated", "nonancestor", "remote_moved", "active_generation"])
+def test_existing_remote_recovery_commit_can_preserve_tracked_work_despite_workspace_drift(tmp_path, monkeypatch, bad):
+    grant_owner_authority(tmp_path)
+    lifecycle = tmp_path / "hands-off-grant-lifecycle.json"
+    diff = "diff --git a/file.py b/file.py\n+preserved\n"
+    record = _preserved_record(diff)
+    record["preserved_work_revalidation"] = "PRESERVED_WORK_CHANGED"
+    evidence = record["preserved_work_evidence"]
+    entry = {"path": ".aider.chat.history.md", "kind": "file", "bytes": 42, "sha256": "a"*64}
+    evidence["untracked"] = [entry]
+    if bad == "unknown":
+        entry["path"] = "new_product.py"
+    elif bad == "history_prefix":
+        entry["path"] = ".aider.chat.history.md-product.py"
+    elif bad == "symlink":
+        entry["kind"] = "symlink"
+    elif bad == "missing_untracked":
+        evidence.pop("untracked")
+    elif bad == "truncated":
+        evidence["status_porcelain"] = "x"*12000
+    elif bad == "active_generation":
+        record["recovery_generation"] = "other"
+    _write(lifecycle, {"g": record})
+    work = tmp_path / "work"
+    repo = work / "test-repo"
+    repo.mkdir(parents=True)
+    commit = "b"*40
+    ref = "refs/heads/recovery/old"
+    tracking = "origin/recovery/old"
+
+    def fake_git(_repo, *args):
+        if args == ("remote", "get-url", "origin"):
+            return "https://github.com/jweter/test-repo.git"
+        if args == ("rev-parse", "--show-toplevel"):
+            return str(repo)
+        if args[0] == "for-each-ref":
+            return f"refs/remotes/{tracking} {commit}\n"
+        if args == ("check-ref-format", ref):
+            return ""
+        if args in (("rev-parse", f"{commit}^{{commit}}"), ("rev-parse", tracking)):
+            return commit
+        if args == ("ls-remote", "--exit-code", "--heads", "origin", ref):
+            return f"{'c'*40 if bad == 'remote_moved' else commit}\t{ref}\n"
+        if args == ("merge-base", "--is-ancestor", "a"*40, commit):
+            return None if bad == "nonancestor" else ""
+        if args == ("diff", "--binary", "a"*40, commit):
+            return diff
+        if args == ("diff", "--name-only", "a"*40, commit):
+            return "file.py\n"
+        raise AssertionError(args)
+
+    monkeypatch.setattr(recovery_manager, "_git_text", fake_git)
+    before = lifecycle.read_bytes()
+    result = terminalize_abandoned_preclaim_quarantines(tmp_path, workspace_root=work)
+    if bad is None:
+        assert result == {"g": "TERMINALIZED_DURABLY_PRESERVED_WORK"}
+        saved = json.loads(lifecycle.read_text())["grants"]["g"]
+        assert saved["preserved_recovery_commit"] == commit
+        assert saved["preserved_recovery_scope"] == "EXACT_TRACKED_DIFF_ONLY_PRIVATE_BOOKKEEPING_EXCLUDED"
+        assert saved["preserved_work_evidence"]["untracked"] == [entry]
+        assert terminalize_abandoned_preclaim_quarantines(tmp_path, workspace_root=work) == {}
+    else:
+        assert result == {}
+        assert lifecycle.read_bytes() == before
