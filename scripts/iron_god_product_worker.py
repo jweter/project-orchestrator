@@ -46,6 +46,7 @@ from project_orchestrator.iron_god_calibration import remove_tree  # noqa: E402
 from project_orchestrator import iron_god_execution_status as execution_status  # noqa: E402
 from project_orchestrator.iron_god_local_model import ModelCancelled, default_ollama_model  # noqa: E402
 from project_orchestrator.iron_god_temp import temp_dir  # noqa: E402
+from project_orchestrator.iron_god_example_literals import validate_example_argument  # noqa: E402
 from scripts.iron_god_canon_worker import (  # noqa: E402
     _git,
     _now,
@@ -311,7 +312,7 @@ def validate_plan(plan: Any, worktree: Path, base: str, packet: dict[str, Any]) 
             if not (isinstance(tree, ast.Call) and isinstance(tree.func, ast.Name) and tree.func.id == name):
                 raise ValueError("not a call of the planned function")
             for arg in [*tree.args, *(k.value for k in tree.keywords)]:
-                ast.literal_eval(arg)
+                validate_example_argument(arg, function_name=name)
             expected = repr(item["expected"])
             ast.literal_eval(expected)
             if not str(item.get("why") or "").strip():
