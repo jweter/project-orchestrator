@@ -4,10 +4,13 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 import json
+import os
 from pathlib import Path
 import time
 
 import pytest
+
+from engineering.ci_experiment_context import capture_context, run_identity, summarize_context
 
 
 def load_profile(path: Path | None) -> dict[str, dict[str, int]]:
@@ -153,14 +156,25 @@ def main() -> int:
     run.add_argument("--receipt", type=Path, required=True)
     run.add_argument("--profile", type=Path)
     run.add_argument("--split-module", action="append", default=[])
+    run.add_argument("--capture-context", action="store_true")
     check = sub.add_parser("verify")
     check.add_argument("--count", type=int, required=True)
     check.add_argument("--directory", type=Path, required=True)
     check.add_argument("--profile", type=Path)
     check.add_argument("--split-module", action="append", default=[])
     check.add_argument("--write-profile", type=Path)
+    check.add_argument("--write-context", type=Path)
     args = parser.parse_args()
     if args.command == "verify":
+        if args.write_context is not None:
+            reserved = [p for p in (args.profile, args.write_profile) if p is not None]
+            reserved.extend(args.directory.glob("shard-*.json"))
+            if any(p.resolve() == args.write_context.resolve() or (
+                p.exists() and args.write_context.exists() and p.samefile(args.write_context)
+            ) for p in reserved):
+                parser.error("--write-context must identify a distinct file")
+            if args.write_context.exists():
+                parser.error("--write-context must not overwrite existing evidence")
         if args.profile is not None and args.write_profile is not None:
             source, target = args.profile, args.write_profile
             if source.resolve() == target.resolve() or (
@@ -172,14 +186,23 @@ def main() -> int:
             args.write_profile.unlink(missing_ok=True)
         total = verify(args.directory, args.count, profile, write_profile=args.write_profile,
                        split_modules=frozenset(args.split_module))
+        if args.write_context is not None:
+            rows = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(args.directory.glob("shard-*.json"))]
+            context = summarize_context(rows, run_identity(os.environ))
+            args.write_context.parent.mkdir(parents=True, exist_ok=True)
+            with args.write_context.open("x", encoding="utf-8") as output:
+                json.dump(context, output, sort_keys=True, indent=2)
         print(f"Verified complete disjoint coverage of {total} collected tests")
         return 0
     args.receipt.unlink(missing_ok=True)
     shard = Shard(args.count, args.index, load_profile(args.profile), split_modules=frozenset(args.split_module))
+    context = capture_context(Path.cwd(), os.environ) if args.capture_context else None
     result = pytest.main(["-q", "--durations=25"], plugins=[shard])
     if result != 0:
         return int(result)
     receipt = shard.receipt()
+    if context is not None:
+        receipt["native_context"] = context
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
     args.receipt.write_text(json.dumps(receipt), encoding="utf-8")
     print(f"Shard {args.index}: {len(shard.selected)}/{len(shard.collected)} test cases finished")
