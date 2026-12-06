@@ -366,6 +366,8 @@ def settle_verification(workspace: Path, job: dict[str, Any], *, now: Callable[[
         verdict = json.loads(result_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return _fail(workspace, job, "PREFLIGHT_RESULT_UNREADABLE", release=release)
+    if verdict.get("head") == job["commit_sha"] and verdict.get("ok") is False and verdict.get("environment") == "DEPENDENCY_BLOCKED":
+        return _fail(workspace, job, "PREFLIGHT_DEPENDENCY_BLOCKED", str(verdict.get("output_tail", "")), release=release)
     if verdict.get("ok") is not True or verdict.get("head") != job["commit_sha"]:
         return _fail(workspace, job, "PREFLIGHT_FAILED", str(verdict.get("output_tail", "")), release=release)
     _return_lease(job, release)  # the heavy part is over; pushing and publishing need no model
