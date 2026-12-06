@@ -56,7 +56,7 @@ jobs:
       - run: python -m mypy
         if: matrix.index == 0
       - name: Run full collection shard and report slowest tests
-        run: python engineering/run_ci_shard.py run --count 4 --index ${{ matrix.index }} --receipt ci-receipts/shard-${{ matrix.index }}.json
+        run: python -m engineering.run_ci_shard run --count 4 --index ${{ matrix.index }} --receipt ci-receipts/shard-${{ matrix.index }}.json
       - run: project-orchestrator validate
         if: matrix.index == 0
       - uses: actions/upload-artifact@v4
@@ -86,4 +86,4 @@ jobs:
           path: ci-receipts
           merge-multiple: true
       - name: Verify identical collection and exact full coverage
-        run: python engineering/run_ci_shard.py verify --count 4 --directory ci-receipts
+        run: python -m engineering.run_ci_shard verify --count 4 --directory ci-receipts
