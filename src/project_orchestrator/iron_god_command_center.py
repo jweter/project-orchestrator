@@ -263,13 +263,18 @@ def _progress(lane_dir: Path, now: datetime) -> dict[str, Any]:
                 "recent_failures": [], "plans": [], "merged_by_repo": {}}
     pubs = pubs_raw.get("items") or {}
     merged = []
+    recovered = []
     for item in pubs.values():
         if isinstance(item, dict) and item.get("state") == "MERGED":
             number, url = _pr(item.get("pr"))
-            merged.append({"evidence": "VERIFIED", "repository": item.get("repository"), "pr": number, "pr_url": url,
+            external = bool(item.get("external_merge_revalidated") or item.get("external_merge_observed"))
+            target = recovered if external else merged
+            target.append({"evidence": "EXTERNAL_REVALIDATED" if external else "VERIFIED",
+                           "repository": item.get("repository"), "pr": number, "pr_url": url,
                            "title": str(item.get("title") or "")[:140], "merged_at_utc": item.get("merged_at_utc"),
                            "merged_sha": str(item.get("merged_sha") or "")[:8] or None})
     merged.sort(key=lambda m: str(m.get("merged_at_utc") or ""), reverse=True)
+    recovered.sort(key=lambda m: str(m.get("merged_at_utc") or ""), reverse=True)
     open_prs = [{"evidence": "ATTEMPTED", "repository": i.get("repository"), "pr": _pr(i.get("pr"))[0], "pr_url": _pr(i.get("pr"))[1], "state": i.get("state"),
                  "title": str(i.get("title") or "")[:140]} for i in pubs.values()
                 if isinstance(i, dict) and i.get("state") not in ("MERGED", "CLOSED", "ABANDONED") and _pr(i.get("pr"))[0]]
@@ -312,6 +317,7 @@ def _progress(lane_dir: Path, now: datetime) -> dict[str, Any]:
     plans.sort(key=lambda p: str(p.get("created_at") or ""), reverse=True)
     merged_window = [m for m in merged if (_parse(m.get("merged_at_utc")) or datetime.min.replace(tzinfo=UTC)) >= since]
     return {"window_hours": int(WINDOW.total_seconds() // 3600), "verified_deliveries": merged[:12],
+            "external_revalidated_deliveries": recovered[:12],
             "verified_in_window": len(merged_window), "open_pull_requests": open_prs,
             "build_attempts_in_window": builds["attempts"], "failed_tasks_in_window": builds["failed_items"],
             "recent_failures": recent_failures[:10], "plans": plans[:10], "merged_by_repo": dict(merged_by_repo)}

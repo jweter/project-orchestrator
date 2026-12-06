@@ -71,6 +71,9 @@ def compute(state_root: Path, release_repo: Path) -> dict[str, Any]:
                 pass
     publications = _json(lane / "publications.json", {"items": {}}).get("items", {})
     states = Counter(item.get("state") for item in publications.values())
+    external_merged = sum(1 for item in publications.values() if item.get("state") == "MERGED"
+                          and (item.get("external_merge_revalidated") or item.get("external_merge_observed")))
+    autonomous_merged = states.get("MERGED", 0) - external_merged
     items, rejected = backlog.load_backlog(release_repo)
     state = backlog.load_state(lane)
     merged = {item["id"]: item for item in items if state.get("items", {}).get(item["id"], {}).get("outcome")
@@ -87,7 +90,8 @@ def compute(state_root: Path, release_repo: Path) -> dict[str, Any]:
         "accepted_slices": accepted,
         "passing_repository_preflight": turns["passed_repository_preflight"],
         "pull_requests": dict(states),
-        "merged_pull_requests": states.get("MERGED", 0),
+        "merged_pull_requests": autonomous_merged,
+        "externally_revalidated_pull_requests": external_merged,
         "backlog": {
             "approved_open": sum(1 for i in items if i["status"] == "approved" and i["id"] not in merged),
             "proposed": sum(1 for i in items if i["status"] == "proposed"),

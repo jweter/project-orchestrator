@@ -9,6 +9,8 @@ from project_orchestrator import iron_god_product_lane as lane_module
 
 
 HEAD, MERGE = "a"*40, "b"*40
+MERGED_AT = "2026-01-02T00:00:00+00:00"
+NOW = 1790000000
 REPO, PACKET, SLICE = "jweter/knowledge-engine-ai", "packet-1", "slice-1"
 
 
@@ -34,7 +36,7 @@ def world(tmp_path):
             "external_merge_observed": {"head_sha": HEAD, "merge_sha": MERGE, "locally_verified_head": True}}
     pr = {"number": 7, "state": "MERGED", "baseRefName": "main", "headRefOid": HEAD,
           "mergeCommit": {"oid": MERGE}, "isDraft": False, "author": {"login": "jweter"},
-          "createdAt": "2026-01-01T00:00:00Z", "reviewDecision": "",
+          "createdAt": "2026-01-01T00:00:00Z", "mergedAt": MERGED_AT, "reviewDecision": "",
           "statusCheckRollup": [{"name": "Canonical preflight", "status": "COMPLETED", "conclusion": "SUCCESS"}]}
     github = SimpleNamespace(pull_request=lambda *_: pr, review_settled=lambda *_: True,
                              review_threads=lambda *_: [], merged_tree_matches_main=lambda *_: True,
@@ -44,17 +46,20 @@ def world(tmp_path):
 
 def test_exact_reservation_is_recovered_without_another_attempt(world):
     lane, item, _, github = world
-    assert lane_module.revalidate_same_head_external_merge(lane, github, PACKET, item, now=100)
+    assert lane_module.revalidate_same_head_external_merge(lane, github, PACKET, item, now=NOW)
     assert item["state"] == "MERGED" and item["external_merge_revalidated"]
     state = backlog.load_state(lane.root)["items"][SLICE]
     assert state["outcome"] == "MERGED" and state["attempts"] == 1
     assert state["packets"] == [PACKET]
-    assert backlog.record_revalidated_external_merge(lane.root, SLICE, packet_id=PACKET, head_sha=HEAD, merge_sha=MERGE)
-    assert not backlog.record_revalidated_external_merge(lane.root, SLICE, packet_id=PACKET, head_sha="c"*40, merge_sha=MERGE)
+    assert item["merged_at_utc"] == state["merged_at_utc"] == MERGED_AT
+    assert item["external_revalidated_at_utc"] != MERGED_AT
+    assert state["external_revalidated_at_utc"] != MERGED_AT
+    assert backlog.record_revalidated_external_merge(lane.root, SLICE, packet_id=PACKET, head_sha=HEAD, merge_sha=MERGE, merged_at_utc=MERGED_AT)
+    assert not backlog.record_revalidated_external_merge(lane.root, SLICE, packet_id=PACKET, head_sha="c"*40, merge_sha=MERGE, merged_at_utc=MERGED_AT)
 
 
 @pytest.mark.parametrize("blocker", ["changed_head", "failed_ci", "missing_preflight", "review", "thread",
-                                      "tree", "new_packet", "no_local_evidence", "remote_unavailable"])
+                                      "tree", "new_packet", "no_local_evidence", "remote_unavailable", "missing_time", "future_time"])
 def test_recovery_refuses_unverified_or_newer_ownership(world, blocker):
     lane, item, pr, github = world
     if blocker == "changed_head":
@@ -73,11 +78,15 @@ def test_recovery_refuses_unverified_or_newer_ownership(world, blocker):
         backlog.record_item(lane.root, SLICE, packet_id="newer", outcome="DISPATCHED")
     elif blocker == "no_local_evidence":
         (lane.reports / f"{PACKET}-verification.json").unlink()
+    elif blocker == "missing_time":
+        pr.pop("mergedAt")
+    elif blocker == "future_time":
+        pr["mergedAt"] = "2099-01-01T00:00:00Z"
     elif blocker == "remote_unavailable":
         def unavailable(*_):
             raise OSError("offline")
         github.pull_request = unavailable
     before = backlog.load_state(lane.root)
-    assert not lane_module.revalidate_same_head_external_merge(lane, github, PACKET, item, now=100)
+    assert not lane_module.revalidate_same_head_external_merge(lane, github, PACKET, item, now=NOW)
     assert item["state"] == "BLOCKED"
     assert backlog.load_state(lane.root) == before

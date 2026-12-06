@@ -610,7 +610,7 @@ class GitHub:
     """The only outward-facing operations of the lane: push, open, inspect and merge one pull request."""
 
     PR_FIELDS = ("number,headRefOid,baseRefName,state,isDraft,mergeStateStatus,reviewDecision,"
-                 "statusCheckRollup,createdAt,author,mergeCommit")
+                 "statusCheckRollup,createdAt,author,mergeCommit,mergedAt")
 
     def __init__(self, release_repo: Path | None = None) -> None:
         self.release_repo = release_repo
@@ -873,6 +873,11 @@ def revalidate_same_head_external_merge(lane: ProductLane, github: GitHub,
             return (view.get("number") == number and view.get("state") == "MERGED"
                     and view.get("baseRefName") == "main" and view.get("headRefOid") == head
                     and (view.get("mergeCommit") or {}).get("oid") == merged)
+        merged_time = datetime.fromisoformat(str(pr.get("mergedAt") or "").replace("Z", "+00:00"))
+        if merged_time.tzinfo is None or merged_time.timestamp() > now:
+            item["external_revalidation_checked_at"] = now
+            return False
+        merged_at = merged_time.astimezone(UTC).isoformat()
         rollup = pr.get("statusCheckRollup")
         if (not matches(pr) or pr.get("isDraft") is not False
                 or pr.get("reviewDecision") in {"CHANGES_REQUESTED", "REVIEW_REQUIRED"}
@@ -889,15 +894,16 @@ def revalidate_same_head_external_merge(lane: ProductLane, github: GitHub,
             item["external_revalidation_checked_at"] = now
             return False
         if not backlog.record_revalidated_external_merge(
-            lane.root, slice_["id"], packet_id=packet_id, head_sha=head, merge_sha=merged
+            lane.root, slice_["id"], packet_id=packet_id, head_sha=head, merge_sha=merged, merged_at_utc=merged_at
         ):
             item["external_revalidation_checked_at"] = now
             return False
     except Exception:
         item["external_revalidation_checked_at"] = now
         return False
-    item.update(state="MERGED", merged_sha=merged, merged_at_utc=_now(),
-                external_merge_revalidated=True, external_revalidation_checked_at=now)
+    item.update(state="MERGED", merged_sha=merged, merged_at_utc=merged_at,
+                external_merge_revalidated=True, external_revalidated_at_utc=_now(),
+                external_revalidation_checked_at=now)
     item.pop("reason", None)
     return True
 
