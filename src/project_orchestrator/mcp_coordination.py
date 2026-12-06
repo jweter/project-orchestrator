@@ -50,6 +50,16 @@ _REFERENCE = re.compile(r"^[A-Za-z0-9._:/#@+-]{0,200}$")
 _SENSITIVE = re.compile(r"(?i)(?:bearer\s+\S+|-----BEGIN\s+[^-]+PRIVATE KEY-----|\b(?:sk-|ghp_|gho_|github_pat_)[a-zA-Z0-9_\-]{8,})")
 
 
+_LEGACY_UUID = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
+
+
+def _valid_existing_message_id(value: object) -> bool:
+    """Exact stored key, never normalize or alias an existing immutable record."""
+    return isinstance(value, str) and bool(
+        re.fullmatch(r"[a-f0-9]{32}", value) or _LEGACY_UUID.fullmatch(value)
+    )
+
+
 def _utc() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -349,7 +359,7 @@ def lookup_posted_message(path: Path, *, sender_label: str,
 def ack_message(path: Path, *, recipient_label: str, message_id: str) -> dict:
     """Append a consumption receipt; never releases any ownership claim."""
     _check_principal(recipient_label)
-    if not isinstance(message_id, str) or not re.fullmatch(r"[a-f0-9]{32}", message_id):
+    if not _valid_existing_message_id(message_id):
         raise ValueError("INVALID_MESSAGE_ID")
     db_path = _path(path)
     if not db_path.exists():

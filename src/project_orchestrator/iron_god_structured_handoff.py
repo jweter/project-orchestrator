@@ -237,7 +237,13 @@ def pending_handoff_page(path: Path, *, participant: str, after_seq: int = 0,
         except ValueError:
             # A legacy or malformed request is not actionable structured work.
             # Do not leak raw message contents or exception text.
-            items.append({"request_id": ident, "status": "UNCLASSIFIED_REVIEW"})
+            # A safe classification helps the recipient route existing records
+            # without exposing message bodies or granting structured authority.
+            review_reason = ("LEGACY_UUID_REQUIRES_ADVISORY_REVIEW"
+                             if mail._LEGACY_UUID.fullmatch(ident)
+                             else "NONSTRUCTURED_OR_INVALID_ENVELOPE")
+            items.append({"request_id": ident, "status": "UNCLASSIFIED_REVIEW",
+                          "review_reason": review_reason})
             continue
         items.append({
             "request_id": ident, "repository": payload["repository"],

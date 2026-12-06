@@ -273,3 +273,57 @@ def test_recovery_cli_respects_write_gate_and_never_invents_a_response(ctx, monk
     assert run(ctx, "claude-code", "repair-replies", writes=True)[1]["recovered"] == []
     row = account.requests_snapshot(ctx["db"], participant="chatgpt", role="outgoing")["requests"][0]
     assert row["state"] == "BLOCKED" and row["reply_persisted"] and row["recipient_acknowledged"]
+
+
+def test_legacy_hyphenated_handoff_can_be_disposed_without_becoming_structured(ctx):
+    from project_orchestrator import iron_god_structured_handoff as structured
+
+    db = ctx["db"]
+    mail.initialize(db)
+    account._setup(db)
+    ident = "1475f3d9-f47b-4abd-9d0b-173bf54d790a"
+    stamp = datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO messages(message_id,sender_label,recipient,kind,body,reference,idempotency_key,created_at_utc) "
+                     "VALUES(?,?,?,?,?,?,?,?)",
+                     (ident, "claude-code", "chatgpt", "handoff", "Legacy request", "PR#874", "old", stamp))
+        conn.execute("INSERT INTO tracked_requests VALUES(?,?,?,?,?,?)",
+                     (ident, "claude-code", "chatgpt", "PR#874", None, stamp))
+    page = structured.pending_handoff_page(db, participant="chatgpt")
+    assert page["items"] == [{"request_id": ident, "status": "UNCLASSIFIED_REVIEW",
+                               "review_reason": "LEGACY_UUID_REQUIRES_ADVISORY_REVIEW"}]
+    assert not page["can_execute"]
+    assert structured.pending_handoff_page(db, participant="iron-god")["items"] == []
+    with pytest.raises(ValueError, match="INVALID_REQUEST_ID"):
+        structured.read_engineering_handoff(db, participant="chatgpt", request_id=ident)
+    with pytest.raises(ValueError, match="ONLY_REQUEST_RECIPIENT_MAY_DISPOSE"):
+        account.record_disposition(db, actor_label="iron-god", request_id=ident, state="ACCEPTED")
+    with pytest.raises(ValueError, match="TRACKED_REQUEST_NOT_FOUND"):
+        account.record_disposition(db, actor_label="chatgpt", request_id=ident.replace("-", ""), state="ACCEPTED")
+    args = dict(actor_label="chatgpt", request_id=ident, state="ACCEPTED", event_key="legacy-accepted")
+    first = account.record_disposition(db, **args)
+    assert first["status"] == "ACCEPTED" and first["verification"] == "RECIPIENT_SELF_REPORTED"
+    assert account.record_disposition(db, **args)["replayed"]
+    assert structured.pending_handoff_page(db, participant="chatgpt")["items"] == []
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM receipts WHERE message_id=?", (ident,)).fetchone()[0] == 1
+        assert conn.execute("SELECT body FROM messages WHERE message_id=?", (ident,)).fetchone()[0] == "Legacy request"
+
+
+def test_legacy_disposition_requires_matching_immutable_envelope(ctx):
+    db = ctx["db"]
+    mail.initialize(db)
+    account._setup(db)
+    ident = "de3bc39a-c2c9-43ab-a14c-724624747c95"
+    stamp = datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO messages(message_id,sender_label,recipient,kind,body,reference,idempotency_key,created_at_utc) "
+                     "VALUES(?,?,?,?,?,?,?,?)",
+                     (ident, "claude-code", "iron-god", "handoff", "Legacy request", "PR#874", "old", stamp))
+        conn.execute("INSERT INTO tracked_requests VALUES(?,?,?,?,?,?)",
+                     (ident, "claude-code", "chatgpt", "PR#874", None, stamp))
+    with pytest.raises(ValueError, match="LEGACY_HANDOFF_ENVELOPE_MISMATCH"):
+        account.record_disposition(db, actor_label="chatgpt", request_id=ident, state="ACCEPTED")
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM request_dispositions").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] == 0
