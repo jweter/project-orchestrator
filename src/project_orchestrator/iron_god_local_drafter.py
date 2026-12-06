@@ -41,7 +41,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .iron_god_local_model import OllamaClient, bare_name, is_memory_wait, require_installed_model
+from .iron_god_local_model import OllamaClient, bare_name, installed_ollama, is_memory_wait, require_installed_model
 from . import iron_god_roadmap_refill as refill
 from .state_io import atomic_json
 
@@ -196,13 +196,23 @@ def _preplan_ollama_refusal(lane_root: Path, row: dict[str, Any]) -> bool:
         return False
 
 
-def _local_endpoint_ready() -> bool:
-    client = OllamaClient()
-    if (client.host, client.port) != ("127.0.0.1", 11434):
-        return False
+def _local_endpoint_ready_or_recoverable() -> bool:
+    """Read-only eligibility; only the guarded draft worker may start the daemon.
+
+    An overnight reboot can stop Ollama before any work is admitted. Requiring
+    a live API here would prevent the very worker that can recover it from
+    starting. A refused default endpoint plus the installed binary permits
+    that bounded attempt; the worker still checks inventory, authority, memory
+    and the exclusive model slot before generating anything.
+    """
     try:
+        client = OllamaClient()
+        if (client.host, client.port) != ("127.0.0.1", 11434):
+            return False
         require_installed_model(client, bare_name(None))
-    except OSError:
+    except ConnectionRefusedError:
+        return installed_ollama() is not None
+    except (OSError, ValueError):
         return False
     return True
 
@@ -216,7 +226,7 @@ def outage_recovery_available(lane_root: Path, rows: list[dict[str, Any]], spent
     charged = [row for row in rows if not _interrupted(row) and not _refused_for_released_name(lane_root, row)]
     return (len(charged) == MAX_ATTEMPTS
             and all(_preplan_ollama_refusal(lane_root, row) for row in charged)
-            and _local_endpoint_ready())
+            and _local_endpoint_ready_or_recoverable())
 
 
 def _job_path(lane_root: Path, ident: str, attempt: int) -> Path:
