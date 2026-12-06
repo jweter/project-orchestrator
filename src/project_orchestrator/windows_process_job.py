@@ -51,6 +51,19 @@ class _ExtendedLimitInformation(ctypes.Structure):
     ]
 
 
+class _BasicAccountingInformation(ctypes.Structure):
+    _fields_ = [
+        ("TotalUserTime", ctypes.c_longlong),
+        ("TotalKernelTime", ctypes.c_longlong),
+        ("ThisPeriodTotalUserTime", ctypes.c_longlong),
+        ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
+        ("TotalPageFaultCount", wintypes.DWORD),
+        ("TotalProcesses", wintypes.DWORD),
+        ("ActiveProcesses", wintypes.DWORD),
+        ("TotalTerminatedProcesses", wintypes.DWORD),
+    ]
+
+
 class KillOnCloseJob:
     """Own one Windows job from process creation until supervisor cleanup.
 
@@ -97,6 +110,30 @@ class KillOnCloseJob:
             self._handle, wintypes.HANDLE(int(process_handle)),
         ):
             raise ProcessJobError(f"ASSIGN_PROCESS_JOB_FAILED:{ctypes.get_last_error()}")
+
+    def active_processes(self) -> int:
+        """Query the owned tree, not just the original Popen PID."""
+        if not self._handle:
+            raise ProcessJobError("PROCESS_JOB_CLOSED")
+        api = self._api
+        api.QueryInformationJobObject.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+        ]
+        api.QueryInformationJobObject.restype = wintypes.BOOL
+        info = _BasicAccountingInformation()
+        if not api.QueryInformationJobObject(self._handle, 1, ctypes.byref(info), ctypes.sizeof(info), None):
+            raise ProcessJobError(f"QUERY_PROCESS_JOB_FAILED:{ctypes.get_last_error()}")
+        return int(info.ActiveProcesses)
+
+    def terminate(self) -> None:
+        """Terminate only this owned job; caller must subsequently query zero."""
+        if not self._handle:
+            raise ProcessJobError("PROCESS_JOB_CLOSED")
+        api = self._api
+        api.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        api.TerminateJobObject.restype = wintypes.BOOL
+        if not api.TerminateJobObject(self._handle, 1):
+            raise ProcessJobError(f"TERMINATE_PROCESS_JOB_FAILED:{ctypes.get_last_error()}")
 
     def close(self) -> None:
         if self._handle:

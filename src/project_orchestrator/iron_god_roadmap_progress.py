@@ -33,6 +33,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -46,6 +47,7 @@ from scripts.project_capability_graph import validate
 from . import iron_god_capable_builder as capable_builder
 from . import iron_god_roadmap_refill as refill
 from .state_io import atomic_json
+from . import iron_god_progress_process as process_fence
 
 BRANCH_PREFIX = "iron-god/roadmap-progress/"
 TITLE_PREFIX = "Iron God roadmap progress"
@@ -298,9 +300,15 @@ def spawn_preflight(worktree: Path, result: Path) -> int | None:
     runner = Path(__file__).resolve().parents[2] / "scripts" / "iron_god_progress_preflight.py"
     result.parent.mkdir(parents=True, exist_ok=True)
     with result.with_suffix(".log").open("ab") as log:
-        process = subprocess.Popen([sys.executable, str(runner), "--worktree", str(worktree), "--result", str(result)],
-                                   stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-    return process.pid
+        from .execution_authority import evaluate_execution_authority
+
+        def check() -> None:
+            if evaluate_execution_authority(release_sha=os.environ.get("IRON_GOD_ACCEPTED_SHA")).permitted is not True:
+                raise RuntimeError("EXECUTION_AUTHORITY_REVOKED")
+
+        return process_fence.launch(
+            [sys.executable, str(runner), "--worktree", str(worktree), "--result", str(result)],
+            worktree, result, check=check, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
 
 
 def _git(clone: Path, *args: str, timeout: int = 300) -> subprocess.CompletedProcess:
@@ -453,8 +461,20 @@ def settle_verification(workspace: Path, job: dict[str, Any], *, now: Callable[[
     def pending(reason: str) -> dict[str, Any]:
         return {"status": "VERIFYING", "branch": branch, "reason": reason}
 
+    overdue = now() - float(job.get("started_at", 0)) > PREFLIGHT_TIMEOUT_S + 600
+    has_result = result_path.is_file()
+    tree = process_fence.drained(result_path, launch_id, job["commit_sha"],
+                                 overdue=overdue, has_result=has_result)
+    if tree == "UNKNOWN":
+        return pending("PREFLIGHT_PROCESS_TREE_UNVERIFIED")
+    if tree == "ACTIVE":
+        return pending("PREFLIGHT_PROCESS_TREE_DRAINING" if overdue or has_result else "PREFLIGHT_RUNNING")
+    if tree == "ABORTED":
+        return _fail(workspace, job, "PREFLIGHT_PROCESS_TREE_ABORTED", release=release)
     if not result_path.is_file():
-        if now() - float(job.get("started_at", 0)) > PREFLIGHT_TIMEOUT_S + 600:
+        if tree == "DRAINED":
+            return _fail(workspace, job, "PREFLIGHT_PROCESS_TREE_EXITED_WITHOUT_RESULT", release=release)
+        if overdue:
             # Age is not process-tree termination evidence. Keep exclusion
             # until a bound terminal receipt or explicit reconciliation.
             return pending("PREFLIGHT_TIMEOUT_RECONCILIATION_REQUIRED")
