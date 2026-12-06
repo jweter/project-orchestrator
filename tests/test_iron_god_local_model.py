@@ -23,20 +23,25 @@ class FakeOllama:
         self.started_at = self.disconnected_at = self.finished_at = None
         self.requests: list[dict] = []
         self.error: str | None = None
+        self.ps_reply: tuple[int, object] | None = None
+        self.generate_reply: tuple[int, object] | None = None
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_args) -> None:  # noqa: D401 - silence the test server
                 pass
 
-            def _send(self, payload: dict) -> None:
-                data = json.dumps(payload).encode()
-                self.send_response(200)
+            def _send(self, payload: object, status: int = 200) -> None:
+                data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+                self.send_response(status)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
 
             def do_GET(self) -> None:  # noqa: N802
+                if outer.ps_reply is not None:
+                    status, payload = outer.ps_reply
+                    return self._send(payload, status)
                 self._send({"models": [{"name": name} for name in outer.loaded]})
 
             def do_POST(self) -> None:  # noqa: N802
@@ -45,6 +50,9 @@ class FakeOllama:
                 if body.get("keep_alive") == 0:
                     outer.loaded = []
                     return self._send({"done": True})
+                if outer.generate_reply is not None:
+                    status, payload = outer.generate_reply
+                    return self._send(payload, status)
                 if outer.error:
                     return self._send({"error": outer.error})
                 outer.started_at = time.monotonic()
@@ -124,6 +132,45 @@ def test_a_server_that_is_down_is_an_ordinary_model_failure() -> None:
     client = lm.OllamaClient("127.0.0.1", 1)  # nothing listens here
     with pytest.raises(OSError):
         client.generate("m:7b", "x", num_ctx=512, num_predict=1, keep_alive="1m", timeout=2)
+
+
+@pytest.mark.parametrize(("status", "payload"), [
+    (503, {"models": []}),
+    (200, {"error": "backend unavailable"}),
+    (200, {}),
+    (200, {"models": None}),
+    (200, {"models": [{"name": ""}]}),
+    (200, b"<html>not Ollama</html>"),
+    (200, []),
+])
+def test_invalid_ps_response_never_confirms_model_unload(server, status, payload):
+    server.ps_reply = (status, payload)
+    client = server.client()
+    with pytest.raises(OSError, match="OLLAMA_"):
+        client.loaded()
+    assert client.unload("m:7b", wait_s=1, poll_s=0.01) is False
+
+
+@pytest.mark.parametrize(("status", "payload"), [
+    (503, {"response": "not a valid generation"}),
+    (200, {}),
+    (200, {"response": None}),
+    (200, b"not json"),
+])
+def test_invalid_generate_response_is_not_a_successful_reply(server, status, payload):
+    server.generate_reply = (status, payload)
+    with pytest.raises(OSError, match="OLLAMA_"):
+        server.client().generate("m:7b", "x", num_ctx=512, num_predict=1, keep_alive="1m", timeout=3)
+
+
+def test_bad_model_inventory_blocks_generation_before_model_work(server, tmp_path):
+    server.ps_reply = (503, {"models": []})
+    with pytest.raises(OSError, match="OLLAMA_HTTP_ERROR"):
+        lm.guarded_generate("p", num_ctx=512, num_predict=1, wait_s=1,
+                            client=server.client(), probes={"available": lambda: 9.0},
+                            directory=tmp_path / "slot")
+    assert server.requests == []
+    assert not (tmp_path / "slot").exists()
 
 
 def gate(free: list[float], **over) -> lm.Gate:

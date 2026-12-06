@@ -44,7 +44,7 @@ from project_orchestrator.execution_authority import evaluate_execution_authorit
 from project_orchestrator.execution_runtime import NativeWindowsRuntime, RuntimeRequest  # noqa: E402
 from project_orchestrator.iron_god_calibration import remove_tree  # noqa: E402
 from project_orchestrator import iron_god_execution_status as execution_status  # noqa: E402
-from project_orchestrator.iron_god_local_model import default_ollama_model  # noqa: E402
+from project_orchestrator.iron_god_local_model import ModelCancelled, default_ollama_model  # noqa: E402
 from project_orchestrator.iron_god_temp import temp_dir  # noqa: E402
 from scripts.iron_god_canon_worker import (  # noqa: E402
     _git,
@@ -138,11 +138,22 @@ def planning_prompt(packet: dict[str, Any], brief: str) -> str:
     )
 
 
-def ollama_json(prompt: str, *, model: str | None = None, timeout: int = 1800) -> dict[str, Any]:
+def inference_authority_reason(check: Callable[[], None]) -> str | None:
+    """Adapt the authenticated packet check to the cancellable model door."""
+    try:
+        check()
+    except Exception:  # unavailable authority is not permission to continue inference
+        return "EXECUTION_AUTHORITY_REVOKED_OR_UNVERIFIED"
+    return None
+
+
+def ollama_json(prompt: str, *, model: str | None = None, timeout: int = 1800,
+                check: Callable[[], None] | None = None) -> dict[str, Any]:
     """A JSON reply from the shared guarded local door (3B unless a larger model is admitted right now)."""
     from project_orchestrator.iron_god_local_model import guarded_generate
 
-    reply = guarded_generate(prompt, requested=model, num_ctx=8192, num_predict=1200, json_mode=True, timeout=timeout)
+    reply = guarded_generate(prompt, requested=model, num_ctx=8192, num_predict=1200, json_mode=True, timeout=timeout,
+                             should_abort=(lambda: inference_authority_reason(check)) if check is not None else None)
     return json.loads(reply.get("response") or "{}")
 
 
@@ -418,7 +429,7 @@ def production_planner(worktree: Path, packet: dict[str, Any], check: Callable[[
                        feedback: str = "") -> dict[str, Any]:
     check()
     prompt = planning_prompt(packet, repository_brief(worktree, packet["base_sha"], packet["paths"]))
-    raw = ollama_json(prompt + ("\n\n" + feedback if feedback else ""), model=packet.get("planner_model"))
+    raw = ollama_json(prompt + ("\n\n" + feedback if feedback else ""), model=packet.get("planner_model"), check=check)
     check()
     return raw
 
@@ -1211,6 +1222,10 @@ def execute_product_packet(
             if "directed" not in handback:
                 return finish("ENVIRONMENT_FAILURE", "LOCAL_OLLAMA_REFUSED_BEFORE_FIRST_MODEL_REPLY")
             return finish("ENVIRONMENT_FAILURE", "DIRECTED_SLICE_FAILED_TO_RUN: LOCAL_OLLAMA_REFUSED_AFTER_MODEL_REPLY")
+        except ModelCancelled as exc:
+            if "EXECUTION_AUTHORITY_REVOKED" in str(exc):
+                return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_DURING_DIRECTED_SLICE")
+            return finish("ENVIRONMENT_FAILURE", f"DIRECTED_SLICE_CANCELLED: {str(exc)[:300]}")
         except RuntimeError as exc:
             if "EXECUTION_AUTHORITY_REVOKED" in str(exc):
                 return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_DURING_DIRECTED_SLICE")
@@ -1239,6 +1254,10 @@ def execute_product_packet(
             prefix = "BACKLOG_SLICE_INVALID" if approved else "PLAN_REJECTED"
             return finish("FAIL", f"{prefix}: {' | '.join(rejections)}"[:400])
         handback["plan_rejections"] = rejections
+    except ModelCancelled as exc:
+        if "EXECUTION_AUTHORITY_REVOKED" in str(exc):
+            return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_DURING_PLANNING")
+        return finish("ENVIRONMENT_FAILURE", f"PLANNER_CANCELLED: {str(exc)[:300]}")
     except RuntimeError as exc:
         if "EXECUTION_AUTHORITY_REVOKED" in str(exc):
             return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_DURING_PLANNING")
@@ -1511,7 +1530,8 @@ def production_generate(prompt: str, num_predict: int, check: Callable[[], None]
     check()
     try:
         reply = guarded_generate(prompt, requested=default_ollama_model(), num_ctx=DIRECT_NUM_CTX,
-                                 num_predict=num_predict, timeout=1800)
+                                 num_predict=num_predict, timeout=1800,
+                                 should_abort=lambda: inference_authority_reason(check))
     except ConnectionRefusedError as exc:
         # Only the configured Ollama request is in this try block: errors in
         # repository tests cannot masquerade as a pre-generation model outage.

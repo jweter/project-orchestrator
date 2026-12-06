@@ -128,9 +128,26 @@ class OllamaClient:
         conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
         try:
             conn.request(method, path, json.dumps(body) if body is not None else None, {"Content-Type": "application/json"})
-            return dict(json.loads(conn.getresponse().read().decode("utf-8") or "{}"))
+            return self._decode_response(conn.getresponse(), path)
         finally:
             conn.close()
+
+    @staticmethod
+    def _decode_response(response: http.client.HTTPResponse, path: str) -> dict[str, Any]:
+        # An HTTP error, proxy page or malformed reply is not evidence of
+        # an idle model server. In particular, /api/ps must fail closed.
+        raw = response.read()
+        if not 200 <= response.status < 300:
+            raise OSError(f"OLLAMA_HTTP_ERROR: {path} HTTP {response.status}")
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeError) as exc:
+            raise OSError(f"OLLAMA_INVALID_JSON: {path}") from exc
+        if not isinstance(payload, dict):
+            raise OSError(f"OLLAMA_INVALID_RESPONSE: {path}")
+        if payload.get("error"):
+            raise OSError("OLLAMA_ERROR: " + str(payload["error"])[:300])
+        return payload
 
     def generate(self, model: str, prompt: str, *, num_ctx: int, num_predict: int, keep_alive: str | int, timeout: float,
                  should_abort: Callable[[], str | None] | None = None, poll_s: float = 1.0,
@@ -150,9 +167,14 @@ class OllamaClient:
         def call() -> None:
             try:
                 conn.request("POST", "/api/generate", body, {"Content-Type": "application/json"})
-                outcome["reply"] = json.loads(conn.getresponse().read().decode("utf-8"))
+                reply = self._decode_response(conn.getresponse(), "/api/generate")
+                if not isinstance(reply.get("response"), str):
+                    raise OSError("OLLAMA_INVALID_RESPONSE: /api/generate missing response text")
+                outcome["reply"] = reply
             except Exception as exc:  # noqa: BLE001 - handed back to the caller as a model failure
                 outcome["error"] = exc
+            finally:
+                conn.close()
 
         worker = threading.Thread(target=call, daemon=True)
         worker.start()
@@ -165,10 +187,7 @@ class OllamaClient:
                 raise ModelCancelled(reason)
         if "error" in outcome:
             raise outcome["error"]
-        reply = dict(outcome["reply"])
-        if reply.get("error"):  # the server answered with an error body (e.g. runtime missing): never mistake it for an empty reply
-            raise OSError("OLLAMA_ERROR: " + str(reply["error"])[:300])
-        return reply
+        return dict(outcome["reply"])
 
     @staticmethod
     def cancel(conn: http.client.HTTPConnection) -> None:
@@ -181,7 +200,13 @@ class OllamaClient:
         conn.close()
 
     def loaded(self) -> list[str]:
-        return [str(m.get("name")) for m in self._request("GET", "/api/ps").get("models") or []]
+        models = self._request("GET", "/api/ps").get("models")
+        if not isinstance(models, list) or any(
+            not isinstance(model, dict) or not isinstance(model.get("name"), str) or not model["name"].strip()
+            for model in models
+        ):
+            raise OSError("OLLAMA_INVALID_RESPONSE: /api/ps missing valid models list")
+        return [model["name"] for model in models]
 
     def unload(self, model: str, *, wait_s: float = 30.0, poll_s: float = 0.5) -> bool:
         """Ask the server to drop the model and confirm it is gone; True once it no longer appears as loaded."""
