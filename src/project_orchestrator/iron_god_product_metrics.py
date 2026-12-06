@@ -54,7 +54,7 @@ STAGES = {"planning", "implementation", "targeted_checks", "change_gates", "form
 
 
 def _duration(value: Any) -> bool:
-    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    return type(value) in (int, float) and 0 <= value <= 7 * 24 * 3600 and math.isfinite(value)
 
 
 def _safe_id(value: Any) -> bool:
@@ -168,8 +168,9 @@ def compute(state_root: Path, release_repo: Path) -> dict[str, Any]:
             "basis": "historical_measured_worker_wall_time_only_not_capacity_qualification",
             "measured_turns": len(measured), "unmeasured_turns": total_turns - len(measured),
             "verified_accepted_measured_turns": measured_accepted,
-            "total_measured_seconds": round(seconds, 3),
-            "unattributed_seconds": round(max(0.0, seconds - sum(stage_totals.values())), 3),
+            "total_measured_seconds": round(seconds, 3) if measured else None,
+            "unattributed_seconds": (round(max(0.0, seconds - sum(stage_totals.values())), 3)
+                                     if measured else None),
             "stages": stage_report,
             "activation_authorized": False,
         },

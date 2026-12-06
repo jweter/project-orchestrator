@@ -46,6 +46,7 @@ def test_metrics_use_only_verified_exact_candidates_and_measured_cohort(tmp_path
 
 @pytest.mark.parametrize("change", [
     {"elapsed_seconds": -1}, {"elapsed_seconds": float("nan")}, {"elapsed_seconds": True},
+    {"elapsed_seconds": 10**500},
     {"elapsed_seconds": 1}, {"stage_calls": {"implementation": 0}},
     {"stage_seconds": {"fake": 10}}, {"clock": "wall_clock"}, {"schema_version": 99},
 ])
@@ -54,3 +55,13 @@ def test_invalid_stage_evidence_is_unknown_not_zero(change):
     timing = {"schema_version": 1, "clock": "monotonic_worker_wall", "elapsed_seconds": 12,
               "stage_seconds": {"implementation": 10}, "stage_calls": {"implementation": 1}}
     assert metrics._timings({**packet, "stage_measurements": {**timing, **change}}, packet) is None
+
+def test_no_instrumented_turns_are_unknown_not_zero_elapsed(tmp_path, monkeypatch):
+    write(tmp_path / "iron-god-products" / "handbacks" / "old.json", {"status": "PASS"})
+    monkeypatch.setattr(metrics.backlog, "load_backlog", lambda _: ([], {}))
+    monkeypatch.setattr(metrics.backlog, "load_state", lambda _: {"items": {}})
+    report = metrics.compute(tmp_path, tmp_path)
+    assert report["worker_stage_measurements"]["measured_turns"] == 0
+    assert report["worker_stage_measurements"]["total_measured_seconds"] is None
+    assert report["worker_stage_measurements"]["unattributed_seconds"] is None
+    assert report["worker_minutes_per_accepted_slice"] is None
