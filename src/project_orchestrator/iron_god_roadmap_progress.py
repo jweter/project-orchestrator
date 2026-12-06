@@ -519,11 +519,19 @@ def record_progress(lane_root: Path, state_root: Path, repository: str, clone: P
         if prior["stage"] == "PUBLISHED":
             return {"status": "ALREADY_OPEN", "branch": branch, "pr": prior.get("pr")}
         return {"status": "BLOCKED", "reason": prior.get("reason", "PRIOR_ATTEMPT_FAILED"), "branch": branch}
-    shown = _git(clone, "show", f"{head}:{source}")
+    # Read the authoritative blob as bytes: Windows locale decoding and
+    # universal newline conversion can corrupt a valid graph or unrelated formatting.
+    shown = subprocess.run(["git", "-C", str(clone), "show", f"{head}:{source}"],
+                           capture_output=True, check=False, timeout=300)
     if shown.returncode != 0:
         return {"status": "BLOCKED", "reason": "GRAPH_FILE_UNAVAILABLE"}
     try:
-        text = apply_completions(shown.stdout, completions)
+        original = shown.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return {"status": "BLOCKED", "reason": "GRAPH_FILE_INVALID_UTF8"}
+    bom = "\ufeff" if original.startswith("\ufeff") else ""
+    try:
+        text = bom + apply_completions(original.removeprefix(bom), completions)
     except ProgressRefused as exc:
         return {"status": "BLOCKED", "reason": str(exc)}
     used, tree, detail = provision_worktree(clone, workspace, branch, head)
