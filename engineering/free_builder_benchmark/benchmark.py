@@ -10,12 +10,12 @@ import argparse
 import ctypes
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.request
 
 CANDIDATES = (
     ("restricted-patch", "builtin", "Local Ollama JSON -> allowlisted file writer"),
@@ -135,7 +135,7 @@ def live_supervisor() -> bool:
         return True  # missing, malformed, inaccessible or unknown is not stopped
 
 
-def quiescence_verified() -> bool:
+def quiescence_verified(lease_id: str | None = None) -> bool:
     """Read the existing authority and lease records; never issue grants."""
     if live_supervisor():
         return False
@@ -148,11 +148,19 @@ def quiescence_verified() -> bool:
         lease_root = Path(os.environ.get("EXPONENTIAL_ENGINE_STATE", Path.home() / ".exponential-engine" / "state"))
         pool = _read_object(lease_root / "runtime-leases.json")
         running, capacities = pool.get("running"), pool.get("capacities")
-        return (pool.get("schema_version") == 2 and pool.get("leases") == []
+        from project_orchestrator.runtime_leases import BENCHMARK_WORKER_ID
+
+        leases = pool.get("leases")
+        owned = (isinstance(leases, list) and len(leases) == 1
+                 and isinstance(leases[0], dict) and leases[0].get("worker_id") == BENCHMARK_WORKER_ID
+                 and leases[0].get("runtime_id") == "resource:ollama"
+                 and leases[0].get("lease_id") == lease_id and leases[0].get("owner_pid") == os.getpid())
+        return (pool.get("schema_version") == 2 and (leases == [] if lease_id is None else owned)
                 and isinstance(running, dict) and isinstance(capacities, dict)
                 and {"resource:ollama", "native-windows", "laptop-actor", "resource:unreal"} <= set(capacities)
                 and set(running) == set(capacities)
-                and all(type(v) is int and v == 0 for v in running.values())
+                and all(type(v) is int and v == int(lease_id is not None and k == "resource:ollama")
+                        for k, v in running.items())
                 and all(type(v) is int and v > 0 for v in capacities.values()))
     except Exception:
         return False
@@ -276,40 +284,115 @@ def verify(destination: Path) -> dict:
     return outcome
 
 
-def local_ollama_proposal(model: str, *, isolated_session_confirmed: bool = False) -> str:
+def _pinned_lease_contract_verified() -> bool:
+    """Do not acquire a protected lease against an older installed runtime."""
+    try:
+        state = Path(os.environ["LOCALAPPDATA"]) / "ExponentialEngine" / "flow-state"
+        pin = _read_object(state / "supervisor-pinned-release.json")
+        sha = pin["accepted_sha"]
+        repo = Path(pin["accepted_repo"])
+        source = Path(__file__).resolve().parents[2] / "src/project_orchestrator/runtime_leases.py"
+        relative = "src/project_orchestrator/runtime_leases.py"
+        if (pin.get("enabled") is not True or not re.fullmatch(r"[0-9a-f]{40}", sha)
+                or not Path(pin["receipt_path"]).is_file()
+                or _git(repo, "rev-parse", "HEAD") != sha
+                or _git(repo, "status", "--porcelain", "--", relative)):
+            return False
+        return (repo / relative).read_text(encoding="utf-8") == source.read_text(encoding="utf-8")
+    except Exception:
+        return False
+
+
+def _model_digest(client, model: str) -> str:
+    models = client._request("GET", "/api/tags", timeout=3.0).get("models")
+    if not isinstance(models, list):
+        raise RuntimeError("BENCHMARK_MODEL_INVENTORY_INVALID")
+    matches = [m for m in models if isinstance(m, dict) and m.get("name") == model]
+    if len(matches) != 1 or not isinstance(matches[0].get("digest"), str):
+        raise RuntimeError("BENCHMARK_MODEL_NOT_INSTALLED")
+    return matches[0]["digest"]
+
+
+def local_ollama_proposal(model: str, *, isolated_session_confirmed: bool = False,
+                          model_digest: str | None = None) -> str:
     if live_supervisor():
-        raise RuntimeError(
-            "Iron God supervisor is active; decline competing local-model inference"
-        )
+        raise RuntimeError("Iron God supervisor is active; decline competing local-model inference")
     if memory_gib() < 3.0:
         raise RuntimeError("Below 3-GiB available-RAM admission floor")
     if not isolated_session_confirmed or not quiescence_verified():
         raise RuntimeError("Isolated owner-held session and empty runtime leases must be verified")
-    payload = {
-        "model": model,
-        "stream": False,
-        "format": "json",
-        "keep_alive": "0s",
-        "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 1600},
-        "messages": [
-            {
-                "role": "system",
-                "content": "You are a precise Python developer. Reply with JSON only.",
-            },
-            {"role": "user", "content": TASK + "\nExisting file:\n" + BASELINE},
-        ],
-    }
-    req = urllib.request.Request(
-        "http://127.0.0.1:11434/api/chat",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=420) as response:
-        result = json.load(response)
-    if not quiescence_verified():
-        raise RuntimeError("Quiescence changed during inference; discard proposal")
-    return result["message"]["content"]
+    if not _pinned_lease_contract_verified():
+        raise RuntimeError("Installed release lacks the matching benchmark lease contract")
+    if (not isinstance(model_digest, str) or not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", model_digest)
+            or not re.fullmatch(r"[a-zA-Z0-9_.-]+:[a-zA-Z0-9_.-]+", model)):
+        raise RuntimeError("Exact local model tag and digest required")
+    from project_orchestrator.iron_god_canon_lane import default_lease_pool
+    from project_orchestrator.runtime_leases import BENCHMARK_WORKER_ID
+    from project_orchestrator.iron_god_local_model import OllamaClient, guarded_generate
+
+    pool = default_lease_pool()
+    lease = pool.acquire("resource:ollama", BENCHMARK_WORKER_ID)
+    dispatched = False
+    terminal = False
+    unloaded = False
+    safe_to_release = False
+
+    def abort() -> str | None:
+        try:
+            pool.assert_fence(BENCHMARK_WORKER_ID, lease.lease_id)
+            if not quiescence_verified(lease.lease_id) or not _pinned_lease_contract_verified():
+                return "BENCHMARK_AUTHORITY_OR_QUIESCENCE_CHANGED"
+            if memory_gib() < 3.0:
+                return "BENCHMARK_MEMORY_FLOOR"
+        except Exception:
+            return "BENCHMARK_FENCE_UNVERIFIED"
+        return None
+
+    def check() -> None:
+        if reason := abort():
+            raise RuntimeError(reason)
+
+    class Client(OllamaClient):
+        def generate(self, name, prompt, **kwargs):
+            nonlocal dispatched, terminal
+            check()
+            if name != model or _model_digest(self, model) != model_digest:
+                raise RuntimeError("BENCHMARK_MODEL_IDENTITY_CHANGED")
+            dispatched = True
+            reply = super().generate(name, prompt, **kwargs)
+            terminal = reply.get("done") is True and reply.get("model") == model
+            return reply
+
+        def unload(self, name, **kwargs):
+            nonlocal unloaded
+            if name != model:
+                raise RuntimeError("BENCHMARK_UNRELATED_MODEL_RESIDENT")
+            unloaded = super().unload(name, **kwargs)
+            return unloaded
+
+    try:
+        check()
+        client = Client(host="127.0.0.1", port=11434)
+        if client.loaded() != [] or _model_digest(client, model) != model_digest:
+            raise RuntimeError("BENCHMARK_IDLE_OR_MODEL_IDENTITY_UNVERIFIED")
+        reply = guarded_generate(
+            "You are a precise Python developer. Reply with JSON only.\n" + TASK + "\nExisting file:\n" + BASELINE,
+            requested=model, num_ctx=4096, num_predict=1600, json_mode=True,
+            timeout=420, wait_s=0, temperature=0.0, client=client, should_abort=abort)
+        if not (terminal and unloaded and client.loaded() == [] and _model_digest(client, model) == model_digest):
+            raise RuntimeError("BENCHMARK_TERMINAL_EVIDENCE_UNVERIFIED")
+        safe_to_release = True
+        check()
+        return reply["response"]
+    finally:
+        # A cancelled or lost HTTP response is not server completion proof.
+        # The durable protected lease survives client exit in the new release.
+        if not dispatched or safe_to_release:
+            if not pool.release(BENCHMARK_WORKER_ID, lease.lease_id):
+                raise RuntimeError("BENCHMARK_LEASE_RELEASE_UNCONFIRMED")
+        else:
+            print("BENCHMARK_RECONCILIATION_REQUIRED: retained exact resource lease", file=sys.stderr)
+
 
 
 def candidate_executable(name: str, command: str) -> str | None:
@@ -339,6 +422,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--proposal", type=Path)
     parser.add_argument("--model", default="qwen2.5-coder:7b")
+    parser.add_argument("--model-digest", help="Exact installed model SHA-256 digest")
     parser.add_argument("--isolated-session-confirmed", action="store_true",
                         help="Explicitly approved, isolated, quiescent experiment; no concurrent workloads")
     args = parser.parse_args(argv)
@@ -382,7 +466,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--proposal is required for proposal-only local-patch")
         if args.proposal.exists():
             parser.error("refusing to overwrite proposal")
-        proposal = local_ollama_proposal(args.model, isolated_session_confirmed=args.isolated_session_confirmed)
+        proposal = local_ollama_proposal(args.model, isolated_session_confirmed=args.isolated_session_confirmed,
+                                         model_digest=args.model_digest)
         # Generated code is untrusted. Writing a proposal is not permission
         # to import or execute it on the host. Independent sandbox validation
         # is a separate step.

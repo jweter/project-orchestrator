@@ -511,3 +511,27 @@ def test_unknown_lock_owner_is_not_reclaimed(tmp_path):
     with pytest.raises(RuntimeError,match="RUNTIME_LEASE_LOCK_TIMEOUT"):
         with pool._locked(timeout=0.03): pass
     assert lock.read_bytes()==before
+
+def test_benchmark_lease_survives_dead_client_and_all_recovery_paths(tmp_path):
+    from project_orchestrator.runtime_leases import BENCHMARK_WORKER_ID
+    caps = {"resource:ollama": 1, "native-windows": 2}
+    live = {10, 20}
+    state = tmp_path / "leases.json"
+    pool = RuntimeLeasePool(caps, state, lambda pid: f"fp:{pid}", lambda pid: pid in live)
+    benchmark = pool.acquire("resource:ollama", BENCHMARK_WORKER_ID, owner_pid=10)
+    parent, _ = pool.acquire_worker("native-windows", "parent", (), owner_pid=20)
+    live.remove(10)
+    pool = RuntimeLeasePool(caps, state, lambda pid: f"fp:{pid}", lambda pid: pid in live)
+    assert pool.recover_stale() == []
+    for operation in (
+        lambda: pool.acquire("resource:ollama", "production", owner_pid=20),
+        lambda: pool.acquire_worker("native-windows", "production", ("resource:ollama",), owner_pid=20),
+        lambda: pool.transition_resources("parent", parent.lease_id, {}, ("resource:ollama",)),
+    ):
+        with pytest.raises(RuntimeError, match="RUNTIME_SATURATED"):
+            operation()
+    assert pool.reconcile_owned_workers(set(), owner_pid=10) == []
+    assert pool.running("resource:ollama") == 1
+    assert not pool.release(BENCHMARK_WORKER_ID, "wrong-fence")
+    assert pool.release(BENCHMARK_WORKER_ID, benchmark.lease_id)
+    assert pool.acquire("resource:ollama", "production", owner_pid=20)

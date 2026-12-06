@@ -44,16 +44,23 @@ python -m unittest discover -s tests -p test_free_builder_benchmark.py -v
 python engineering/free_builder_benchmark/benchmark.py prepare --workspace C:\Temp\iron-god-benchmark-task
 # Only in a separately approved isolated session, with explicit owner hold,
 # positive stopped-supervisor evidence, empty runtime leases and RAM >= 3 GiB:
-python engineering/free_builder_benchmark/benchmark.py local-patch --workspace C:\Temp\iron-god-benchmark-task --model qwen2.5-coder:7b --proposal C:\Temp\iron-god-proposal.json --isolated-session-confirmed
+python engineering/free_builder_benchmark/benchmark.py local-patch --workspace C:\Temp\iron-god-benchmark-task --model qwen2.5-coder:7b --model-digest EXACT_INSTALLED_SHA256 --proposal C:\Temp\iron-god-proposal.json --isolated-session-confirmed
 ```
 
 `local-patch` writes a proposal only, not executable source. It requires
 explicit isolated-session confirmation, positive stopped-supervisor evidence,
 owner hold, empty existing runtime leases and at least 3 GiB of available RAM.
-Missing or uncertain records fail closed. Quiescence is rechecked after generation.
-Do not execute untrusted proposals outside an approved OS sandbox. These
-checks are admission safeguards, not continuous cancellation or sandbox
-guarantees; do not change owner control or start another workload during a run.
+Missing or uncertain records fail closed. Require an exact installed model
+digest and a pinned release containing the matching lease contract. The existing
+resource:ollama lease and guarded inference/model slot protect the run, with
+ongoing owner/quiescence, fence and memory checks. A lost/cancelled response
+or unverified unload retains the exact benchmark lease even after client death;
+do not manually remove it without independently verified server termination
+and an approved reconciliation procedure. Normal production recovery must not
+reclaim this special lease by PID or age alone. No execution until the matching
+release is installed and the isolated session is authorized. Do not execute
+untrusted proposals outside an approved OS sandbox. No real multi-request
+qualification is established by these admission and simulated cancellation tests.
 
 ## Sequential candidate qualification
 
