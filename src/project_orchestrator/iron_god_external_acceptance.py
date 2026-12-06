@@ -241,3 +241,23 @@ def verify_native(checkout: Path, scratch: Path, packet: dict[str, Any], handbac
             "owner_test_source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
             "repository_targeted_verified": True, "owner_examples_verified": initial["example_count"],
             "native_returncode": 0, "remote_review_verified": False}
+
+def binding(packet: dict[str, Any], handback: dict[str, Any], publication: dict[str, Any]) -> str:
+    """Bind the immutable recovery inputs; polling metadata is deliberately excluded."""
+    data = [packet, handback, publication.get("repository"), publication.get("pr"),
+            publication.get("head_sha"), publication.get("external_merge_observed")]
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
+
+
+def receipt_path(lane, packet_id: str) -> Path:
+    _require(re.fullmatch(r"[A-Za-z0-9_.-]{1,160}", packet_id) is not None,
+             "INVALID_PACKET_ID")
+    return lane.reports / f"{packet_id}-external-native-acceptance.json"
+
+
+def make_receipt(evidence: dict[str, Any], packet: dict[str, Any], handback: dict[str, Any],
+                 publication: dict[str, Any], *, release_sha: str, generation: int,
+                 supervisor_id: str, now: str) -> dict[str, Any]:
+    return {**evidence, "schema_version": 1, "input_sha256": binding(packet, handback, publication),
+            "release_sha": release_sha, "owner_generation": generation,
+            "supervisor_instance_id": supervisor_id, "verified_at_utc": now}
