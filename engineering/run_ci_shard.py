@@ -10,7 +10,10 @@ import time
 
 import pytest
 
-from engineering.ci_experiment_context import capture_context, run_identity, summarize_context
+if __package__:
+    from .ci_experiment_context import capture_context, run_identity, summarize_context
+else:
+    from ci_experiment_context import capture_context, run_identity, summarize_context
 
 
 def load_profile(path: Path | None) -> dict[str, dict[str, int]]:
