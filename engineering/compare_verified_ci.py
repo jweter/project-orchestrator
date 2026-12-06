@@ -85,7 +85,8 @@ def inspect_run(transport, downloader, run_id, head, base, attempt=1):
     if observed != replay["context"]["tracked_test_inputs_sha256"]:
         raise ValueError("tracked test input digest disagrees with GitHub tree")
     # The supplied exact base is not itself proof of independent approval.
-    harness_matches = _harness(actual) == _harness(control)
+    actual_harness = _harness(actual)
+    harness_matches = HARNESS <= control.keys() and actual_harness == _harness(control)
     inputs_match = observed == input_digest(control)
     context = replay["context"]
     return {**replay, "tracked_inputs_verified": True,
