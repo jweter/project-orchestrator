@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
+import re
 from typing import Any
 
+from .evidence_collector import COLLECTIBLE_REPOSITORIES
+from .github_evidence import Transport
 from .learning import validate_memory
 from .timeseries import validate_store
 
 _ALLOWED_FRICTION = {
     "repeat_ci_failure",
+    "ci_latency",
     "repeat_preflight_failure",
     "branch_reconciliation_friction",
     "stale_branch_accumulation",
@@ -108,6 +113,7 @@ def build_self_improvement_proposals(
 def _friction_tokens(friction_type: str) -> tuple[str, ...]:
     mapping = {
         "repeat_ci_failure": ("ci", "failure", "regression"),
+        "ci_latency": ("ci", "test", "timing", "latency"),
         "repeat_preflight_failure": ("preflight", "format", "lint"),
         "branch_reconciliation_friction": ("branch", "reconcile", "stale"),
         "stale_branch_accumulation": ("branch", "stale", "cleanup"),
@@ -121,6 +127,12 @@ def _friction_tokens(friction_type: str) -> tuple[str, ...]:
 
 def _mechanism_for(friction_type: str) -> tuple[str, list[str]]:
     mechanisms = {
+        "ci_latency": (
+            "profile the longest successful CI critical path and propose a bounded workload optimization",
+            ["collect exact-run job timings", "compare 3–5 matched baseline and candidate trials",
+             "retain complete test coverage and every required gate", "measure elapsed time and total runner minutes",
+             "independently review the exact candidate head"],
+        ),
         "repeat_ci_failure": (
             "promote the recurring verified failure class into earlier repository-native regression prevention",
             ["reproduce the failure class", "add earlier deterministic detection/protection", "prove targeted regression coverage", "run full exact-head preflight and fresh PR CI"],
@@ -160,6 +172,7 @@ def _mechanism_for(friction_type: str) -> tuple[str, list[str]]:
 def _capability_unlock(friction_type: str) -> str:
     return {
         "repeat_ci_failure": "fewer repeated repair cycles for the same known failure class",
+        "ci_latency": "shorter verified development cycles without weakened checks",
         "repeat_preflight_failure": "earlier prevention before PR creation",
         "branch_reconciliation_friction": "more stale engineering capital recovered safely",
         "stale_branch_accumulation": "cleaner branch inventory without deleting valuable work",
@@ -194,3 +207,112 @@ def _measured_metric_summary(store: dict[str, Any]) -> dict[str, Any]:
         "unknown_metric_entries": unknown,
         "insufficient_metric_entries": insufficient,
     }
+
+
+def _utc(value: Any) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError("missing CI timestamp")
+    result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if result.utcoffset() is None:
+        raise ValueError("CI timestamp must include timezone")
+    return result.astimezone(timezone.utc)
+
+
+def collect_ci_latency_events(
+    transport: Transport, repository: str, run_ids: list[int], *,
+    target_seconds: int = 300, now: datetime | None = None,
+) -> dict[str, Any]:
+    """Observe recent successful CI attempts from GitHub; never authorize work.
+
+    Recurrence is distinct run IDs, not retries or repeated polling. Job spans
+    are observed elapsed/billed-time proxies, not a causal attribution or ROI.
+    A completed run is not proof of matched experimental conditions.
+    """
+    if repository not in COLLECTIBLE_REPOSITORIES:
+        raise ValueError("repository outside the registered portfolio")
+    if (type(target_seconds) is not int or target_seconds <= 0
+            or not 1 <= len(run_ids) <= 20
+            or any(type(run_id) is not int or run_id <= 0 for run_id in run_ids)):
+        raise ValueError("positive target and 1–20 positive run IDs required")
+    as_of = now if now is not None else datetime.now(timezone.utc)
+    if as_of.utcoffset() is None:
+        raise ValueError("observation time must include timezone")
+    events = []
+    observations = []
+    root = f"/repos/{repository}/actions/runs"
+    for run_id in sorted(set(run_ids)):
+        path = f"{root}/{run_id}"
+        run = transport.get_json(path)
+        if (not isinstance(run, dict) or run.get("id") != run_id
+                or (run.get("repository") or {}).get("full_name") != repository
+                or run.get("event") != "pull_request" or run.get("name") != "CI"
+                or run.get("status") != "completed" or run.get("conclusion") != "success"
+                or not re.fullmatch(r"[0-9a-f]{40}", str(run.get("head_sha", "")))
+                or type(run.get("run_attempt")) is not int or run["run_attempt"] < 1):
+            observations.append({"run_id": run_id, "state": "UNVERIFIED_RUN"})
+            continue
+        try:
+            start, end = _utc(run.get("run_started_at")), _utc(run.get("updated_at"))
+        except (ValueError, TypeError):
+            observations.append({"run_id": run_id, "state": "UNVERIFIED_TIMESTAMPS"})
+            continue
+        if not as_of - timedelta(days=7) <= end <= as_of or start >= end:
+            observations.append({"run_id": run_id, "state": "STALE_OR_INVALID_RUN"})
+            continue
+        attempt = run["run_attempt"]
+        jobs_payload = transport.get_json(f"{path}/attempts/{attempt}/jobs?per_page=100")
+        jobs = jobs_payload.get("jobs") if isinstance(jobs_payload, dict) else None
+        if (not isinstance(jobs, list) or not jobs
+                or jobs_payload.get("total_count") != len(jobs)):
+            observations.append({"run_id": run_id, "state": "INCOMPLETE_JOB_EVIDENCE"})
+            continue
+        durations = []
+        job_ids = set()
+        valid = True
+        for job in jobs:
+            if (not isinstance(job, dict) or job.get("run_id") != run_id
+                    or job.get("run_attempt") != attempt
+                    or type(job.get("id")) is not int or job["id"] in job_ids
+                    or job.get("head_sha") != run["head_sha"]
+                    or job.get("status") != "completed" or job.get("conclusion") != "success"
+                    or not isinstance(job.get("name"), str)):
+                valid = False
+                break
+            try:
+                job_start, job_end = _utc(job.get("started_at")), _utc(job.get("completed_at"))
+            except (ValueError, TypeError):
+                valid = False
+                break
+            if not start <= job_start <= job_end <= end:
+                valid = False
+                break
+            job_ids.add(job["id"])
+            durations.append({"name": job["name"], "seconds": (job_end - job_start).total_seconds()})
+        if not valid:
+            observations.append({"run_id": run_id, "state": "UNVERIFIED_JOB_EVIDENCE"})
+            continue
+        seconds = (end - start).total_seconds()
+        ref = f"https://github.com/{repository}/actions/runs/{run_id}/attempts/{attempt}"
+        longest = max(durations, key=lambda row: (row["seconds"], row["name"]))
+        observations.append({"run_id": run_id, "state": "MEASURED", "head_sha": run["head_sha"],
+                             "evidence_ref": ref, "elapsed_seconds": seconds,
+                             "total_job_seconds": sum(row["seconds"] for row in durations),
+                             "longest_job": longest, "over_target_seconds": max(0, seconds - target_seconds)})
+        if seconds > target_seconds:
+            events.append({"repository": repository, "friction_type": "ci_latency",
+                           "evidence_ref": ref, "evidence_state": "VERIFIED",
+                           "summary": f"successful CI exceeded {target_seconds}s target"})
+    return {"observations": observations, "friction_events": events,
+            "target_seconds": target_seconds, "authority": "OBSERVATION_ONLY"}
+
+
+def build_fix_it_ci_plan(
+    memory: dict[str, Any], store: dict[str, Any], transport: Transport,
+    repository: str, run_ids: list[int], *, target_seconds: int = 300,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    observed = collect_ci_latency_events(transport, repository, run_ids,
+                                         target_seconds=target_seconds, now=now)
+    plan = build_self_improvement_proposals(memory, store, observed["friction_events"])
+    return {"fix_it_stage": "DESIGN" if plan["proposal_count"] else "OBSERVE",
+            "ci_evidence": observed, **plan}
