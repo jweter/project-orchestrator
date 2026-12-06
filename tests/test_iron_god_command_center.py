@@ -358,3 +358,21 @@ def test_a_build_paused_by_an_owner_takeover_is_explained_in_plain_english(tmp_p
     write(root / cc.LANE / "lane-status.json", {"status": "PARKED", "repository": "jweter/knowledge-engine-core", "observed_at_utc": RECENT})
     assert snap(root)["work"]["text"] == "The last build was paused and is waiting to resume"
 
+
+
+def test_external_recovery_does_not_count_as_autonomous_delivery(tmp_path):
+    root = engine_state(tmp_path, merged_recently=False)
+    path = root / cc.LANE / "publications.json"
+    data = json.loads(path.read_text())
+    data["items"]["p-recovered"] = {
+        "state": "MERGED", "repository": "jweter/knowledge-engine-ai",
+        "pr": {"number": 198, "url": "https://x/198"},
+        "merged_at_utc": RECENT, "merged_sha": "c"*40,
+        "external_merge_revalidated": True, "external_revalidated_at_utc": NOW.isoformat(),
+    }
+    write(path, data)
+    progress = snap(root)["progress"]
+    assert progress["verified_in_window"] == 0
+    assert [item["pr"] for item in progress["verified_deliveries"]] == [571]
+    assert progress["external_revalidated_deliveries"][0]["evidence"] == "EXTERNAL_REVALIDATED"
+    assert progress["merged_by_repo"].get("knowledge-engine-ai", 0) == 0
