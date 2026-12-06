@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -97,3 +98,36 @@ def test_real_two_worker_qualification_preserves_full_reference(tmp_path, monkey
     assert trial["outcomes_sha256"] == result["outcomes_sha256"]
     assert trial["end_to_end_seconds"] >= trial["elapsed_seconds"]
     assert not (tmp_path / "trial" / "c").exists()
+
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows desktop preflight import path")
+def test_direct_preflight_without_parent_pythonpath(tmp_path):
+    script = """
+import runpy
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+ns = runpy.run_path(str(root / "engineering/preflight.py"))
+original = dict(ns["checks"])["tests"]
+before = sys.path[:]
+# Force the unqualified path even after a future activation change.
+sys.path.insert(0, str(root))
+from engineering import local_preflight_config
+local_preflight_config.QUALIFIED_CONFIG = None
+sys.path[:] = before
+assert ns["qualified_test_argv"]("tests", original, "a" * 40) == original
+assert "engineering.local_preflight_benchmark" not in sys.modules
+assert sys.path == before
+# The opt-in path must also import the checkout's src-layout dependencies.
+local_preflight_config.QUALIFIED_CONFIG = {}
+assert ns["qualified_test_argv"]("tests", original, "a" * 40) == original
+assert Path(sys.modules["project_orchestrator"].__file__).resolve().is_relative_to(root / "src")
+assert sys.path == before
+"""
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", script, str(qualification.ROOT)],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr

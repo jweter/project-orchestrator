@@ -302,13 +302,19 @@ def qualified_test_argv(name: str, argv: list[str], head: str) -> list[str]:
     # Direct desktop invocation executes this file rather than a module.
     # Make the exact checkout importable, then keep the normal sequential
     # command unless a separately reviewed local configuration matches.
-    sys.path.insert(0, str(ROOT))
+    original_path = sys.path[:]
+    sys.path[:0] = [str(ROOT), str(SRC)]
     try:
-        from engineering.local_preflight_benchmark import QUALIFIED_CONFIG, native_command
+        from engineering.local_preflight_config import QUALIFIED_CONFIG
+
+        if QUALIFIED_CONFIG is None:
+            return argv
+        from engineering.local_preflight_benchmark import native_command
+
         scratch = Path(tempfile.gettempdir()) / ("igp-" + uuid.uuid4().hex[:8])
         return native_command(ROOT, head, argv, scratch, TEST_CHECK_TIMEOUT_SECONDS, QUALIFIED_CONFIG)
     finally:
-        sys.path.pop(0)
+        sys.path[:] = original_path
 
 
 def run_check_with_progress(name: str, argv: list[str], index: int, total: int) -> dict:
