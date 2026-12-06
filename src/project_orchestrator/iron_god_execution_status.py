@@ -83,6 +83,31 @@ class Trace:
     def __init__(self, directory: Path | None, **context: Any) -> None:
         self.directory, self.context = directory, context
         self.started = time.time()
+        self.monotonic_started = time.perf_counter()
+        self.stage_seconds: dict[str, float] = {}
+        self.stage_calls: dict[str, int] = {}
+
+    def measure(self, stage: str, function: Callable[..., Any]) -> Callable[..., Any]:
+        """Measure elapsed wall time for a synchronous stage, including failures.
+
+        Stages are non-overlapping worker operations, not model compute time or
+        CPU utilization. Missing stages are omitted rather than assumed free.
+        """
+        def measured(*args: Any, **kwargs: Any) -> Any:
+            start = time.perf_counter()
+            try:
+                return function(*args, **kwargs)
+            finally:
+                self.stage_seconds[stage] = self.stage_seconds.get(stage, 0.0) + max(
+                    0.0, time.perf_counter() - start)
+                self.stage_calls[stage] = self.stage_calls.get(stage, 0) + 1
+        return measured
+
+    def measurements(self) -> dict[str, Any]:
+        elapsed = max(0.0, time.perf_counter() - self.monotonic_started)
+        return {"schema_version": 1, "clock": "monotonic_worker_wall",
+                "elapsed_seconds": elapsed,
+                "stage_seconds": dict(self.stage_seconds), "stage_calls": dict(self.stage_calls)}
 
     def phase(self, phase: str, detail: str = "") -> None:
         if phase not in PHASES:

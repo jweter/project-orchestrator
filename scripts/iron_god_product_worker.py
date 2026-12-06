@@ -1134,13 +1134,15 @@ def execute_product_packet(
     trace = execution_status.Trace(execution_status.dir_from_env(), packet_id=packet["packet_id"],
                                    repository=packet["repository"], model=default_ollama_model())
     trace.phase("PLANNING", "preparing the turn")  # each step below reports its phase the moment it starts
-    plan = trace.wrap("PLANNING", plan)
-    run_agent = trace.wrap("CODING", run_agent)
-    generate = trace.wrap("CODING", generate)
-    directed_tests = trace.wrap("TESTING", directed_tests)
-    gates = trace.wrap("VERIFYING", gates)
-    preflight = trace.wrap("VERIFYING", preflight)
-    format_files = trace.wrap("VERIFYING", format_files)
+    plan = trace.measure("planning", trace.wrap("PLANNING", plan))
+    run_agent = trace.measure("implementation", trace.wrap("CODING", run_agent))
+    generate = trace.measure("implementation", trace.wrap("CODING", generate or production_generate))
+    directed_tests = trace.measure("targeted_checks", trace.wrap("TESTING", directed_tests or directed_checks))
+    quick_checks = trace.measure("targeted_checks", trace.wrap("TESTING", slice_checks))
+    gates = trace.measure("change_gates", trace.wrap("VERIFYING", gates))
+    preflight = trace.measure("native_preflight_including_environment", trace.wrap("VERIFYING", preflight))
+    format_files = trace.measure("formatting", trace.wrap("VERIFYING", format_files))
+    rederive = trace.measure("example_rederivation", rederive or production_rederive)
     worktree = Path(packet["worktree"])
     base = packet["base_sha"]
     handback: dict[str, Any] = {
@@ -1156,7 +1158,8 @@ def execute_product_packet(
     def finish(status: str, summary: str) -> dict[str, Any]:
         head = _git(worktree, "rev-parse", "HEAD")
         handback.update(status=status, summary=summary, observed_at=_now(),
-                        head_sha=head.stdout.strip() if head.returncode == 0 else base)
+                        head_sha=head.stdout.strip() if head.returncode == 0 else base,
+                        stage_measurements=trace.measurements())
         trace.phase("IDLE", f"{status}: {summary[:160]}")
         return handback
 
@@ -1200,7 +1203,7 @@ def execute_product_packet(
         try:
             return execute_review_repair(packet, repair, worktree, base, handback, finish, authority=authority,
                                          check=check, run_agent=run_agent, gates=gates, preflight=preflight,
-                                         format_files=format_files)
+                                         format_files=format_files, quick_checks=quick_checks)
         except RuntimeError as exc:
             if "EXECUTION_AUTHORITY_REVOKED" in str(exc):
                 return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_DURING_REVIEW_REPAIR")
@@ -1300,7 +1303,7 @@ def execute_product_packet(
     foreign = stdlib_only_failure(worktree, module)
     if foreign:
         return finish("FAIL", f"STDLIB_GATE: {foreign}")
-    quick = slice_checks(worktree, module, test, check)
+    quick = quick_checks(worktree, module, test, check)
     if not quick["ok"]:
         # One bounded repair: the model sees the exact failing assertions and may change only the module.
         handback["first_test_failure"] = quick["output_tail"][-1500:]
@@ -1317,7 +1320,7 @@ def execute_product_packet(
         foreign = stdlib_only_failure(worktree, module)
         if foreign:
             return finish("FAIL", f"STDLIB_GATE: {foreign}")
-        quick = slice_checks(worktree, module, test, check)
+        quick = quick_checks(worktree, module, test, check)
         handback["repaired"] = True
     if not quick["ok"] and "pytest" in quick["command"] and not approved:
         # Only non-authoritative, self-planned examples may be reconsidered.
@@ -1326,7 +1329,7 @@ def execute_product_packet(
         if corrected:
             handback["adjudicated_examples"] = corrected
             (worktree / test).write_text(render_tests(slice_plan), encoding="utf-8")
-            quick = slice_checks(worktree, module, test, check)
+            quick = quick_checks(worktree, module, test, check)
     handback["verification"] = [quick]
     if not quick["ok"]:
         return finish("FAIL", "SLICE_TESTS_FAILED")
@@ -1365,7 +1368,8 @@ def execute_review_repair(packet: dict[str, Any], repair: dict[str, Any], worktr
                           run_agent: Callable[[Path, str, list[str], Callable[[], None]], Any],
                           gates: Callable[[Path, str, list[str]], str | None],
                           preflight: Callable[[Path, Callable[[], None], int], dict[str, Any]],
-                          format_files: Callable[[Path, list[str], Callable[[], None]], str]) -> dict[str, Any]:
+                          format_files: Callable[[Path, list[str], Callable[[], None]], str],
+                          quick_checks: Callable[..., dict[str, Any]] | None = None) -> dict[str, Any]:
     """One directed repair within the original approved module/test paths.
     Existing tests remain byte-identical as a prefix; new regression coverage is
     appended, then ordinary change gates and exact-head preflight still apply.
@@ -1404,7 +1408,7 @@ def execute_review_repair(packet: dict[str, Any], repair: dict[str, Any], worktr
             not re.search(r"(?m)^def test_[A-Za-z0-9_]+\s*\(", added_tests) or
             "assert" not in added_tests):
         return finish("REVIEW_REQUIRED", "REVIEW_REPAIR_MISSING_ADDITIVE_REGRESSION_TEST")
-    quick = slice_checks(worktree, module, test, check)
+    quick = (quick_checks or slice_checks)(worktree, module, test, check)
     handback["verification"] = [quick]
     if not quick["ok"]:
         return finish("FAIL", "REVIEW_REPAIR_TESTS_FAILED")
