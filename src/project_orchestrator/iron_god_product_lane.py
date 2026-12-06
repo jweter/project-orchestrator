@@ -1428,10 +1428,12 @@ def idle_diagnostics(lane: ProductLane, explained: list[dict[str, Any]], rejecte
     """
     try:
         requests = roadmap_refill.request_status(lane.root)
+        clarifications = roadmap_refill.current_clarifications(lane.root)
         atomic_json(lane.root / "eligibility.json", {
             "schema_version": 1, "observed_at_utc": _now(), "items": explained, "requests": requests,
-            "malformed_backlog_items": rejected})
+            "malformed_backlog_items": rejected, "roadmap_clarifications": clarifications})
         return {"eligibility_file": "eligibility.json", "exclusions": backlog.summarize_exclusions(explained),
+                "roadmap_clarification_count": len(clarifications),
                 # Historical request files are preserved, not treated as live
                 # missing-work blockers. An old missing-module error must not
                 # send the scheduler back to work already merged in GitHub.
