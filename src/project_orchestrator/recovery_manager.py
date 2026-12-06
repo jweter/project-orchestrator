@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -408,9 +409,12 @@ def quarantined_grants(state_root: Path) -> dict[str, dict]:
 
 
 def _git_text(repo_root: Path, *args: str) -> str | None:
-    completed = subprocess.run(
-        ["git", *args], cwd=repo_root, text=True, capture_output=True, check=False
-    )
+    try:
+        completed = subprocess.run(
+            ["git", *args], cwd=repo_root, text=True, capture_output=True, check=False, timeout=15
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     return completed.stdout if completed.returncode == 0 else None
 
 
@@ -437,14 +441,25 @@ def _verified_durable_preservation(record: dict, proof: dict) -> str | None:
     normalized_origin = origin.strip().replace("git@github.com:", "https://github.com/")
     if normalized_origin.endswith(".git"):
         normalized_origin = normalized_origin[:-4]
-    if not normalized_origin.endswith("/" + repository):
+    if normalized_origin != "https://github.com/" + repository:
+        return None
+    base = str(record.get("base_sha") or "")
+    if not all(re.fullmatch(r"[0-9a-f]{40}", sha) and sha != "0" * 40
+               for sha in (commit_hint, base)):
+        return None
+    branch_ref = "refs/heads/" + remote_ref.removeprefix("origin/")
+    if _git_text(repo_root, "check-ref-format", branch_ref) is None:
         return None
     commit = _git_text(repo_root, "rev-parse", f"{commit_hint}^{{commit}}")
     remote_commit = _git_text(repo_root, "rev-parse", remote_ref)
-    if not commit or not remote_commit or commit.strip() != remote_commit.strip():
+    if not commit or not remote_commit or commit.strip() != commit_hint or remote_commit.strip() != commit_hint:
         return None
-    commit = commit.strip()
-    base = str(record.get("base_sha") or "")
+    # A remote-tracking ref is only a cache. Require the live remote branch
+    # to still preserve exactly the reviewed bytes, not a stale local ref.
+    advertised = _git_text(repo_root, "ls-remote", "--exit-code", "--heads", "origin", branch_ref)
+    if advertised is None or advertised.splitlines() != [f"{commit_hint}\t{branch_ref}"]:
+        return None
+    commit = commit_hint
     diff = _git_text(repo_root, "diff", "--binary", base, commit)
     names = _git_text(repo_root, "diff", "--name-only", base, commit)
     if diff is None or names is None:
@@ -518,7 +533,18 @@ def terminalize_abandoned_preclaim_quarantines(
                 outcomes[grant_id] = "TERMINALIZED_DURABLY_PRESERVED_WORK"
                 changed = True
                 continue
-            if not result_status.startswith("BUILDER_EXITED_WITHOUT_CLAIM:"):
+            expired_unclaimed = result_status == "ISSUE_LEASE_EXPIRED_ISSUER_DEAD"
+            if not expired_unclaimed and not result_status.startswith("BUILDER_EXITED_WITHOUT_CLAIM:"):
+                continue
+            if expired_unclaimed and (
+                record.get("issuer_liveness") != "DEAD"
+                or any(key in record for key in (
+                    "claimed_at", "worker_pid", "worker_host", "process_start_fingerprint",
+                    "execution_stage", "base_sha", "pr_number", "remote_head_sha",
+                    "worker", "claim", "claim_nonce", "claim_token",
+                ))
+            ):
+                outcomes[grant_id] = "PRECLAIM_IDENTITY_UNVERIFIED"
                 continue
             if any((
                 record.get("repository"),
