@@ -2957,7 +2957,7 @@ def test_a_failed_git_pin_reinstall_reports_it_and_leaves_the_environment_marker
     with pytest.raises(RuntimeError, match="ENVIRONMENT_GIT_PIN_INSTALL_FAILED"):
         WORKER.repository_environment(worktree, lambda: None)
     assert len(calls) == 2
-    assert json.loads(marker.read_text(encoding="utf-8")) == {"lock_sha256": "stale"}  # not rewritten, so it is rebuilt next time
+    assert not marker.exists()  # failed repair must not retain any cache marker
     # and production_preflight turns the exception into a failed result with the reason, not a crash
     monkeypatch.setattr(WORKER, "release_builder_model", lambda: None, raising=False)
     result = WORKER.production_preflight(worktree, lambda: None, 60)
@@ -3197,3 +3197,64 @@ def test_corrupt_matching_poetry_cache_cannot_survive_failed_repair(env, monkeyp
     with pytest.raises(RuntimeError, match="ENVIRONMENT_INSTALL_FAILED"):
         WORKER.repository_environment(tree, lambda: None)
     assert not marker.exists()
+
+@pytest.mark.parametrize("failure", [None, "lock", "consistency", "revoked"])
+def test_uv_environment_check_is_read_only_and_checks_actual_interpreter(tmp_path, monkeypatch, failure):
+    calls = []
+    class Runtime:
+        def execute_supervised(self, request, check, interval):
+            calls.append(request.argv)
+            if failure == "revoked":
+                raise RuntimeError("EXECUTION_AUTHORITY_REVOKED")
+            rc = int((failure == "lock" and len(calls) == 1)
+                     or (failure == "consistency" and len(calls) == 2))
+            return types.SimpleNamespace(returncode=rc, stdout="", stderr="")
+    monkeypatch.setattr(WORKER, "NativeWindowsRuntime", Runtime)
+    if failure is None:
+        WORKER.verify_uv_environment(tmp_path, "py", {}, lambda: None)
+        assert calls == [("uv", "sync", "--locked", "--check", "--offline", "--inexact", "--no-install-project"),
+                         ("uv", "pip", "check", "--python", "py")]
+    else:
+        with pytest.raises(RuntimeError, match="EXECUTION_AUTHORITY_REVOKED" if failure == "revoked"
+                           else "ENVIRONMENT_UV_LOCK_VERIFICATION_FAILED"):
+            WORKER.verify_uv_environment(tmp_path, "py", {}, lambda: None)
+
+
+@pytest.mark.parametrize("failure", [None, "drift", "revoked", "stale_marker"])
+def test_uv_cache_requires_verified_lock_and_preserves_optional_packages(tmp_path, monkeypatch, failure):
+    import hashlib
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "uv.lock").write_text("version = 1", encoding="utf-8")
+    envdir = tmp_path / "env"
+    scripts = envdir / ("Scripts" if os.name == "nt" else "bin")
+    scripts.mkdir(parents=True)
+    (scripts / ("python.exe" if os.name == "nt" else "python")).touch()
+    marker = envdir / ".iron-god-env.json"
+    digest = hashlib.sha256(WORKER.ENV_RECIPE.encode() + (tree / "uv.lock").read_bytes()).hexdigest()
+    marker.write_text(json.dumps({"lock_sha256": "stale" if failure == "stale_marker" else digest}), encoding="utf-8")
+    checked, installs = [], []
+    def verify(*args):
+        checked.append(args)
+        if failure == "revoked":
+            raise RuntimeError("EXECUTION_AUTHORITY_REVOKED")
+        if failure == "drift" and len(checked) == 1:
+            raise RuntimeError("ENVIRONMENT_UV_LOCK_VERIFICATION_FAILED: drift")
+    class Runtime:
+        def execute_supervised(self, request, check, interval):
+            assert not marker.exists()
+            installs.append(request.argv)
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(WORKER, "verify_uv_environment", verify)
+    monkeypatch.setattr(WORKER, "NativeWindowsRuntime", Runtime)
+    if failure == "revoked":
+        with pytest.raises(RuntimeError, match="EXECUTION_AUTHORITY_REVOKED"):
+            WORKER.repository_environment(tree, lambda: None, environment_dir=envdir)
+        assert marker.exists() and not installs
+        return
+    result = WORKER.repository_environment(tree, lambda: None, environment_dir=envdir)
+    assert result["lock_verification"] == "SELECTED_UV_LOCK_AND_PIP_CHECK"
+    assert result["status"] == ("REUSED" if failure is None else "INSTALLED")
+    assert installs == ([] if failure is None else [("uv", "sync", "--locked", "--inexact")])
+    assert len(checked) == (2 if failure == "drift" else 1)
+    assert json.loads(marker.read_text())["lock_sha256"] == digest

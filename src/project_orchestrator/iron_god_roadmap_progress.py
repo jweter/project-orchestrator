@@ -349,7 +349,8 @@ def dependency_context(release_repo: Path, clone: Path) -> str | None:
         source = (release_repo / "scripts" / "iron_god_product_worker.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         names = {"repository_environment", "poetry_lock_pins", "git_pin_reinstall_argv",
-                 "prepare_core_fixture_environment", "core_fixture_dependency_problem", "core_fixture_required"}
+                 "prepare_core_fixture_environment", "core_fixture_dependency_problem", "core_fixture_required",
+                 "verify_poetry_environment", "verify_uv_environment"}
         pieces = {node.name: ast.dump(node, include_attributes=False) for node in tree.body
                   if isinstance(node, ast.FunctionDef) and node.name in names}
         if set(pieces) != names:

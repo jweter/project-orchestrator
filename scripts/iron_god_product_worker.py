@@ -920,6 +920,29 @@ sys.exit(1 if issues else 0)
     check()
 
 
+def verify_uv_environment(worktree: Path, python: str, env: dict[str, str],
+                          check: Callable[[], None]) -> None:
+    """Read-only uv verification of the selected locked dependency set.
+
+    Optional packages may legitimately coexist. The editable project itself
+    is not a dependency receipt: each candidate is tested from its worktree.
+    Neither the lockfile nor the environment may be modified by this check.
+    """
+    check()
+    runtime = NativeWindowsRuntime()
+    commands = (
+        ("uv", "sync", "--locked", "--check", "--offline", "--inexact", "--no-install-project"),
+        ("uv", "pip", "check", "--python", python),
+    )
+    for argv in commands:
+        result = runtime.execute_supervised(RuntimeRequest(argv, worktree, env, 120),
+                                            check, interval=0.2)
+        if result.returncode != 0:
+            raise RuntimeError("ENVIRONMENT_UV_LOCK_VERIFICATION_FAILED: " +
+                               _tail((result.stdout or "") + (result.stderr or ""))[-400:])
+        check()
+
+
 def repository_environment(worktree: Path, check: Callable[[], None], *,
                            environment_dir: Path | None = None) -> dict[str, Any]:
     """A persistent installed environment per repository, shared by every turn's worktree.
@@ -955,25 +978,32 @@ def repository_environment(worktree: Path, check: Callable[[], None], *,
         reusable = isinstance(cached, dict) and cached.get("lock_sha256") == digest and python.is_file()
     except (OSError, ValueError):
         reusable = False
-    if reusable:
+    verification = "SELECTED_POETRY_PINS_AND_PIP_CHECK" if kind == "poetry" else "SELECTED_UV_LOCK_AND_PIP_CHECK"
+
+    def verify() -> None:
         if kind == "poetry":
-            try:
-                verify_poetry_environment(worktree, str(python), pins, effective_env, check)
-            except RuntimeError as exc:
-                if not str(exc).startswith(("ENVIRONMENT_LOCK_VERIFICATION_",
-                                            "ENVIRONMENT_DEPENDENCY_CONSISTENCY_FAILED:")):
-                    raise
-                # Invalidate the matched marker before touching the environment.
-                # A failed repair must not make corrupted metadata reusable.
-                check()
-                marker.unlink()
-            else:
-                record["status"] = "REUSED"
-                record["lock_verification"] = "SELECTED_POETRY_PINS_AND_PIP_CHECK"
-                return record
+            verify_poetry_environment(worktree, str(python), pins, effective_env, check)
+        else:
+            verify_uv_environment(worktree, str(python), effective_env, check)
+
+    if reusable:
+        try:
+            verify()
+        except RuntimeError as exc:
+            if not str(exc).startswith(("ENVIRONMENT_LOCK_VERIFICATION_",
+                                        "ENVIRONMENT_DEPENDENCY_CONSISTENCY_FAILED:",
+                                        "ENVIRONMENT_UV_LOCK_VERIFICATION_FAILED:")):
+                raise
+            check()
+            marker.unlink()
         else:
             record["status"] = "REUSED"
+            record["lock_verification"] = verification
             return record
+    elif marker.exists():
+        # A stale marker must not survive a partial failed installation.
+        check()
+        marker.unlink()
     check()
     if not python.is_file():
         envdir.parent.mkdir(parents=True, exist_ok=True)
@@ -990,7 +1020,8 @@ def repository_environment(worktree: Path, check: Callable[[], None], *,
         requirements.write_text("\n".join(pins) + "\n", encoding="utf-8")
         argv = (str(python), "-m", "pip", "install", "--disable-pip-version-check", "-q", "-r", str(requirements))
     else:
-        argv = ("uv", "sync", "--frozen")
+        # Preserve optional packages, and refuse a stale project lock.
+        argv = ("uv", "sync", "--locked", "--inexact")
     result = NativeWindowsRuntime().execute_supervised(
         RuntimeRequest(argv, worktree, {**os.environ, **overrides}, ENV_INSTALL_SECONDS), check, interval=2.0,
     )
@@ -1007,9 +1038,8 @@ def repository_environment(worktree: Path, check: Callable[[], None], *,
         if reinstalled.returncode != 0:
             raise RuntimeError("ENVIRONMENT_GIT_PIN_INSTALL_FAILED: "
                                f"{_tail((reinstalled.stdout or '') + (reinstalled.stderr or ''))[-400:]}")
-    if kind == "poetry":
-        verify_poetry_environment(worktree, str(python), pins, effective_env, check)
-        record["lock_verification"] = "SELECTED_POETRY_PINS_AND_PIP_CHECK"
+    verify()
+    record["lock_verification"] = verification
     check()
     from project_orchestrator.state_io import atomic_json
     atomic_json(marker, {"lock_sha256": digest, "kind": kind})
