@@ -15,7 +15,7 @@ from engineering.verify_ci_experiment import REPOSITORY, ROOT, verify_ci_run
 from project_orchestrator.evidence_collector import UrllibArtifactDownloader
 from project_orchestrator.github_evidence import UrllibGitHubTransport
 from project_orchestrator.process_experiments import compare_matched_ci_trials, evaluate
-from project_orchestrator.self_improvement import collect_ci_latency_events
+from project_orchestrator.self_improvement import _utc, collect_ci_latency_events
 
 INPUTS = frozenset({"tests", "pyproject.toml", "conftest.py", "pytest.ini", "setup.cfg", "tox.ini"})
 HARNESS = frozenset({".github/workflows/ci.yml", "engineering/run_ci_shard.py",
@@ -97,7 +97,8 @@ def inspect_run(transport, downloader, run_id, head, base, attempt=1):
             "authority": "OBSERVATION_ONLY"}
 
 
-def preview_decision(transport, downloader, experiment, request, *, now=None):
+def preview_decision(transport, downloader, experiment, request, *, now=None,
+                     expected_assignment_profiles=None, expected_trial_order=None):
     """Re-fetch evidence and use the existing decision function without writing stores.
 
     Matching means identical observed context, not identical CPU load or proof
@@ -115,6 +116,11 @@ def preview_decision(transport, downloader, experiment, request, *, now=None):
         raise ValueError("distinct exact base and arm heads required")
     if experiment.get("change_ref") != f"https://github.com/{REPOSITORY}/commit/{candidate}":
         raise ValueError("candidate does not match activated experiment")
+    if expected_assignment_profiles is not None and (
+            not isinstance(expected_assignment_profiles, dict)
+            or set(expected_assignment_profiles) != {"baseline", "candidate"}
+            or any(value is not None and not _sha(value, 64) for value in expected_assignment_profiles.values())):
+        raise ValueError("invalid expected assignment profiles")
     pairs = request.get("pairs")
     if not isinstance(pairs, list) or not 3 <= len(pairs) <= 5:
         raise ValueError("three to five trial pairs required")
@@ -140,6 +146,11 @@ def preview_decision(transport, downloader, experiment, request, *, now=None):
             or ancestry.get("status") not in {"identical", "ahead"}
             or ancestry.get("behind_by") != 0):
         raise ValueError("experiment base is not on main ancestry")
+    if expected_trial_order is not None and (
+            len(expected_trial_order) != len(specs)
+            or any(order not in (["baseline", "candidate"], ["candidate", "baseline"])
+                   for order in expected_trial_order)):
+        raise ValueError("invalid expected trial order")
     evidence_pairs = []
     blockers = []
     refs = []
@@ -151,6 +162,11 @@ def preview_decision(transport, downloader, experiment, request, *, now=None):
         for name, (run, head, attempt) in arms.items():
             replay = inspect_run(transport, downloader, run, head, base, attempt)
             refs.append(replay["evidence_ref"])
+            if expected_assignment_profiles is not None and (
+                    "assignment_profile_sha256" not in replay
+                    or replay["assignment_profile_sha256"] != expected_assignment_profiles[name]):
+                blockers.append({"run_id": run, "reason": "ASSIGNMENT_PROFILE_MISMATCH"})
+                continue
             row = timings.get(run, {})
             if (not replay["comparison_eligible"] or row.get("state") != "MEASURED"
                     or row.get("head_sha") != head or row.get("evidence_ref") != replay["evidence_ref"]):
@@ -165,6 +181,21 @@ def preview_decision(transport, downloader, experiment, request, *, now=None):
                 json.dumps(sorted(artifacts)).encode()).hexdigest()
             evidence_pairs.append(pair)
             refs.extend(artifacts)
+    if expected_trial_order is not None:
+        # Use freshly retrieved run windows, not the request's claimed order.
+        previous_end = None
+        for arms, order in zip(specs, expected_trial_order):
+            for name in order:
+                run = arms[name][0]
+                row = timings.get(run, {})
+                try:
+                    start, end = _utc(row.get("run_started_at")), _utc(row.get("run_completed_at"))
+                    if start >= end or (previous_end is not None and start < previous_end):
+                        raise ValueError("overlap or order mismatch")
+                except (ValueError, TypeError):
+                    blockers.append({"run_id": run, "reason": "TRIAL_ORDER_OR_WINDOW_UNVERIFIED"})
+                    continue
+                previous_end = end
     comparison = None
     if not blockers:
         contexts = {(arm["workload_sha256"], arm["environment_sha256"])

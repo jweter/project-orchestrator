@@ -296,6 +296,7 @@ def collect_ci_latency_events(
         longest = max(durations, key=lambda row: (row["seconds"], row["name"]))
         observations.append({"run_id": run_id, "state": "MEASURED", "head_sha": run["head_sha"],
                              "evidence_ref": ref, "elapsed_seconds": seconds,
+                             "run_started_at": start.isoformat(), "run_completed_at": end.isoformat(),
                              "total_job_seconds": sum(row["seconds"] for row in durations),
                              "longest_job": longest, "over_target_seconds": max(0, seconds - target_seconds)})
         if seconds > target_seconds:
