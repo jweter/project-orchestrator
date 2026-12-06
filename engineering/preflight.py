@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -295,6 +296,30 @@ def run_check(name: str, argv: list[str]) -> dict:
     }
 
 
+def run_check_with_progress(name: str, argv: list[str], index: int, total: int) -> dict:
+    """Display bounded elapsed-time heartbeats without exposing child output."""
+    print(f"[{index}/{total}] {name}: RUNNING", flush=True)
+    started = time.monotonic()
+    finished = threading.Event()
+
+    def heartbeat() -> None:
+        while not finished.wait(15):
+            print(f"[{index}/{total}] {name}: still running "
+                  f"({time.monotonic() - started:.0f}s elapsed; "
+                  f"deadline {timeout_for_check(name)}s)", flush=True)
+
+    reporter = threading.Thread(target=heartbeat, daemon=True)
+    reporter.start()
+    try:
+        result = run_check(name, argv)
+    finally:
+        finished.set()
+        reporter.join()
+    outcome = "PASS" if result["returncode"] == 0 else "NOT PASSED"
+    print(f"[{index}/{total}] {name}: {outcome} ({result['duration_seconds']:.3f}s)", flush=True)
+    return result
+
+
 def main() -> int:
     results: list[dict] = []
     started_at = datetime.now(timezone.utc).isoformat()
@@ -320,7 +345,7 @@ def main() -> int:
     )
 
     ok = True
-    for name, argv in checks:
+    for index, (name, argv) in enumerate(checks, 1):
         observed_before = git_head(ROOT)
         if observed_before != expected_head:
             results.append(exact_head_fence_result(expected_head, observed_before))
@@ -334,7 +359,7 @@ def main() -> int:
             started_at=started_at,
             head_sha=expected_head,
         )
-        result = run_check(name, argv)
+        result = run_check_with_progress(name, argv, index, len(checks))
         results.append(result)
 
         observed_after = git_head(ROOT)
