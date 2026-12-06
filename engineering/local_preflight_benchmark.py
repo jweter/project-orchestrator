@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 from statistics import median
 import shutil
@@ -49,8 +50,9 @@ def select_configuration(pairs):
                     raise ValueError("matched trial identity mismatch")
                 identity = observed
                 resources = row.get("resource_minima", {})
-                if (resources.get("available_ram_gib", 0) < q.RAM_RESERVE_GIB
-                        or resources.get("free_disk_gib", 0) < q.DISK_RESERVE_GIB):
+                ram, disk = resources.get("available_ram_gib"), resources.get("free_disk_gib")
+                if (type(ram) not in (int, float) or not math.isfinite(ram) or ram < q.RAM_RESERVE_GIB
+                        or type(disk) not in (int, float) or not math.isfinite(disk) or disk < q.DISK_RESERVE_GIB):
                     raise ValueError("trial did not preserve resource reserves")
                 seen.add(trial_id)
                 times.append(seconds)
@@ -80,7 +82,7 @@ def run_trial(head, count, scratch, timeout_seconds, *, progress=print):
     if not q._disjoint([root, scratch]):
         raise ValueError("trial scratch must be outside source checkout")
     ram, disk = q._resources([root, scratch.parent])
-    if count > q.worker_limit(q.os.cpu_count(), ram):
+    if count > q.worker_limit(os.cpu_count(), ram):
         raise RuntimeError("QUALIFICATION_WORKER_LIMIT")
     scratch.mkdir(exist_ok=False)
     clones = scratch / "c"
@@ -88,10 +90,14 @@ def run_trial(head, count, scratch, timeout_seconds, *, progress=print):
     started = time.monotonic()
     deadline = started + timeout_seconds
     roots = [clones / "r", *(clones / f"w{i}" for i in range(count))]
+    minima = {"available_ram_gib": ram, "free_disk_gib": disk}
+
     def guard():
         if time.monotonic() >= deadline:
             raise RuntimeError("QUALIFICATION_DEADLINE")
-        q._resources([root, scratch])
+        current_ram, current_disk = q._resources([root, scratch])
+        minima["available_ram_gib"] = min(minima["available_ram_gib"], current_ram)
+        minima["free_disk_gib"] = min(minima["free_disk_gib"], current_disk)
     try:
         for path in roots:
             guard()
@@ -111,9 +117,8 @@ def run_trial(head, count, scratch, timeout_seconds, *, progress=print):
         shutil.rmtree(clones)
         guard()
         result.update(trial_id=scratch.name, end_to_end_seconds=round(time.monotonic() - started, 3))
-        result["resource_minima"]["available_ram_gib"] = min(
-            ram, result["resource_minima"]["available_ram_gib"])
-        result["resource_minima"]["free_disk_gib"] = min(disk, result["resource_minima"]["free_disk_gib"])
+        for key, value in minima.items():
+            result["resource_minima"][key] = min(value, result["resource_minima"][key])
         with (scratch / "trial.json").open("x", encoding="utf-8") as out:
             json.dump(result, out, indent=2, sort_keys=True)
         return result
@@ -124,9 +129,12 @@ def run_trial(head, count, scratch, timeout_seconds, *, progress=print):
         raise
 
 
-def run_series(head, counts, scratch, timeout_seconds, *, progress=print):
+def run_series(head, counts, scratch, timeout_seconds, *, budget_seconds, progress=print):
     if not counts or len(set(counts)) != len(counts) or any(c not in COUNTS for c in counts):
         raise ValueError("distinct supported candidate counts required")
+    if type(budget_seconds) is not int or not 1 <= budget_seconds <= 21600:
+        raise ValueError("explicit series budget of at most six hours required")
+    deadline = time.monotonic() + budget_seconds
     scratch = scratch.resolve()
     if not q._disjoint([q.ROOT.resolve(), scratch]):
         raise ValueError("series scratch must be outside source checkout")
@@ -139,8 +147,11 @@ def run_series(head, counts, scratch, timeout_seconds, *, progress=print):
             results = {}
             for arm in arms:
                 progress(f"Candidate {count}, pair {i + 1}/{REPETITIONS}, running {arm} workers")
+                remaining = int(deadline - time.monotonic())
+                if remaining < 1:
+                    raise RuntimeError("QUALIFICATION_SERIES_BUDGET_EXHAUSTED")
                 results[arm] = run_trial(head, arm, scratch / f"n{count}p{i}w{arm}",
-                                         timeout_seconds, progress=progress)
+                                         min(timeout_seconds, remaining), progress=progress)
             pairs[count].append((results[1], results[count]))
     result = select_configuration(pairs)
     with (scratch / "selection.json").open("x", encoding="utf-8") as out:
@@ -154,13 +165,14 @@ def main():
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--count", type=int, action="append", required=True)
     parser.add_argument("--timeout", type=int, default=3600)
+    parser.add_argument("--budget", type=int, required=True)
     parser.add_argument("--quiescent-session-verified", action="store_true",
                         help="Operator/agent has confirmed no active updater or development workload")
     args = parser.parse_args()
     if not args.quiescent_session_verified:
         parser.error("verify quiescence and fixture isolation before benchmarking")
     result = run_series(args.head, args.count, args.scratch, args.timeout,
-                        progress=lambda msg: print(msg, flush=True))
+                        budget_seconds=args.budget, progress=lambda msg: print(msg, flush=True))
     print(json.dumps(result, indent=2))
     return 0
 
