@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 
 from engineering.ci_experiment_context import digest
+from engineering.ci_machine_safety import verify_machine_safety
 from engineering.ci_profile_experiment import PROFILE, REPOSITORY, ROOT, preview_profile_experiment
 from project_orchestrator.process_experiments import evaluate, replace_experiment
 from project_orchestrator.retained_learning import add_rule, retain_from_experiment
@@ -126,6 +127,25 @@ def prepare_retention(transport, downloader, experiments, retained, experiment_i
     store_digests = {"experiments": digest(experiments), "retained": digest(retained)}
     packet = evidence_packet(transport, downloader, experiment, request, now=now)
     review_ref = _review(transport, packet, pr_number, review_id)
+    return _prepare_update(experiments, retained, experiment, packet, review_ref, store_digests)
+
+
+def prepare_machine_retention(transport, downloader, experiments, retained, experiment_id,
+                              request, pr_number, *, port=None, now=None):
+    """Prepare a narrow machine-verified proposal, never mutate the stores."""
+    experiment = _experiment(experiments, experiment_id)
+    if retained.get("schema_version") != 1 or not isinstance(retained.get("rules"), list):
+        raise ValueError("invalid retained learning store")
+    store_digests = {"experiments": digest(experiments), "retained": digest(retained)}
+    packet = evidence_packet(transport, downloader, experiment, request, now=now)
+    safety = verify_machine_safety(transport, packet, pr_number, port=port, now=now)
+    result = _prepare_update(experiments, retained, experiment, packet, safety["review_ref"], store_digests)
+    decision = {**result["decision"], "machine_safety": safety}
+    return {**result, "decision": decision, "machine_safety": safety,
+            "experiment_store": replace_experiment(experiments, decision)}
+
+
+def _prepare_update(experiments, retained, experiment, packet, review_ref, store_digests):
     evidence = packet["evidence"]
     updated = evaluate(experiment, metric_results=evidence["comparison"]["metric_results"],
                        post_change_refs=[*evidence["evidence_refs"], review_ref],
@@ -150,7 +170,7 @@ def prepare_retention(transport, downloader, experiments, retained, experiment_i
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["evidence", "prepare"])
+    parser.add_argument("command", choices=["evidence", "prepare", "prepare-machine"])
     parser.add_argument("experiment_store", type=Path)
     parser.add_argument("experiment_id")
     parser.add_argument("request", type=Path)
@@ -165,11 +185,19 @@ def main():
     if args.command == "evidence":
         result = evidence_packet(transport, downloader, _experiment(experiments, args.experiment_id), request)
     else:
-        if args.retained_store is None or args.pr is None or args.review is None:
-            parser.error("prepare requires retained store, PR and review")
+        if args.retained_store is None or args.pr is None:
+            parser.error("prepare requires retained store and PR")
+        if args.command == "prepare" and args.review is None:
+            parser.error("human preparation requires review")
+        if args.command == "prepare-machine" and args.review is not None:
+            parser.error("machine preparation does not accept a supplied review ID")
         retained = json.loads(args.retained_store.read_text(encoding="utf-8"))
-        result = prepare_retention(transport, downloader, experiments, retained,
-                                   args.experiment_id, request, args.pr, args.review)
+        if args.command == "prepare-machine":
+            result = prepare_machine_retention(transport, downloader, experiments, retained,
+                                               args.experiment_id, request, args.pr)
+        else:
+            result = prepare_retention(transport, downloader, experiments, retained,
+                                       args.experiment_id, request, args.pr, args.review)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 
