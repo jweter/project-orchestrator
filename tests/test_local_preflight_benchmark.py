@@ -1,5 +1,6 @@
 """Matched local benchmark selection remains advisory and fail-closed."""
 from copy import deepcopy
+import json
 
 import pytest
 
@@ -62,6 +63,8 @@ def test_duplicate_trial_or_insufficient_repetitions_rejected():
 def test_series_counterbalances_and_uses_new_scratch_paths(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(bench.q, "ROOT", tmp_path / "source")
+    monkeypatch.setattr(bench.q, "_resources", lambda paths: (16, 40))
+    monkeypatch.setattr(bench.os, "cpu_count", lambda: 20)
     def fake(head, count, scratch, timeout_seconds, *, progress):
         calls.append((count, scratch, timeout_seconds))
         i = (len(calls) - 1) // 2
@@ -108,3 +111,48 @@ def test_baseline_provisioning_overhead_cannot_create_false_speedup():
         baseline["end_to_end_seconds"] = 1300
         baseline["single_worker_seconds"] = 900
     assert bench.select_configuration(data)["workers"] == 1
+
+
+def test_series_skips_unadmitted_high_counts_without_spending_baseline_trials(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(bench.q, "ROOT", tmp_path / "source")
+    monkeypatch.setattr(bench.q, "_resources", lambda paths: (8, 40))
+    monkeypatch.setattr(bench.os, "cpu_count", lambda: 20)
+
+    def fake(head, count, scratch, timeout_seconds, *, progress):
+        calls.append(count)
+        i = (len(calls) - 1) // 2
+        return trial(8, i, 1000 if count == 1 else 200, "baseline" if count == 1 else "candidate")
+
+    monkeypatch.setattr(bench, "run_trial", fake)
+    result = bench.run_series("a"*40, [19, 8, 20], tmp_path / "series", 3600,
+                              budget_seconds=21600, progress=lambda _: None)
+    assert calls == [1, 8, 8, 1, 1, 8]
+    assert result["workers"] == 8 and result["measured_counts"] == [8]
+    assert [row["workers"] for row in result["skipped_counts"]] == [19, 20]
+    assert result["activation_authorized"] is False
+    journal = json.loads((tmp_path / "series" / "series-progress.json").read_text())
+    assert journal["status"] == "COMPLETE_WITH_SKIPS" and journal["completed_pairs"] == {"8": 3}
+
+
+def test_series_failure_preserves_completed_pairs_but_never_selects(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(bench.q, "ROOT", tmp_path / "source")
+    monkeypatch.setattr(bench.q, "_resources", lambda paths: (16, 40))
+    monkeypatch.setattr(bench.os, "cpu_count", lambda: 20)
+
+    def fake(head, count, scratch, timeout_seconds, *, progress):
+        calls.append(count)
+        if len(calls) == 3:
+            raise RuntimeError("QUALIFICATION_RESOURCE_RESERVE_UNAVAILABLE")
+        return trial(8, 0, 1000 if count == 1 else 200, "baseline" if count == 1 else "candidate")
+
+    monkeypatch.setattr(bench, "run_trial", fake)
+    with pytest.raises(RuntimeError, match="QUALIFICATION_RESOURCE_RESERVE_UNAVAILABLE"):
+        bench.run_series("a"*40, [8], tmp_path / "series", 3600,
+                         budget_seconds=21600, progress=lambda _: None)
+    journal = json.loads((tmp_path / "series" / "series-progress.json").read_text())
+    assert journal["status"] == "INCOMPLETE" and journal["completed_pairs"] == {"8": 1}
+    assert journal["current_trial"] == {"candidate": 8, "pair": 2, "workers": 8}
+    assert journal["activation_authorized"] is False
+    assert not (tmp_path / "series" / "selection.json").exists()
