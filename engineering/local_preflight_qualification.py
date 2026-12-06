@@ -77,6 +77,26 @@ def _resources(paths):
     return ram, disk
 
 
+def outcome_digest(receipts, ids):
+    outcomes = {}
+    for path in sorted(receipts.glob("shard-*.json")):
+        row = json.loads(path.read_text(encoding="utf-8"))
+        observed = row.get("outcomes")
+        if not isinstance(observed, dict) or set(observed) != set(row["selected"]):
+            raise ValueError("missing per-case outcomes")
+        for node, events in observed.items():
+            if (node in outcomes or not isinstance(events, list) or not events
+                    or any(not isinstance(event, list) or len(event) != 3
+                           or event[0] not in {"setup", "call", "teardown"}
+                           or event[1] not in {"passed", "skipped", "failed"}
+                           or type(event[2]) is not bool for event in events)):
+                raise ValueError("invalid per-case outcome")
+            outcomes[node] = events
+    if set(outcomes) != set(ids):
+        raise ValueError("incomplete outcome evidence")
+    return digest(outcomes)
+
+
 def qualify(reference, workers, scratch, head, timeout_seconds, *, progress=print):
     """Run the same main-suite scope on isolated clones, with fresh exact coverage.
 
@@ -160,7 +180,7 @@ def qualify(reference, workers, scratch, head, timeout_seconds, *, progress=prin
             execute(workers[index], f"w{index}", (
                 "run", "--count", str(len(workers)), "--index", str(index),
                 "--receipt", str(receipts / f"shard-{index}.json"),
-                "--profile", str(workers[index] / PROFILE),
+                "--profile", str(workers[index] / PROFILE), "--capture-outcomes",
                 *(flag for module in sorted(SPLIT) for flag in ("--split-module", module))))
             return index
         except BaseException:
@@ -191,6 +211,7 @@ def qualify(reference, workers, scratch, head, timeout_seconds, *, progress=prin
               "authority": "BENCHMARK_ONLY_NOT_RELEASE_EVIDENCE", "head_sha": head,
               "workers": len(workers), "test_count": total,
               "collection_sha256": digest(ids), "profile_sha256": digest(profile),
+              "outcomes_sha256": outcome_digest(receipts, ids),
               "scope_sha256": digest({"ignore": IGNORES, "split": sorted(SPLIT)}),
               "elapsed_seconds": round(time.monotonic() - started, 3),
               "resource_minima": resource_minima,
