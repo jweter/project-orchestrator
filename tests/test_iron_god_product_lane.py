@@ -1832,6 +1832,10 @@ def test_a_successful_merge_is_recorded_as_a_completed_delivery(env):
     step(env, runner, github, allow=False)
     assert only_item(env)["state"] == "MERGED" and only_item(env)["merged_sha"] == "f" * 40
     assert backlog_mod.load_state(pl.ProductLane(env.state).root)["items"]["RS-1"]["outcome"] == "MERGED"
+    receipt = only_item(env)["autonomous_delivery_receipt"]
+    assert receipt["slice_id"] == "RS-1" and receipt["merge_sha"] == "f" * 40
+    assert receipt["source"] == "EXACT_HEAD_AUTONOMOUS_MERGE"
+    assert receipt["head_sha"] == only_item(env)["head_sha"]
     lesson = load_shared_memory(env.memory)["entries"][-1]
     assert lesson["evidence_state"] == "VERIFIED" and lesson["repository"] == REPOS[1]
     assert wm.load(env.state)["repositories"][REPOS[1]]["last_outcome"] == "MERGED"
@@ -3102,3 +3106,30 @@ def test_unavailable_ci_observation_expires_without_extending_deadline(compact_e
     assert result["state"] == "BLOCKED" and result["reason"] == "BLOCKED_CI_OBSERVATION_TIMEOUT"
     assert result["published_at"] == original["published_at"]
     assert result["head_sha"] == head and github.merged == []
+
+
+@pytest.mark.parametrize("bad", [
+    {"number": 99}, {"headRefOid": "d"*40}, {"baseRefName": "other"},
+    {"state": "OPEN"}, {"mergeCommit": None}, {"mergeCommit": {"oid": "0"*40}},
+    {"mergeCommit": {"oid": "not-a-commit"}},
+])
+def test_actual_github_merge_transport_rejects_wrong_confirmation(monkeypatch, bad):
+    class Result:
+        returncode = 0
+        stderr = ""
+
+    commands = []
+    def run(argv, **kwargs):
+        commands.append(argv)
+        return Result()
+
+    github = pl.GitHub()
+    monkeypatch.setattr(pl.subprocess, "run", run)
+    expected = {"number": 7, "state": "MERGED", "headRefOid": "b"*40,
+                "baseRefName": "main", "mergeCommit": {"oid": "c"*40}}
+    monkeypatch.setattr(github, "pull_request", lambda *_: expected)
+    assert github.merge(REPOS[1], 7, "b"*40) == "c"*40
+    assert commands[0][commands[0].index("--match-head-commit")+1] == "b"*40
+    monkeypatch.setattr(github, "pull_request", lambda *_: {**expected, **bad})
+    with pytest.raises(RuntimeError, match="MERGE_UNCONFIRMED"):
+        github.merge(REPOS[1], 7, "b"*40)

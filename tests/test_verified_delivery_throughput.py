@@ -161,3 +161,62 @@ def test_a_delivery_verified_before_this_run_is_not_counted_again(tmp_path):
                             "finished_at": (START - timedelta(minutes=30)).isoformat(),
                             "merged_verified_at": (START - timedelta(minutes=10)).isoformat()}})
     assert assess(tmp_path)["verified_deliveries"] == 0
+
+
+def _write_product_evidence(tmp_path):
+    root = tmp_path / "iron-god-products"
+    (root / "packets").mkdir(parents=True)
+    (root / "reports").mkdir()
+    receipt = {"packet_id": "packet-1", "repository": "jweter/knowledge-engine-web",
+               "slice_id": "slice-1", "base_sha": "a"*40, "head_sha": "b"*40, "merge_sha": "c"*40,
+               "pr_number": 1, "verification_id": "packet-1", "merged_at_utc": NOW.isoformat(),
+               "source": "EXACT_HEAD_AUTONOMOUS_MERGE"}
+    item = {"state": "MERGED", "repository": receipt["repository"], "head_sha": receipt["head_sha"],
+            "merged_sha": receipt["merge_sha"], "merged_at_utc": receipt["merged_at_utc"],
+            "pr": {"number": 1}, "autonomous_delivery_receipt": receipt}
+    packet = {"packet_id": "packet-1", "repository": receipt["repository"],
+              "base_sha": receipt["base_sha"], "slice": {"id": "slice-1"}}
+    row = {"outcome": "MERGED", "packets": ["packet-1"], "attempts": 1}
+    verify = {"head_sha": receipt["head_sha"], "passed": True}
+    def write():
+        for path, value in ((root / "publications.json", {"items": {"packet-1": item}}),
+                            (root / "backlog-state.json", {"items": {"slice-1": row}}),
+                            (root / "packets/packet-1.json", packet),
+                            (root / "reports/packet-1-verification.json", verify)):
+            path.write_text(json.dumps(value), encoding="utf-8")
+    write()
+    return item, packet, row, verify, write
+
+
+def test_product_lane_receipt_is_visible_separately_from_legacy_grants(tmp_path):
+    record(tmp_path, {})
+    _write_product_evidence(tmp_path)
+    result = assess_delivery_throughput(tmp_path, [], {}, now=NOW)
+    assert result["verified_deliveries"] == 0  # preserve legacy grant semantics
+    assert result["product_lane_verified_deliveries"] == 1
+    assert result["product_lane_cycle_status"] == "AUTONOMOUS_MERGE_RECEIPT_PRESENT"
+    assert result["product_lane_verified_receipts"][0]["packet_id"] == "packet-1"
+    assert not result["product_lane_execution_authorized"]
+
+
+def test_product_lane_never_counts_ambiguous_or_external_receipts(tmp_path):
+    record(tmp_path, {})
+    item, packet, row, verify, write = _write_product_evidence(tmp_path)
+    for obj, key, bad in (
+        (item, "state", "AWAITING_CI"), (item, "external_merge_revalidated", True),
+        (item, "merged_sha", "d"*40), (packet, "base_sha", "d"*40),
+        (row, "outcome", "PR_BLOCKED"), (row, "packets", ["packet-new"]),
+        (row, "external_merge_revalidated", {"proof": "external"}),
+        (verify, "head_sha", "d"*40), (verify, "passed", False),
+        (item, "merged_at_utc", (START-timedelta(seconds=1)).isoformat()),
+    ):
+        old = obj.get(key)
+        obj[key] = bad
+        write()
+        assert assess(tmp_path)["product_lane_verified_deliveries"] == 0, key
+        if old is None:
+            del obj[key]
+        else:
+            obj[key] = old
+    write()
+    assert assess(tmp_path)["product_lane_verified_deliveries"] == 1
