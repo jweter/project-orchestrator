@@ -152,6 +152,8 @@ def commissioning_review_intake(state_root: Path, rows: list[dict], *, port=None
                     or fresh.get("state") != "OPEN" or fresh.get("baseRefName") != "main"):
                 continue
             facts = portfolio_merger.gather(github, repo, fresh, scope_only=True)
+            exceptions = portfolio_merger.load_exceptions(state_root)
+            facts = portfolio_merger._apply_exceptions(facts, exceptions)
             if portfolio_merger.scope_verdict(facts).action != portfolio_merger.AUTHORIZED:
                 continue
             if _owner_veto(state_root) is not None:
