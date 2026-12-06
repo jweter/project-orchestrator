@@ -14,6 +14,22 @@ class RuntimeLease:
     acquired_at:float
     heartbeat_at:float
 
+def _proven_stale_owner(pid, expected, pid_alive, fingerprint):
+    """A failed identity probe is UNKNOWN, never permission to reclaim capacity."""
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        alive = pid_alive(pid)
+        if alive is False:
+            return True
+        if alive is not True or not isinstance(expected, str) or not expected:
+            return False
+        actual = fingerprint(pid)
+        return isinstance(actual, str) and bool(actual) and actual != expected
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 class RuntimeLeasePool:
     """Durable capacity authority for execution runtimes."""
     def __init__(self,capacities:dict[str,int],state_path:Path|None=None,
@@ -55,24 +71,26 @@ class RuntimeLeasePool:
         except (OSError,IndexError,ValueError):return None
 
     @staticmethod
-    def _default_pid_alive(pid:int)->bool:
-        if pid<=0:return False
+    def _default_pid_alive(pid:int)->bool|None:
+        """True/False only for positive OS evidence; None for an uncertain probe."""
+        if pid<=0:return None
         if os.name=="nt":
             try:
                 import ctypes
                 from ctypes import wintypes
-                win_dll=getattr(ctypes,"WinDLL")
-                k=win_dll("kernel32",use_last_error=True)
+                k=ctypes.WinDLL("kernel32",use_last_error=True)
                 h=k.OpenProcess(0x1000,False,pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-                if not h:return False
-                code=wintypes.DWORD()
+                if not h:
+                    return False if ctypes.get_last_error() in {87,1168} else None
                 try:
-                    if not k.GetExitCodeProcess(h,ctypes.byref(code)):return False
+                    code=wintypes.DWORD()
+                    if not k.GetExitCodeProcess(h,ctypes.byref(code)):return None
                     return code.value==259  # STILL_ACTIVE
                 finally:k.CloseHandle(h)
-            except (AttributeError,OSError):return False
+            except (AttributeError,OSError):return None
         try: os.kill(pid,0); return True
-        except (OSError,PermissionError): return False
+        except ProcessLookupError:return False
+        except OSError:return None
 
     @contextmanager
     def _locked(self,timeout:float=5.0):
@@ -99,12 +117,9 @@ class RuntimeLeasePool:
                 try:
                     current=json.loads(lock.read_text(encoding="utf-8"))
                     pid=int(current["pid"]); fp=current["fingerprint"]
-                    alive=self._pid_alive(pid)
-                    stale=(not alive) or self._fingerprint(pid)!=fp
-                    acquired_at=float(current.get("acquired_at",0) or 0)
-                    same_owner=(pid==owner_pid and fp==owner_fp)
-                    if same_owner and acquired_at and time.time()-acquired_at>max(timeout*2,10.0):
-                        stale=True
+                    stale=_proven_stale_owner(pid,fp,self._pid_alive,self._fingerprint)
+                    # An aged same-PID lock may belong to another live thread.
+                    # Elapsed time alone never proves the transaction ended.
                 except (OSError,json.JSONDecodeError,KeyError,TypeError,ValueError):
                     stale=False
                 if stale:
@@ -184,7 +199,7 @@ class RuntimeLeasePool:
                 try: pid=int(record.get("owner_pid",0))
                 except (TypeError,ValueError): pid=0
                 expected=record.get("owner_fingerprint")
-                if pid>0 and expected and pid_alive(pid) and fingerprint(pid)==expected:
+                if pid>0 and not _proven_stale_owner(pid,expected,pid_alive,fingerprint):
                     raise RuntimeError("RUNTIME_LEASE_RECOVERY_LIVE_OWNER")
         quarantine=state_path.with_name(f"{state_path.name}.quarantine-{int(time.time())}-{uuid.uuid4().hex[:8]}")
         state_path.replace(quarantine)
@@ -217,9 +232,7 @@ class RuntimeLeasePool:
     def _recover_stale_locked(self)->list[str]:
         removed=[]
         for worker,lease in self._leases.items():
-            alive=self._pid_alive(lease.owner_pid)
-            fingerprint=self._fingerprint(lease.owner_pid) if alive else None
-            if not alive or fingerprint!=lease.owner_fingerprint:
+            if _proven_stale_owner(lease.owner_pid,lease.owner_fingerprint,self._pid_alive,self._fingerprint):
                 removed.append(worker)
         if removed:
             previous = self._leases.copy()
@@ -245,7 +258,7 @@ class RuntimeLeasePool:
                 raise RuntimeError(f"RUNTIME_SATURATED:{runtime_id}")
             pid=owner_pid or os.getpid()
             fp=self._fingerprint(pid)
-            if not fp: raise RuntimeError("RUNTIME_OWNER_FINGERPRINT_UNAVAILABLE")
+            if not fp or self._pid_alive(pid) is not True: raise RuntimeError("RUNTIME_OWNER_FINGERPRINT_UNAVAILABLE")
             now=time.time()
             lease=RuntimeLease(runtime_id,worker_id,pid,fp,uuid.uuid4().hex,now,now)
             self._leases[worker_id]=lease; self._persist()
@@ -272,8 +285,7 @@ class RuntimeLeasePool:
                 self._reload()
             stale = {
                 key for key, lease in self._leases.items()
-                if not self._pid_alive(lease.owner_pid)
-                or self._fingerprint(lease.owner_pid) != lease.owner_fingerprint
+                if _proven_stale_owner(lease.owner_pid,lease.owner_fingerprint,self._pid_alive,self._fingerprint)
             }
             live = {key: lease for key, lease in self._leases.items() if key not in stale}
             if worker_id in live or any(key.startswith(f"{worker_id}:resource:") for key in live):
@@ -285,7 +297,7 @@ class RuntimeLeasePool:
                     raise RuntimeError(f"RUNTIME_SATURATED:{rid}")
             pid = os.getpid() if owner_pid is None else owner_pid
             fp = self._fingerprint(pid)
-            if not fp or not self._pid_alive(pid):
+            if not fp or self._pid_alive(pid) is not True:
                 raise RuntimeError("RUNTIME_OWNER_FINGERPRINT_UNAVAILABLE")
             now = time.time()
             parent = RuntimeLease(runtime_id, worker_id, pid, fp, uuid.uuid4().hex, now, now)
@@ -311,7 +323,7 @@ class RuntimeLeasePool:
             lease=self._leases.get(worker_id)
             if lease is None or lease.lease_id!=lease_id:
                 raise RuntimeError("RUNTIME_LEASE_FENCE_REJECTED")
-            if not self._pid_alive(lease.owner_pid) or self._fingerprint(lease.owner_pid)!=lease.owner_fingerprint:
+            if self._pid_alive(lease.owner_pid) is not True or self._fingerprint(lease.owner_pid)!=lease.owner_fingerprint:
                 raise RuntimeError("RUNTIME_LEASE_FENCE_REJECTED")
             return lease
 
@@ -322,7 +334,7 @@ class RuntimeLeasePool:
             lease=self._leases.get(worker_id)
             if lease is None or lease.lease_id!=lease_id:
                 raise RuntimeError("RUNTIME_LEASE_FENCE_REJECTED")
-            if not self._pid_alive(lease.owner_pid) or self._fingerprint(lease.owner_pid)!=lease.owner_fingerprint:
+            if self._pid_alive(lease.owner_pid) is not True or self._fingerprint(lease.owner_pid)!=lease.owner_fingerprint:
                 raise RuntimeError("RUNTIME_LEASE_FENCE_REJECTED")
             renewed=RuntimeLease(lease.runtime_id,lease.worker_id,lease.owner_pid,
                 lease.owner_fingerprint,lease.lease_id,lease.acquired_at,time.time())
@@ -362,7 +374,7 @@ class RuntimeLeasePool:
             parent = self._leases.get(worker_id)
             if (parent is None or parent.lease_id != parent_lease_id
                     or parent.runtime_id.startswith("resource:")
-                    or not self._pid_alive(parent.owner_pid)
+                    or self._pid_alive(parent.owner_pid) is not True
                     or self._fingerprint(parent.owner_pid) != parent.owner_fingerprint):
                 raise RuntimeError("RUNTIME_LEASE_FENCE_REJECTED")
             owned = {
@@ -410,7 +422,7 @@ class RuntimeLeasePool:
             parent = self._leases.get(worker_id)
             if (parent is None or parent.lease_id != parent_lease_id
                     or parent.runtime_id.startswith("resource:")
-                    or not self._pid_alive(parent.owner_pid)
+                    or self._pid_alive(parent.owner_pid) is not True
                     or self._fingerprint(parent.owner_pid) != parent.owner_fingerprint):
                 raise RuntimeError("RUNTIME_LEASE_FENCE_REJECTED")
             prefix = f"{worker_id}:resource:"
@@ -433,8 +445,7 @@ class RuntimeLeasePool:
             # Do not persist recovery separately: denial must preserve state.
             stale = {
                 key for key, lease in self._leases.items()
-                if not self._pid_alive(lease.owner_pid)
-                or self._fingerprint(lease.owner_pid) != lease.owner_fingerprint
+                if _proven_stale_owner(lease.owner_pid,lease.owner_fingerprint,self._pid_alive,self._fingerprint)
             }
             if worker_id in stale or any(lease.worker_id in stale for lease in owned.values()):
                 raise RuntimeError("RUNTIME_LEASE_FENCE_REJECTED")

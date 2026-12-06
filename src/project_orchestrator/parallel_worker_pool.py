@@ -41,9 +41,9 @@ class ParallelWorkerPool(Generic[T]):
         max_total_workers: int = 6,
         executor_factory: Callable[..., ThreadPoolExecutor] = ThreadPoolExecutor,
     ) -> None:
-        if max_workers_per_product < 1:
+        if type(max_workers_per_product) is not int or max_workers_per_product < 1:
             raise ValueError("max_workers_per_product must be positive")
-        if max_total_workers < 1:
+        if type(max_total_workers) is not int or max_total_workers < 1:
             raise ValueError("max_total_workers must be positive")
         self.max_workers_per_product = max_workers_per_product
         self.max_total_workers = max_total_workers
@@ -93,6 +93,8 @@ class ParallelWorkerPool(Generic[T]):
             raise RuntimeError("worker pool saturated")
         if self._running_for(slot.product) >= self.max_workers_per_product:
             raise RuntimeError("product worker limit reached")
+        if type(slot.index) is not int or not 1 <= slot.index <= self.max_workers_per_product:
+            raise ValueError("worker slot outside configured capacity")
         if slot.worker_id in self._running:
             raise RuntimeError("worker slot already active")
         future = self._executor.submit(fn, *args, **kwargs)

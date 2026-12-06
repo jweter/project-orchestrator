@@ -208,3 +208,44 @@ def test_candidate_inspection_and_rejected_submission_do_not_spend_fairness(monk
     executor.submissions[-1][0].set_result("done")
     pool.harvest()
     assert pool.available_slots(products) == [first[1]]
+
+@pytest.mark.parametrize("index", [0, -1, 20, True, "1"])
+def test_slot_identity_must_be_in_configured_range(index):
+    pool=ParallelWorkerPool(max_workers_per_product=19,max_total_workers=19,executor_factory=ManualExecutor)
+    with pytest.raises(ValueError,match="outside configured capacity"):
+        pool.submit(WorkerSlot("everward",index),lambda:None)
+    assert pool.snapshot()["running_total"]==0
+
+
+@pytest.mark.parametrize("count", [1,2,4,8,19])
+def test_real_logical_worker_pool_reallocates_only_after_harvest(count):
+    from threading import Barrier, Event
+    pool=ParallelWorkerPool(max_workers_per_product=count,max_total_workers=count)
+    barrier=Barrier(count+1)
+    release=Event()
+    try:
+        def work(index):
+            barrier.wait(timeout=10)
+            if not release.wait(timeout=10):
+                raise RuntimeError("test release missing")
+            return index
+        original=pool.available_slots(["everward"])
+        for i,slot in enumerate(original):
+            pool.submit(slot,work,i)
+        barrier.wait(timeout=10)
+        assert pool.snapshot()["executing_total"]==count
+        assert pool.available_slots(["rocksmith"])==[]
+        release.set()
+        deadline=monotonic()+10
+        while pool.snapshot()["completed_pending_harvest"]!=count:
+            if monotonic()>deadline:
+                raise AssertionError("workers did not complete")
+            pool.wait_for_completion(0.01)
+        assert pool.available_slots(["rocksmith"])==[]
+        assert sorted(pool.harvest().values())==list(range(count))
+        moved=pool.available_slots(["rocksmith"])
+        assert len(moved)==count and all(slot.product=="rocksmith" for slot in moved)
+        assert pool.snapshot()["running_total"]==0
+    finally:
+        release.set()
+        pool.shutdown()

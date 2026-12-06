@@ -29,3 +29,16 @@ def test_valid_state_is_not_quarantined(tmp_path):
     result=RuntimeLeasePool.recover_invalid_state(CAP,state,fingerprint=lambda p:f"p:{p}",pid_alive=lambda p:False)
     assert result["status"]=="VALID"
     assert not list(tmp_path.glob("*.quarantine-*"))
+
+@pytest.mark.parametrize("alive,actual", [(None,None),(True,None),(None,"other")])
+def test_invalid_state_with_unknown_owner_is_preserved(tmp_path,alive,actual):
+    state=tmp_path/"leases.json"
+    row={"runtime_id":"unknown","worker_id":"w","owner_pid":77,"owner_fingerprint":"p:77",
+         "lease_id":"lease","acquired_at":1,"heartbeat_at":1}
+    state.write_text(json.dumps({"schema_version":2,"leases":[row]}),encoding="utf-8")
+    before=state.read_bytes()
+    with pytest.raises(RuntimeError,match="RUNTIME_LEASE_RECOVERY_LIVE_OWNER"):
+        RuntimeLeasePool.recover_invalid_state(CAP,state,
+            fingerprint=lambda p:actual if p==77 else f"p:{p}",
+            pid_alive=lambda p:alive if p==77 else True)
+    assert state.read_bytes()==before
