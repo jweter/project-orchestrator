@@ -6,6 +6,7 @@ PR's test code or workflow was trustworthy, or that trial conditions match.
 from __future__ import annotations
 
 import argparse
+import base64
 from datetime import datetime
 import hashlib
 import io
@@ -15,8 +16,8 @@ import re
 import tempfile
 import zipfile
 
-from engineering.ci_experiment_context import summarize_context
-from engineering.run_ci_shard import verify
+from engineering.ci_experiment_context import digest, summarize_context
+from engineering.run_ci_shard import load_profile, verify
 from project_orchestrator.evidence_collector import ArtifactDownloader, UrllibArtifactDownloader
 from project_orchestrator.github_evidence import Transport, UrllibGitHubTransport
 
@@ -26,6 +27,7 @@ COUNT = 4
 SPLIT = frozenset({"tests/test_iron_god_product_lane.py"})
 MAX_ARCHIVE = 2 * 1024 * 1024
 MAX_MEMBER = 16 * 1024 * 1024
+PROFILE_PATH = "engineering/ci-timing-profile.json"
 
 
 def _time(value):
@@ -68,9 +70,37 @@ def _artifact(transport_row, downloader, run_id, head, repo_id, job, member):
     return payload, {"id": aid, "digest": digest, "name": row["name"]}
 
 
+def _assignment_profile(transport, checkout, rows, root):
+    fingerprints = {row.get("assignment_profile_sha256") for row in rows}
+    if fingerprints == {None}:
+        return {}
+    if len(fingerprints) != 1:
+        raise ValueError("inconsistent assignment profile fingerprints")
+    fingerprint = next(iter(fingerprints))
+    if not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+        raise ValueError("invalid assignment profile fingerprint")
+    row = transport.get_json(f"{ROOT}/contents/{PROFILE_PATH}?ref={checkout}")
+    if (row.get("path") != PROFILE_PATH or row.get("type") != "file"
+            or row.get("encoding") != "base64" or type(row.get("size")) is not int
+            or not 0 < row["size"] <= MAX_ARCHIVE or not isinstance(row.get("content"), str)):
+        raise ValueError("invalid checked-out assignment profile")
+    if len(row["content"]) > MAX_ARCHIVE * 2:
+        raise ValueError("encoded assignment profile exceeds limit")
+    raw = base64.b64decode("".join(row["content"].split()), validate=True)
+    blob = hashlib.sha1(b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw).hexdigest()
+    if len(raw) != row["size"] or blob != row.get("sha"):
+        raise ValueError("assignment profile Git blob mismatch")
+    path = root / "assignment.json"
+    path.write_bytes(raw)
+    profile = load_profile(path)
+    if not profile or digest(profile) != fingerprint:
+        raise ValueError("checked-out assignment profile digest mismatch")
+    return profile
+
+
 def verify_ci_run(transport: Transport, downloader: ArtifactDownloader, run_id: int,
                   head: str, base: str, attempt: int = 1) -> dict:
-    """Replay the current unweighted four-shard protocol; fail closed on drift."""
+    """Replay four-shard coverage with the exact assignment profile; fail closed on drift."""
     if (type(run_id) is not int or run_id <= 0 or type(attempt) is not int or attempt <= 0
             or not _sha(head) or not _sha(base) or head == base):
         raise ValueError("positive run/attempt and distinct exact head/base required")
@@ -145,7 +175,8 @@ def verify_ci_run(transport: Transport, downloader: ArtifactDownloader, run_id: 
         for i, row in enumerate(rows):
             (root / f"shard-{i}.json").write_text(json.dumps(row), encoding="utf-8")
         profile = root / "profile.json"
-        count = verify(root, COUNT, write_profile=profile, split_modules=SPLIT)
+        assignment = _assignment_profile(transport, checkout, rows, root)
+        count = verify(root, COUNT, assignment, write_profile=profile, split_modules=SPLIT)
         if json.loads(profile.read_text(encoding="utf-8")) != data["ci-module-timings"]:
             raise ValueError("published timing profile differs from replay")
         if summarize_context(rows, expected_identity) != published:
@@ -159,6 +190,7 @@ def verify_ci_run(transport: Transport, downloader: ArtifactDownloader, run_id: 
             "head_sha": head, "base_sha": base, "checkout_sha": checkout,
             "test_count": count, "context": published, "artifact_receipts": receipts,
             "evidence_ref": f"https://github.com/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}",
+            "assignment_profile_sha256": digest(assignment) if assignment else None,
             "matching": "NOT_ESTABLISHED"}
 
 

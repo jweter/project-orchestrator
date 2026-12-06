@@ -153,3 +153,46 @@ def test_replay_rejects_run_changed_during_verification():
     fixture.get_json = changed
     with pytest.raises(ValueError, match="run changed"):
         verify_ci_run(fixture, fixture, RUN_ID, HEAD, BASE)
+
+
+def test_replay_uses_exact_checkout_weighted_assignment(monkeypatch):
+    import base64
+
+    fixture = Fixture()
+    ids = fixture.payload("ci-shard-0")["collected"]
+    profile = {node.split("::")[0]: {"cases": 1, "milliseconds": (index + 1) * 100}
+               for index, node in enumerate(ids)}
+    raw = json.dumps({"schema": 1, "modules": profile}).encode()
+    from engineering.verify_ci_experiment import PROFILE_PATH
+    profile_response = {
+        "path": PROFILE_PATH, "type": "file", "encoding": "base64",
+        "size": len(raw), "content": base64.b64encode(raw).decode(),
+        "sha": hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest(),
+    }
+    original = fixture.get_json
+    def get_json(path):
+        if path == f"{ROOT}/contents/{PROFILE_PATH}?ref={CHECKOUT}":
+            return deepcopy(profile_response)
+        return original(path)
+    monkeypatch.setattr(fixture, "get_json", get_json)
+    for i, selected in enumerate(partition(ids, COUNT, profile, split_modules=SPLIT)):
+        row = fixture.payload(f"ci-shard-{i}")
+        row.update(selected=selected, finished=selected,
+                   module_ms={node.split("::")[0]: 10 for node in selected},
+                   assignment_profile_sha256=digest(profile))
+        fixture.put(f"ci-shard-{i}", f"shard-{i}.json", row)
+    result = verify_ci_run(fixture, fixture, RUN_ID, HEAD, BASE)
+    assert result["test_count"] == len(ids)
+    assert result["assignment_profile_sha256"] == digest(profile)
+    profile_response["sha"] = "0" * 40
+    with pytest.raises(ValueError, match="Git blob mismatch"):
+        verify_ci_run(fixture, fixture, RUN_ID, HEAD, BASE)
+
+
+def test_replay_rejects_inconsistent_assignment_fingerprints():
+    fixture = Fixture()
+    row = fixture.payload("ci-shard-0")
+    row["assignment_profile_sha256"] = "f" * 64
+    fixture.put("ci-shard-0", "shard-0.json", row)
+    with pytest.raises(ValueError, match="inconsistent assignment"):
+        verify_ci_run(fixture, fixture, RUN_ID, HEAD, BASE)

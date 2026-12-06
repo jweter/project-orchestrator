@@ -1,0 +1,2859 @@
+{
+  "modules": {
+    "tests/test_accepted_event_dispatch_coordinator_path_validation.py": {
+      "cases": 7,
+      "milliseconds": 31
+    },
+    "tests/test_accountability.py": {
+      "cases": 4,
+      "milliseconds": 15
+    },
+    "tests/test_activation_capability_boundary.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_actor_experiments.py": {
+      "cases": 3,
+      "milliseconds": 16
+    },
+    "tests/test_actor_metrics.py": {
+      "cases": 4,
+      "milliseconds": 0
+    },
+    "tests/test_actor_revision_rollover.py": {
+      "cases": 4,
+      "milliseconds": 15
+    },
+    "tests/test_actor_runner_import_provenance.py": {
+      "cases": 2,
+      "milliseconds": 188
+    },
+    "tests/test_adaptive_flow_controller.py": {
+      "cases": 5,
+      "milliseconds": 15
+    },
+    "tests/test_adaptive_runner_allocation.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_agent_action_guard.py": {
+      "cases": 9,
+      "milliseconds": 31
+    },
+    "tests/test_agent_eval.py": {
+      "cases": 12,
+      "milliseconds": 31
+    },
+    "tests/test_agent_eval_runner.py": {
+      "cases": 5,
+      "milliseconds": 1563
+    },
+    "tests/test_agent_voice.py": {
+      "cases": 4,
+      "milliseconds": 0
+    },
+    "tests/test_all_lanes_terminal.py": {
+      "cases": 3,
+      "milliseconds": 15
+    },
+    "tests/test_area_learning.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_async_gate_rotation.py": {
+      "cases": 4,
+      "milliseconds": 0
+    },
+    "tests/test_async_gate_rotation_evidence.py": {
+      "cases": 3,
+      "milliseconds": 109
+    },
+    "tests/test_atomic_grant_lifecycle.py": {
+      "cases": 4,
+      "milliseconds": 31
+    },
+    "tests/test_atomic_json_durability.py": {
+      "cases": 2,
+      "milliseconds": 15
+    },
+    "tests/test_autonomous_burst_proof.py": {
+      "cases": 3,
+      "milliseconds": 16
+    },
+    "tests/test_autonomous_contract_guard.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_autonomous_loop.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_autonomous_slice_builder.py": {
+      "cases": 74,
+      "milliseconds": 7453
+    },
+    "tests/test_autonomous_watchdog.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_blocker_buddy.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_branch_lifecycle.py": {
+      "cases": 8,
+      "milliseconds": 15
+    },
+    "tests/test_branch_reconciliation.py": {
+      "cases": 14,
+      "milliseconds": 16
+    },
+    "tests/test_builder_architecture_budget.py": {
+      "cases": 3,
+      "milliseconds": 15
+    },
+    "tests/test_builder_invocation_identity.py": {
+      "cases": 6,
+      "milliseconds": 31
+    },
+    "tests/test_burst_state_validation.py": {
+      "cases": 10,
+      "milliseconds": 32
+    },
+    "tests/test_candidate_registry.py": {
+      "cases": 12,
+      "milliseconds": 31
+    },
+    "tests/test_canon_state_machine.py": {
+      "cases": 51,
+      "milliseconds": 141
+    },
+    "tests/test_canon_worker_memory.py": {
+      "cases": 9,
+      "milliseconds": 47
+    },
+    "tests/test_capability_applicability.py": {
+      "cases": 3,
+      "milliseconds": 16
+    },
+    "tests/test_capability_authority.py": {
+      "cases": 4,
+      "milliseconds": 15
+    },
+    "tests/test_capability_authority_runtime.py": {
+      "cases": 3,
+      "milliseconds": 16
+    },
+    "tests/test_capability_reconciliation.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_capability_slice_contract.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_ci_experiment_context.py": {
+      "cases": 10,
+      "milliseconds": 812
+    },
+    "tests/test_ci_failure_router.py": {
+      "cases": 5,
+      "milliseconds": 0
+    },
+    "tests/test_ci_repair_executor.py": {
+      "cases": 6,
+      "milliseconds": 1640
+    },
+    "tests/test_ci_sharding.py": {
+      "cases": 9,
+      "milliseconds": 2891
+    },
+    "tests/test_claude_actor_selection.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_claude_dispatch.py": {
+      "cases": 3,
+      "milliseconds": 16
+    },
+    "tests/test_claude_ingestion.py": {
+      "cases": 3,
+      "milliseconds": 16
+    },
+    "tests/test_claude_mailbox_lifecycle.py": {
+      "cases": 23,
+      "milliseconds": 578
+    },
+    "tests/test_claude_runner_lane.py": {
+      "cases": 8,
+      "milliseconds": 15
+    },
+    "tests/test_closed_loop.py": {
+      "cases": 16,
+      "milliseconds": 16
+    },
+    "tests/test_closed_loop_actor_routing.py": {
+      "cases": 3,
+      "milliseconds": 15
+    },
+    "tests/test_compatibility.py": {
+      "cases": 7,
+      "milliseconds": 0
+    },
+    "tests/test_context_compression_benchmark.py": {
+      "cases": 5,
+      "milliseconds": 0
+    },
+    "tests/test_continuation_burst_identity.py": {
+      "cases": 2,
+      "milliseconds": 32
+    },
+    "tests/test_continuation_burst_loop.py": {
+      "cases": 7,
+      "milliseconds": 0
+    },
+    "tests/test_continuation_chain_anchor.py": {
+      "cases": 6,
+      "milliseconds": 47
+    },
+    "tests/test_continuation_crash_journal.py": {
+      "cases": 6,
+      "milliseconds": 47
+    },
+    "tests/test_continuation_hash_chain.py": {
+      "cases": 4,
+      "milliseconds": 578
+    },
+    "tests/test_continuation_lineage_integrity.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_continuation_sequence_integrity.py": {
+      "cases": 9,
+      "milliseconds": 63
+    },
+    "tests/test_continuous_flow_supervisor.py": {
+      "cases": 110,
+      "milliseconds": 390
+    },
+    "tests/test_control_surface_consolidation.py": {
+      "cases": 6,
+      "milliseconds": 31
+    },
+    "tests/test_crash_resume_burst.py": {
+      "cases": 4,
+      "milliseconds": 15
+    },
+    "tests/test_dashboard_work_lanes.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_datadog_actor_metrics.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_decision.py": {
+      "cases": 11,
+      "milliseconds": 1203
+    },
+    "tests/test_decision_learning.py": {
+      "cases": 4,
+      "milliseconds": 31
+    },
+    "tests/test_decision_outcome.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_desktop_control_receipt_windows.py": {
+      "cases": 3,
+      "milliseconds": 4875
+    },
+    "tests/test_desktop_one_click_wheel.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_desktop_owner_controller_wiring.py": {
+      "cases": 13,
+      "milliseconds": 4890
+    },
+    "tests/test_direction_expansion.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_direction_outbox.py": {
+      "cases": 3,
+      "milliseconds": 16
+    },
+    "tests/test_direction_requests.py": {
+      "cases": 3,
+      "milliseconds": 16
+    },
+    "tests/test_dirty_worker_recovery.py": {
+      "cases": 2,
+      "milliseconds": 328
+    },
+    "tests/test_disabled_local_release_promotion.py": {
+      "cases": 4,
+      "milliseconds": 7219
+    },
+    "tests/test_durable_pr_recovery.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_durable_runner_occupancy.py": {
+      "cases": 4,
+      "milliseconds": 15
+    },
+    "tests/test_emerging_compute.py": {
+      "cases": 14,
+      "milliseconds": 47
+    },
+    "tests/test_engineering_scientist.py": {
+      "cases": 20,
+      "milliseconds": 63
+    },
+    "tests/test_environment_provisioning.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_environment_provisioning_execution.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_evidence_collector.py": {
+      "cases": 30,
+      "milliseconds": 63
+    },
+    "tests/test_evolution_activation_gate.py": {
+      "cases": 9,
+      "milliseconds": 16
+    },
+    "tests/test_evolution_bridge.py": {
+      "cases": 19,
+      "milliseconds": 62
+    },
+    "tests/test_evolution_engine.py": {
+      "cases": 13,
+      "milliseconds": 16
+    },
+    "tests/test_exact_head_preflight.py": {
+      "cases": 2,
+      "milliseconds": 0
+    },
+    "tests/test_execution_authority.py": {
+      "cases": 11,
+      "milliseconds": 282
+    },
+    "tests/test_execution_continuation.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_execution_dispatch.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_execution_identity_enforcement.py": {
+      "cases": 4,
+      "milliseconds": 31
+    },
+    "tests/test_execution_reconciliation.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_execution_runtime.py": {
+      "cases": 9,
+      "milliseconds": 94
+    },
+    "tests/test_execution_slice_issuer.py": {
+      "cases": 4,
+      "milliseconds": 31
+    },
+    "tests/test_exponential_engine.py": {
+      "cases": 11,
+      "milliseconds": 15
+    },
+    "tests/test_external_capability_acquisition.py": {
+      "cases": 6,
+      "milliseconds": 15
+    },
+    "tests/test_external_capability_tracker.py": {
+      "cases": 5,
+      "milliseconds": 0
+    },
+    "tests/test_failed_pr_accountability.py": {
+      "cases": 2,
+      "milliseconds": 16
+    },
+    "tests/test_failure_envelope.py": {
+      "cases": 6,
+      "milliseconds": 16
+    },
+    "tests/test_failure_learning.py": {
+      "cases": 6,
+      "milliseconds": 15
+    },
+    "tests/test_failure_lesson_filtering.py": {
+      "cases": 2,
+      "milliseconds": 16
+    },
+    "tests/test_fallback_control_contract.py": {
+      "cases": 9,
+      "milliseconds": 15
+    },
+    "tests/test_fast_gate.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_flow_observability.py": {
+      "cases": 5,
+      "milliseconds": 0
+    },
+    "tests/test_flow_signal.py": {
+      "cases": 11,
+      "milliseconds": 16
+    },
+    "tests/test_foreman.py": {
+      "cases": 11,
+      "milliseconds": 16
+    },
+    "tests/test_foundry_dashboard_server.py": {
+      "cases": 7,
+      "milliseconds": 11797
+    },
+    "tests/test_free_builder_benchmark.py": {
+      "cases": 11,
+      "milliseconds": 3172
+    },
+    "tests/test_frontier_replenishment.py": {
+      "cases": 12,
+      "milliseconds": 62
+    },
+    "tests/test_github_evidence.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_github_evidence_watch_loop.py": {
+      "cases": 5,
+      "milliseconds": 188
+    },
+    "tests/test_github_flow_events.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_github_pr_activity_advisory.py": {
+      "cases": 15,
+      "milliseconds": 235
+    },
+    "tests/test_github_runtime_boundary.py": {
+      "cases": 2,
+      "milliseconds": 0
+    },
+    "tests/test_give_me_control_unloads_models.py": {
+      "cases": 4,
+      "milliseconds": 5625
+    },
+    "tests/test_grant_issuance_boundary.py": {
+      "cases": 4,
+      "milliseconds": 15
+    },
+    "tests/test_grant_issuance_lock.py": {
+      "cases": 5,
+      "milliseconds": 156
+    },
+    "tests/test_grant_lifecycle_contention_budget.py": {
+      "cases": 3,
+      "milliseconds": 15
+    },
+    "tests/test_green_pr_merger.py": {
+      "cases": 45,
+      "milliseconds": 78
+    },
+    "tests/test_green_pr_review_settlement.py": {
+      "cases": 6,
+      "milliseconds": 0
+    },
+    "tests/test_green_pr_watch_loop.py": {
+      "cases": 11,
+      "milliseconds": 47
+    },
+    "tests/test_hands_off_completion_certificate.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_hands_off_readiness.py": {
+      "cases": 13,
+      "milliseconds": 2031
+    },
+    "tests/test_harness_audit.py": {
+      "cases": 9,
+      "milliseconds": 47
+    },
+    "tests/test_harness_security.py": {
+      "cases": 6,
+      "milliseconds": 16
+    },
+    "tests/test_human_control_contract.py": {
+      "cases": 12,
+      "milliseconds": 3000
+    },
+    "tests/test_human_ownership.py": {
+      "cases": 7,
+      "milliseconds": 156
+    },
+    "tests/test_import_provenance.py": {
+      "cases": 2,
+      "milliseconds": 15
+    },
+    "tests/test_independent_pr_controller.py": {
+      "cases": 10,
+      "milliseconds": 235
+    },
+    "tests/test_independent_review_benchmark.py": {
+      "cases": 11,
+      "milliseconds": 31
+    },
+    "tests/test_independent_review_native.py": {
+      "cases": 10,
+      "milliseconds": 15
+    },
+    "tests/test_independent_review_packet.py": {
+      "cases": 6,
+      "milliseconds": 2422
+    },
+    "tests/test_independent_review_report.py": {
+      "cases": 13,
+      "milliseconds": 16
+    },
+    "tests/test_independent_verdict.py": {
+      "cases": 4,
+      "milliseconds": 1344
+    },
+    "tests/test_inventory.py": {
+      "cases": 2,
+      "milliseconds": 15
+    },
+    "tests/test_iron_continuum_daily_verified_update.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_iron_continuum_mcp_daily_update.py": {
+      "cases": 7,
+      "milliseconds": 31
+    },
+    "tests/test_iron_continuum_restart_consistency.py": {
+      "cases": 18,
+      "milliseconds": 110
+    },
+    "tests/test_iron_continuum_review_freshness.py": {
+      "cases": 10,
+      "milliseconds": 31
+    },
+    "tests/test_iron_continuum_sqlite_learning.py": {
+      "cases": 4,
+      "milliseconds": 62
+    },
+    "tests/test_iron_foreman.py": {
+      "cases": 5,
+      "milliseconds": 172
+    },
+    "tests/test_iron_foreman_guardian.py": {
+      "cases": 3,
+      "milliseconds": 47
+    },
+    "tests/test_iron_god_acceptance.py": {
+      "cases": 6,
+      "milliseconds": 4281
+    },
+    "tests/test_iron_god_acceptance_first_companions.py": {
+      "cases": 4,
+      "milliseconds": 15
+    },
+    "tests/test_iron_god_advisory_mailbox.py": {
+      "cases": 56,
+      "milliseconds": 4844
+    },
+    "tests/test_iron_god_allocation_gate.py": {
+      "cases": 6,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_ambiguity_detector.py": {
+      "cases": 7,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_approved_example_immutability.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_artifact_retention.py": {
+      "cases": 20,
+      "milliseconds": 47
+    },
+    "tests/test_iron_god_backlog_environment_failures.py": {
+      "cases": 8,
+      "milliseconds": 62
+    },
+    "tests/test_iron_god_backlog_inflight_guard.py": {
+      "cases": 5,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_backlog_list_elements.py": {
+      "cases": 6,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_backlog_malformed_payload.py": {
+      "cases": 9,
+      "milliseconds": 15
+    },
+    "tests/test_iron_god_backlog_root_schema.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_backlog_state_corruption.py": {
+      "cases": 13,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_backlog_transaction_lock.py": {
+      "cases": 3,
+      "milliseconds": 484
+    },
+    "tests/test_iron_god_blocked_repo_fairness.py": {
+      "cases": 1,
+      "milliseconds": 8532
+    },
+    "tests/test_iron_god_cache_retention.py": {
+      "cases": 8,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_calibration.py": {
+      "cases": 18,
+      "milliseconds": 10516
+    },
+    "tests/test_iron_god_canary_codegen.py": {
+      "cases": 20,
+      "milliseconds": 10375
+    },
+    "tests/test_iron_god_candidate_local_acceptance.py": {
+      "cases": 6,
+      "milliseconds": 3500
+    },
+    "tests/test_iron_god_candidate_refs.py": {
+      "cases": 10,
+      "milliseconds": 5250
+    },
+    "tests/test_iron_god_canon_lane.py": {
+      "cases": 27,
+      "milliseconds": 35797
+    },
+    "tests/test_iron_god_capability_graph_parser.py": {
+      "cases": 7,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_capable_admission.py": {
+      "cases": 12,
+      "milliseconds": 32
+    },
+    "tests/test_iron_god_capable_builder.py": {
+      "cases": 46,
+      "milliseconds": 141
+    },
+    "tests/test_iron_god_capable_engine.py": {
+      "cases": 30,
+      "milliseconds": 3000
+    },
+    "tests/test_iron_god_capacity_model.py": {
+      "cases": 23,
+      "milliseconds": 63
+    },
+    "tests/test_iron_god_checkpoint_controller.py": {
+      "cases": 11,
+      "milliseconds": 15
+    },
+    "tests/test_iron_god_ci_watcher.py": {
+      "cases": 7,
+      "milliseconds": 15
+    },
+    "tests/test_iron_god_combined_regression.py": {
+      "cases": 6,
+      "milliseconds": 4031
+    },
+    "tests/test_iron_god_command_center.py": {
+      "cases": 28,
+      "milliseconds": 16562
+    },
+    "tests/test_iron_god_commissioning_diagnostics.py": {
+      "cases": 10,
+      "milliseconds": 2625
+    },
+    "tests/test_iron_god_complete_loop_proof.py": {
+      "cases": 2,
+      "milliseconds": 9172
+    },
+    "tests/test_iron_god_conflict_aware_scheduling.py": {
+      "cases": 12,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_conflict_detector.py": {
+      "cases": 8,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_control_consumer_audit.py": {
+      "cases": 11,
+      "milliseconds": 94
+    },
+    "tests/test_iron_god_cpp_builder.py": {
+      "cases": 29,
+      "milliseconds": 7688
+    },
+    "tests/test_iron_god_cpp_lane.py": {
+      "cases": 26,
+      "milliseconds": 79
+    },
+    "tests/test_iron_god_crash_bootstrap.py": {
+      "cases": 5,
+      "milliseconds": 15
+    },
+    "tests/test_iron_god_dependency_resolution.py": {
+      "cases": 7,
+      "milliseconds": 2187
+    },
+    "tests/test_iron_god_desktop_control_proof.py": {
+      "cases": 23,
+      "milliseconds": 63
+    },
+    "tests/test_iron_god_desktop_inbox.py": {
+      "cases": 12,
+      "milliseconds": 250
+    },
+    "tests/test_iron_god_desktop_readiness.py": {
+      "cases": 21,
+      "milliseconds": 126
+    },
+    "tests/test_iron_god_desktop_requests.py": {
+      "cases": 17,
+      "milliseconds": 421
+    },
+    "tests/test_iron_god_desktop_shadow_consumer.py": {
+      "cases": 11,
+      "milliseconds": 62
+    },
+    "tests/test_iron_god_dev_mode.py": {
+      "cases": 46,
+      "milliseconds": 203
+    },
+    "tests/test_iron_god_development_memory.py": {
+      "cases": 18,
+      "milliseconds": 125
+    },
+    "tests/test_iron_god_directed_edit.py": {
+      "cases": 14,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_dispatch_claim_recovery.py": {
+      "cases": 20,
+      "milliseconds": 30265
+    },
+    "tests/test_iron_god_draft_author.py": {
+      "cases": 8,
+      "milliseconds": 15
+    },
+    "tests/test_iron_god_duplicate_suppression.py": {
+      "cases": 7,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_eligibility_diagnostics.py": {
+      "cases": 18,
+      "milliseconds": 94
+    },
+    "tests/test_iron_god_engineering_evidence.py": {
+      "cases": 44,
+      "milliseconds": 469
+    },
+    "tests/test_iron_god_everward_adapter.py": {
+      "cases": 6,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_evidence_guided_retries.py": {
+      "cases": 11,
+      "milliseconds": 78
+    },
+    "tests/test_iron_god_exact_head_guard.py": {
+      "cases": 10,
+      "milliseconds": 2266
+    },
+    "tests/test_iron_god_exclusive_dispatch.py": {
+      "cases": 2,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_execution_status.py": {
+      "cases": 21,
+      "milliseconds": 2500
+    },
+    "tests/test_iron_god_failed_source.py": {
+      "cases": 31,
+      "milliseconds": 156
+    },
+    "tests/test_iron_god_failed_worker_recovery.py": {
+      "cases": 7,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_failure_classification.py": {
+      "cases": 26,
+      "milliseconds": 78
+    },
+    "tests/test_iron_god_flight_recorder.py": {
+      "cases": 3,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_force_kill_recovery.py": {
+      "cases": 1,
+      "milliseconds": 8406
+    },
+    "tests/test_iron_god_gate_watch.py": {
+      "cases": 20,
+      "milliseconds": 32
+    },
+    "tests/test_iron_god_gdscript_builder.py": {
+      "cases": 9,
+      "milliseconds": 63
+    },
+    "tests/test_iron_god_gdscript_scheduler.py": {
+      "cases": 21,
+      "milliseconds": 109
+    },
+    "tests/test_iron_god_github_adapter.py": {
+      "cases": 6,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_handoff_assessment.py": {
+      "cases": 5,
+      "milliseconds": 63
+    },
+    "tests/test_iron_god_handoff_dependencies.py": {
+      "cases": 13,
+      "milliseconds": 313
+    },
+    "tests/test_iron_god_handoff_evidence.py": {
+      "cases": 11,
+      "milliseconds": 125
+    },
+    "tests/test_iron_god_human_debt_representation.py": {
+      "cases": 8,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_integration_worktree.py": {
+      "cases": 9,
+      "milliseconds": 4375
+    },
+    "tests/test_iron_god_issue_importer.py": {
+      "cases": 14,
+      "milliseconds": 46
+    },
+    "tests/test_iron_god_ke_core_product_reality_acceptance_integration.py": {
+      "cases": 3,
+      "milliseconds": 4188
+    },
+    "tests/test_iron_god_knowledge_engine_adapter.py": {
+      "cases": 5,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_learning_feedback.py": {
+      "cases": 10,
+      "milliseconds": 125
+    },
+    "tests/test_iron_god_live_ollama_canary_cli.py": {
+      "cases": 14,
+      "milliseconds": 12016
+    },
+    "tests/test_iron_god_local_drafter.py": {
+      "cases": 92,
+      "milliseconds": 24890
+    },
+    "tests/test_iron_god_local_first_escalation_policy.py": {
+      "cases": 4,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_local_model.py": {
+      "cases": 40,
+      "milliseconds": 11813
+    },
+    "tests/test_iron_god_local_ollama_recovery.py": {
+      "cases": 24,
+      "milliseconds": 109
+    },
+    "tests/test_iron_god_local_worker_migration.py": {
+      "cases": 5,
+      "milliseconds": 93
+    },
+    "tests/test_iron_god_mcp_cli.py": {
+      "cases": 17,
+      "milliseconds": 953
+    },
+    "tests/test_iron_god_mcp_housekeeping.py": {
+      "cases": 8,
+      "milliseconds": 47
+    },
+    "tests/test_iron_god_mcp_protocol.py": {
+      "cases": 4,
+      "milliseconds": 9875
+    },
+    "tests/test_iron_god_mcp_readonly_bridge.py": {
+      "cases": 18,
+      "milliseconds": 671
+    },
+    "tests/test_iron_god_memory_wait.py": {
+      "cases": 8,
+      "milliseconds": 1781
+    },
+    "tests/test_iron_god_merge_readiness_repo_policy.py": {
+      "cases": 6,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_merge_safety.py": {
+      "cases": 13,
+      "milliseconds": 32
+    },
+    "tests/test_iron_god_microtask_progress.py": {
+      "cases": 11,
+      "milliseconds": 750
+    },
+    "tests/test_iron_god_microtask_repair_advisor.py": {
+      "cases": 13,
+      "milliseconds": 79
+    },
+    "tests/test_iron_god_microtask_repair_handoff.py": {
+      "cases": 23,
+      "milliseconds": 46
+    },
+    "tests/test_iron_god_microtask_repair_intake.py": {
+      "cases": 13,
+      "milliseconds": 109
+    },
+    "tests/test_iron_god_microtask_repair_outline.py": {
+      "cases": 20,
+      "milliseconds": 62
+    },
+    "tests/test_iron_god_migration_readiness.py": {
+      "cases": 11,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_milestone_refs.py": {
+      "cases": 8,
+      "milliseconds": 2235
+    },
+    "tests/test_iron_god_milestone_resolution.py": {
+      "cases": 10,
+      "milliseconds": 63
+    },
+    "tests/test_iron_god_model_bench.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_model_routing.py": {
+      "cases": 19,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_named_owner_examples.py": {
+      "cases": 14,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_observability.py": {
+      "cases": 33,
+      "milliseconds": 437
+    },
+    "tests/test_iron_god_offdevice_checkpoint.py": {
+      "cases": 5,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_offload.py": {
+      "cases": 20,
+      "milliseconds": 6095
+    },
+    "tests/test_iron_god_offload_cli.py": {
+      "cases": 2,
+      "milliseconds": 1109
+    },
+    "tests/test_iron_god_offload_eligibility.py": {
+      "cases": 39,
+      "milliseconds": 422
+    },
+    "tests/test_iron_god_offload_git_intake.py": {
+      "cases": 10,
+      "milliseconds": 8172
+    },
+    "tests/test_iron_god_offload_producer.py": {
+      "cases": 19,
+      "milliseconds": 296
+    },
+    "tests/test_iron_god_offload_receipts.py": {
+      "cases": 24,
+      "milliseconds": 5250
+    },
+    "tests/test_iron_god_orchestration_caller.py": {
+      "cases": 9,
+      "milliseconds": 19829
+    },
+    "tests/test_iron_god_orchestration_caller_product_reality_blocking.py": {
+      "cases": 2,
+      "milliseconds": 6875
+    },
+    "tests/test_iron_god_orchestration_caller_repository_aware_paths.py": {
+      "cases": 10,
+      "milliseconds": 641
+    },
+    "tests/test_iron_god_owner_control.py": {
+      "cases": 26,
+      "milliseconds": 1063
+    },
+    "tests/test_iron_god_phase9_publication_independence_stress.py": {
+      "cases": 2,
+      "milliseconds": 953
+    },
+    "tests/test_iron_god_pipeline_trace.py": {
+      "cases": 26,
+      "milliseconds": 4766
+    },
+    "tests/test_iron_god_portfolio_merger.py": {
+      "cases": 103,
+      "milliseconds": 328
+    },
+    "tests/test_iron_god_post_merge_sync.py": {
+      "cases": 14,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_preflight_baseline.py": {
+      "cases": 14,
+      "milliseconds": 62
+    },
+    "tests/test_iron_god_product_lane.py::test_a_backlog_item_waits_for_its_dependencies_and_stops_after_its_attempts": {
+      "cases": 1,
+      "milliseconds": 5140
+    },
+    "tests/test_iron_god_product_lane.py::test_a_diagnostics_failure_never_stops_the_rotation": {
+      "cases": 1,
+      "milliseconds": 1750
+    },
+    "tests/test_iron_god_product_lane.py::test_a_directed_slice_whose_tests_already_pass_on_main_is_not_built": {
+      "cases": 1,
+      "milliseconds": 3578
+    },
+    "tests/test_iron_god_product_lane.py::test_a_draft_job_holds_the_runtime_lease_so_a_repair_or_build_cannot_run_beside_it": {
+      "cases": 1,
+      "milliseconds": 188
+    },
+    "tests/test_iron_god_product_lane.py::test_a_failed_directed_slice_is_never_retried_and_never_committed": {
+      "cases": 4,
+      "milliseconds": 17922
+    },
+    "tests/test_iron_god_product_lane.py::test_a_failed_git_pin_reinstall_reports_it_and_leaves_the_environment_marker_stale": {
+      "cases": 1,
+      "milliseconds": 797
+    },
+    "tests/test_iron_god_product_lane.py::test_a_file_under_another_open_pull_request_blocks_the_slice_without_using_its_attempt": {
+      "cases": 1,
+      "milliseconds": 4406
+    },
+    "tests/test_iron_god_product_lane.py::test_a_finding_outside_the_slice_module_is_not_repaired_blindly": {
+      "cases": 1,
+      "milliseconds": 1782
+    },
+    "tests/test_iron_god_product_lane.py::test_a_generation_in_progress_is_never_interrupted_by_the_unload": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_a_generic_with_the_wrong_number_of_type_arguments_is_made_valid_before_the_build": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_a_green_pull_request_with_an_unresolved_blocking_finding_never_merges": {
+      "cases": 1,
+      "milliseconds": 2562
+    },
+    "tests/test_iron_god_product_lane.py::test_a_hard_task_waits_for_memory_instead_of_being_downgraded": {
+      "cases": 1,
+      "milliseconds": 562
+    },
+    "tests/test_iron_god_product_lane.py::test_a_harvested_draft_is_logged_against_its_own_repository_not_the_one_being_refilled": {
+      "cases": 1,
+      "milliseconds": 187
+    },
+    "tests/test_iron_god_product_lane.py::test_a_head_lookup_timeout_or_failure_blocks_only_that_repository": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_a_malformed_backlog_item_is_named_in_the_idle_report_instead_of_vanishing": {
+      "cases": 1,
+      "milliseconds": 1860
+    },
+    "tests/test_iron_god_product_lane.py::test_a_malformed_model_reply_is_a_failed_plan_not_a_crash": {
+      "cases": 1,
+      "milliseconds": 906
+    },
+    "tests/test_iron_god_product_lane.py::test_a_merge_failure_is_recorded_without_corrupting_the_backlog": {
+      "cases": 1,
+      "milliseconds": 2640
+    },
+    "tests/test_iron_god_product_lane.py::test_a_module_that_imports_a_builtin_from_typing_still_has_to_pass_its_tests_after_the_repair": {
+      "cases": 1,
+      "milliseconds": 2015
+    },
+    "tests/test_iron_god_product_lane.py::test_a_module_written_under_its_bare_name_is_moved_into_the_planned_path": {
+      "cases": 1,
+      "milliseconds": 2641
+    },
+    "tests/test_iron_god_product_lane.py::test_a_new_unverified_commit_invalidates_the_verification": {
+      "cases": 1,
+      "milliseconds": 2406
+    },
+    "tests/test_iron_god_product_lane.py::test_a_not_ready_verdict_expires_when_main_moves_but_never_when_main_is_unknown": {
+      "cases": 1,
+      "milliseconds": 172
+    },
+    "tests/test_iron_god_product_lane.py::test_a_plan_repeating_an_already_attempted_function_is_sent_back_for_a_different_one": {
+      "cases": 1,
+      "milliseconds": 1703
+    },
+    "tests/test_iron_god_product_lane.py::test_a_plan_reusing_an_existing_module_name_gets_a_new_module_named_after_its_function": {
+      "cases": 1,
+      "milliseconds": 2156
+    },
+    "tests/test_iron_god_product_lane.py::test_a_plan_touching_a_file_under_review_is_refused_before_any_code": {
+      "cases": 1,
+      "milliseconds": 953
+    },
+    "tests/test_iron_god_product_lane.py::test_a_planner_slip_is_corrected_only_when_an_independent_derivation_agrees_with_the_code": {
+      "cases": 1,
+      "milliseconds": 2891
+    },
+    "tests/test_iron_god_product_lane.py::test_a_properly_verified_pull_request_merges_automatically": {
+      "cases": 1,
+      "milliseconds": 1906
+    },
+    "tests/test_iron_god_product_lane.py::test_a_raising_head_lookup_never_aborts_the_lane": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_a_rebuilt_environment_force_reinstalls_the_pinned_git_commit": {
+      "cases": 1,
+      "milliseconds": 672
+    },
+    "tests/test_iron_god_product_lane.py::test_a_rejected_plan_gets_one_repair_with_the_exact_reason": {
+      "cases": 1,
+      "milliseconds": 1766
+    },
+    "tests/test_iron_god_product_lane.py::test_a_repair_that_edits_the_generated_tests_gets_them_restored_and_still_has_to_pass": {
+      "cases": 1,
+      "milliseconds": 1891
+    },
+    "tests/test_iron_god_product_lane.py::test_a_repair_whose_worker_vanished_is_reconciled_not_stranded": {
+      "cases": 1,
+      "milliseconds": 2953
+    },
+    "tests/test_iron_god_product_lane.py::test_a_repaired_pull_request_is_reverified_and_then_merges": {
+      "cases": 1,
+      "milliseconds": 5281
+    },
+    "tests/test_iron_god_product_lane.py::test_a_repository_awaiting_ci_is_skipped_so_its_next_turn_starts_from_the_merged_main": {
+      "cases": 1,
+      "milliseconds": 3078
+    },
+    "tests/test_iron_god_product_lane.py::test_a_repository_failing_its_own_base_preflight_is_skipped_by_the_rotation": {
+      "cases": 1,
+      "milliseconds": 1422
+    },
+    "tests/test_iron_god_product_lane.py::test_a_repository_with_an_open_publication_is_not_replanned": {
+      "cases": 1,
+      "milliseconds": 1594
+    },
+    "tests/test_iron_god_product_lane.py::test_a_repository_with_only_loose_scripts_counts_its_script_directories": {
+      "cases": 1,
+      "milliseconds": 234
+    },
+    "tests/test_iron_god_product_lane.py::test_a_repository_with_real_packages_ignores_loose_script_directories": {
+      "cases": 1,
+      "milliseconds": 172
+    },
+    "tests/test_iron_god_product_lane.py::test_a_repository_without_a_python_package_is_recorded_not_eligible": {
+      "cases": 1,
+      "milliseconds": 438
+    },
+    "tests/test_iron_god_product_lane.py::test_a_repository_without_a_python_package_is_unsupported_for_the_local_builder": {
+      "cases": 1,
+      "milliseconds": 734
+    },
+    "tests/test_iron_god_product_lane.py::test_a_reviewer_follow_up_on_the_current_head_reaches_the_repair_worker": {
+      "cases": 1,
+      "milliseconds": 5563
+    },
+    "tests/test_iron_god_product_lane.py::test_a_reviewer_reopening_a_repaired_finding_on_the_new_head_gets_another_repair_not_a_resolve": {
+      "cases": 1,
+      "milliseconds": 3891
+    },
+    "tests/test_iron_god_product_lane.py::test_a_routine_api_error_is_a_recorded_blocker_not_a_crash": {
+      "cases": 1,
+      "milliseconds": 171
+    },
+    "tests/test_iron_god_product_lane.py::test_a_safe_repair_keeps_valid_aliases_comments_and_surrounding_code": {
+      "cases": 1,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_product_lane.py::test_a_slice_completed_by_another_developer_is_verified_on_main_and_unblocks_its_dependents": {
+      "cases": 2,
+      "milliseconds": 13610
+    },
+    "tests/test_iron_god_product_lane.py::test_a_standing_missing_examples_question_is_asked_once": {
+      "cases": 1,
+      "milliseconds": 250
+    },
+    "tests/test_iron_god_product_lane.py::test_a_stray_file_the_agent_staged_is_unstaged_and_removed_and_the_turn_is_accepted": {
+      "cases": 1,
+      "milliseconds": 1813
+    },
+    "tests/test_iron_god_product_lane.py::test_a_successful_merge_is_recorded_as_a_completed_delivery": {
+      "cases": 1,
+      "milliseconds": 2781
+    },
+    "tests/test_iron_god_product_lane.py::test_a_task_above_every_calibrated_level_waits_for_calibration_not_memory": {
+      "cases": 1,
+      "milliseconds": 234
+    },
+    "tests/test_iron_god_product_lane.py::test_a_valid_signature_is_returned_exactly_as_written": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_an_approved_directed_slice_changes_only_its_unit_and_is_published_with_its_roadmap_link": {
+      "cases": 1,
+      "milliseconds": 6969
+    },
+    "tests/test_iron_god_product_lane.py::test_an_approved_item_needs_an_assignee_and_the_ownership_command_filters_by_path": {
+      "cases": 1,
+      "milliseconds": 187
+    },
+    "tests/test_iron_god_product_lane.py::test_an_approved_level_2_item_needs_a_complete_direction": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_an_approved_test_already_on_main_that_still_fails_needs_revalidation": {
+      "cases": 1,
+      "milliseconds": 5031
+    },
+    "tests/test_iron_god_product_lane.py::test_an_empty_backlog_is_refilled_from_the_roadmap_and_the_item_merges_through_the_normal_gates": {
+      "cases": 1,
+      "milliseconds": 4828
+    },
+    "tests/test_iron_god_product_lane.py::test_an_example_using_the_key_b_is_not_mistaken_for_bytes": {
+      "cases": 1,
+      "milliseconds": 1672
+    },
+    "tests/test_iron_god_product_lane.py::test_an_idle_lane_recovers_when_an_approved_item_appears_without_a_restart": {
+      "cases": 1,
+      "milliseconds": 2657
+    },
+    "tests/test_iron_god_product_lane.py::test_an_idle_lane_says_why_each_candidate_is_excluded_and_writes_the_full_table": {
+      "cases": 1,
+      "milliseconds": 1890
+    },
+    "tests/test_iron_god_product_lane.py::test_an_invalid_direction_is_rejected_before_the_model_is_called": {
+      "cases": 6,
+      "milliseconds": 13140
+    },
+    "tests/test_iron_god_product_lane.py::test_an_unreachable_ollama_never_fails_the_gate_and_releases_the_slot": {
+      "cases": 4,
+      "milliseconds": 15
+    },
+    "tests/test_iron_god_product_lane.py::test_an_unreachable_repository_cannot_leave_a_settled_preflight_blocking_the_rest": {
+      "cases": 1,
+      "milliseconds": 203
+    },
+    "tests/test_iron_god_product_lane.py::test_an_unrepairable_finding_is_bounded_and_blocks_with_its_evidence": {
+      "cases": 1,
+      "milliseconds": 3593
+    },
+    "tests/test_iron_god_product_lane.py::test_approved_directed_worker_makes_one_evidence_driven_local_repair": {
+      "cases": 1,
+      "milliseconds": 8141
+    },
+    "tests/test_iron_god_product_lane.py::test_approved_work_that_only_memory_holds_back_is_a_memory_wait_not_an_idle_lane": {
+      "cases": 1,
+      "milliseconds": 1781
+    },
+    "tests/test_iron_god_product_lane.py::test_backlog_mode_builds_only_approved_items_exactly_as_written_and_links_the_pr_to_the_roadmap": {
+      "cases": 1,
+      "milliseconds": 4000
+    },
+    "tests/test_iron_god_product_lane.py::test_build_prompt_is_the_lean_commissioning_prompt_naming_only_the_planned_module": {
+      "cases": 1,
+      "milliseconds": 1515
+    },
+    "tests/test_iron_god_product_lane.py::test_builtin_names_imported_from_typing_are_dropped_and_other_imports_kept": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_capable_requests_are_logged_and_never_fire_unless_enabled_and_configured": {
+      "cases": 1,
+      "milliseconds": 250
+    },
+    "tests/test_iron_god_product_lane.py::test_ci_verdict_requires_reported_green_checks": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_code_still_failing_its_generated_tests_after_one_repair_fails_fast": {
+      "cases": 1,
+      "milliseconds": 1922
+    },
+    "tests/test_iron_god_product_lane.py::test_core_dependency_block_before_model_does_not_spend_unbounded_retries": {
+      "cases": 1,
+      "milliseconds": 688
+    },
+    "tests/test_iron_god_product_lane.py::test_core_fixture_block_stops_preflight_without_baseline_exception": {
+      "cases": 1,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_product_lane.py::test_core_fixture_dependency_probe_checks_exact_resolved_cli": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_core_fixture_dependency_probe_fails_closed_for_missing_or_stale_cli": {
+      "cases": 1,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_product_lane.py::test_core_fixture_provisioning_rejects_unregistered_origin": {
+      "cases": 1,
+      "milliseconds": 171
+    },
+    "tests/test_iron_god_product_lane.py::test_core_fixture_provisioning_uses_committed_source_and_private_environment": {
+      "cases": 1,
+      "milliseconds": 766
+    },
+    "tests/test_iron_god_product_lane.py::test_current_head_review_added_between_merge_readiness_and_merge_queues_repair": {
+      "cases": 1,
+      "milliseconds": 2375
+    },
+    "tests/test_iron_god_product_lane.py::test_dispatch_waits_for_commissioning_and_for_calibration": {
+      "cases": 1,
+      "milliseconds": 172
+    },
+    "tests/test_iron_god_product_lane.py::test_duplicate_backlog_id_rejects_all_occurrences_even_if_first_is_valid": {
+      "cases": 1,
+      "milliseconds": 172
+    },
+    "tests/test_iron_god_product_lane.py::test_every_semantic_slice_state_is_derived_from_the_backlog_and_the_lane_record": {
+      "cases": 8,
+      "milliseconds": 32
+    },
+    "tests/test_iron_god_product_lane.py::test_evidence_retry_rejects_identical_attempt_and_never_loops": {
+      "cases": 1,
+      "milliseconds": 6781
+    },
+    "tests/test_iron_god_product_lane.py::test_external_completion_is_never_claimed_without_a_verified_change_to_the_module": {
+      "cases": 1,
+      "milliseconds": 4906
+    },
+    "tests/test_iron_god_product_lane.py::test_external_merge_of_blocked_pr_reconciles_only_verified_head": {
+      "cases": 2,
+      "milliseconds": 375
+    },
+    "tests/test_iron_god_product_lane.py::test_external_observation_never_rewrites_newer_packet_or_verified_completion": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_failed_attempts_are_remembered_so_the_next_planner_chooses_something_different": {
+      "cases": 1,
+      "milliseconds": 1438
+    },
+    "tests/test_iron_god_product_lane.py::test_failed_ci_blocks_the_turn_and_never_merges": {
+      "cases": 2,
+      "milliseconds": 5437
+    },
+    "tests/test_iron_god_product_lane.py::test_failing_preflight_or_change_gates_never_publish": {
+      "cases": 1,
+      "milliseconds": 3890
+    },
+    "tests/test_iron_god_product_lane.py::test_full_turn_publishes_by_pull_request_and_merges_only_after_ci_is_green": {
+      "cases": 1,
+      "milliseconds": 2531
+    },
+    "tests/test_iron_god_product_lane.py::test_git_pin_reinstall_argv_forces_only_the_exact_git_commits": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_incomplete_required_ci_never_merges": {
+      "cases": 1,
+      "milliseconds": 1907
+    },
+    "tests/test_iron_god_product_lane.py::test_lint_failures_reach_the_bounded_repair_as_exact_lines": {
+      "cases": 1,
+      "milliseconds": 235
+    },
+    "tests/test_iron_god_product_lane.py::test_local_draft_outcomes_are_logged_and_a_drafter_error_never_stops_the_rotation": {
+      "cases": 1,
+      "milliseconds": 219
+    },
+    "tests/test_iron_god_product_lane.py::test_local_only_proving_mode_holds_capable_queue_without_cloud_dispatch": {
+      "cases": 2,
+      "milliseconds": 438
+    },
+    "tests/test_iron_god_product_lane.py::test_malformed_backlog_items_are_never_dispatched": {
+      "cases": 6,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_product_lane.py::test_metrics_count_a_merged_helper_as_progress_only_when_something_uses_it": {
+      "cases": 1,
+      "milliseconds": 2640
+    },
+    "tests/test_iron_god_product_lane.py::test_no_builder_is_dispatched_while_the_local_model_is_drafting_a_roadmap_slice": {
+      "cases": 1,
+      "milliseconds": 2500
+    },
+    "tests/test_iron_god_product_lane.py::test_no_builtin_name_the_sanitiser_removes_can_actually_be_imported_from_typing": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_no_correction_when_the_code_disagrees_with_most_examples": {
+      "cases": 1,
+      "milliseconds": 2562
+    },
+    "tests/test_iron_god_product_lane.py::test_no_correction_without_agreement_between_code_and_a_fresh_derivation": {
+      "cases": 3,
+      "milliseconds": 5828
+    },
+    "tests/test_iron_god_product_lane.py::test_non_stdlib_imports_are_refused": {
+      "cases": 1,
+      "milliseconds": 875
+    },
+    "tests/test_iron_god_product_lane.py::test_nothing_is_dispatched_pushed_or_merged_while_the_owner_holds_control": {
+      "cases": 1,
+      "milliseconds": 1687
+    },
+    "tests/test_iron_god_product_lane.py::test_one_repair_round_fixes_code_that_misses_its_examples": {
+      "cases": 1,
+      "milliseconds": 3235
+    },
+    "tests/test_iron_god_product_lane.py::test_only_items_assigned_to_iron_god_are_dispatched_and_other_claims_reserve_their_files": {
+      "cases": 1,
+      "milliseconds": 3391
+    },
+    "tests/test_iron_god_product_lane.py::test_orphaned_ledger_packet_blocks_replacement_when_active_record_missing": {
+      "cases": 1,
+      "milliseconds": 1406
+    },
+    "tests/test_iron_god_product_lane.py::test_owner_revocation_and_commissioning_stop_dispatch_of_an_eligible_item_until_authority_returns": {
+      "cases": 1,
+      "milliseconds": 2297
+    },
+    "tests/test_iron_god_product_lane.py::test_owner_takeover_during_a_repair_requeues_it_without_spending_an_attempt": {
+      "cases": 1,
+      "milliseconds": 6594
+    },
+    "tests/test_iron_god_product_lane.py::test_planning_prompt_bounds_large_exclusion_list_without_weakening_validation": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_planning_prompt_explicitly_excludes_previous_attempts": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_poetry_lock_pins_keep_exact_versions_and_their_indexes_for_this_platform": {
+      "cases": 1,
+      "milliseconds": 93
+    },
+    "tests/test_iron_god_product_lane.py::test_product_fixture_copies_are_independent": {
+      "cases": 1,
+      "milliseconds": 2109
+    },
+    "tests/test_iron_god_product_lane.py::test_product_lane_skips_conflicted_item_and_dispatches_independent_approved_one": {
+      "cases": 1,
+      "milliseconds": 2156
+    },
+    "tests/test_iron_god_product_lane.py::test_product_worker_launch_is_durably_reserved_before_spawn": {
+      "cases": 1,
+      "milliseconds": 2172
+    },
+    "tests/test_iron_god_product_lane.py::test_progress_is_not_started_without_a_release_identity_and_waits_for_an_idle_lane": {
+      "cases": 1,
+      "milliseconds": 172
+    },
+    "tests/test_iron_god_product_lane.py::test_quality_rules_state_only_the_gates_the_repository_configures": {
+      "cases": 5,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_product_lane.py::test_real_backlog_covers_every_product_repository_and_is_well_formed": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_real_policy_opens_every_product_repository_but_not_the_engine_itself": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_real_policy_records_the_owners_merge_decision": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_real_product_dispatch_refuses_existing_item_after_canonical_replay_loss": {
+      "cases": 1,
+      "milliseconds": 437
+    },
+    "tests/test_iron_god_product_lane.py::test_repository_environment_is_reused_until_the_lockfile_changes": {
+      "cases": 1,
+      "milliseconds": 687
+    },
+    "tests/test_iron_god_product_lane.py::test_review_has_to_settle_and_github_has_to_report_mergeable_before_merging": {
+      "cases": 1,
+      "milliseconds": 2391
+    },
+    "tests/test_iron_god_product_lane.py::test_review_mode_leaves_a_green_pull_request_for_the_owner": {
+      "cases": 1,
+      "milliseconds": 3047
+    },
+    "tests/test_iron_god_product_lane.py::test_reviewer_followup_arriving_just_before_thread_resolution_is_not_silenced": {
+      "cases": 1,
+      "milliseconds": 1860
+    },
+    "tests/test_iron_god_product_lane.py::test_revocation_stops_the_active_product_worker": {
+      "cases": 1,
+      "milliseconds": 781
+    },
+    "tests/test_iron_god_product_lane.py::test_roadmap_progress_outcomes_are_logged_and_errors_never_stop_the_rotation": {
+      "cases": 1,
+      "milliseconds": 219
+    },
+    "tests/test_iron_god_product_lane.py::test_roadmap_refill_failures_never_stop_the_rotation_or_invent_work": {
+      "cases": 1,
+      "milliseconds": 2297
+    },
+    "tests/test_iron_god_product_lane.py::test_rotation_keeps_its_order_when_repositories_are_added_or_removed": {
+      "cases": 1,
+      "milliseconds": 938
+    },
+    "tests/test_iron_god_product_lane.py::test_rotation_picks_randomly_first_then_round_robin_and_never_starves_a_repo": {
+      "cases": 1,
+      "milliseconds": 266
+    },
+    "tests/test_iron_god_product_lane.py::test_spawn_uncertainty_survives_supervisor_restart_without_duplicate_worker": {
+      "cases": 1,
+      "milliseconds": 1703
+    },
+    "tests/test_iron_god_product_lane.py::test_stray_files_from_the_repair_round_are_discarded_too": {
+      "cases": 1,
+      "milliseconds": 2297
+    },
+    "tests/test_iron_god_product_lane.py::test_stray_output_is_discarded_and_only_the_planned_files_are_committed": {
+      "cases": 1,
+      "milliseconds": 1844
+    },
+    "tests/test_iron_god_product_lane.py::test_supervisor_runs_product_rotation_only_when_commissioning_is_idle": {
+      "cases": 1,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_product_lane.py::test_terminal_pr_reconciliation_rejects_missing_verification_and_unknown_remote": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_the_brief_offers_only_real_python_packages": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_the_builder_is_told_what_this_slice_earlier_attempts_hit": {
+      "cases": 1,
+      "milliseconds": 1750
+    },
+    "tests/test_iron_god_product_lane.py::test_the_builder_model_is_unloaded_through_ollama_while_holding_the_model_slot": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_the_lane_runs_the_primary_builder_when_memory_admits_it_and_says_why": {
+      "cases": 1,
+      "milliseconds": 1813
+    },
+    "tests/test_iron_god_product_lane.py::test_the_model_is_unloaded_before_the_full_preflight_runs": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_the_model_is_unloaded_before_the_type_check_runs": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_the_preflight_sees_a_ci_width_console_whatever_the_worker_console_is": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_the_rotation_considers_a_repository_whose_old_not_ready_verdict_has_expired": {
+      "cases": 1,
+      "milliseconds": 1859
+    },
+    "tests/test_iron_god_product_lane.py::test_the_routed_model_reaches_the_workers_environment": {
+      "cases": 1,
+      "milliseconds": 156
+    },
+    "tests/test_iron_god_product_lane.py::test_the_shipped_policy_enables_the_local_draft_author": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_the_shipped_policy_has_the_capable_builder_on_within_the_owners_daily_budget": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_the_shipped_policy_records_roadmap_progress": {
+      "cases": 1,
+      "milliseconds": 15
+    },
+    "tests/test_iron_god_product_lane.py::test_the_typing_sanitiser_fails_closed_unless_the_repair_is_demonstrably_safe": {
+      "cases": 6,
+      "milliseconds": 15
+    },
+    "tests/test_iron_god_product_lane.py::test_the_validated_plan_carries_the_repaired_signature_to_the_builder": {
+      "cases": 1,
+      "milliseconds": 1515
+    },
+    "tests/test_iron_god_product_lane.py::test_the_whole_roadmap_loop_runs_across_repositories_continues_after_a_merge_and_survives_restarts": {
+      "cases": 1,
+      "milliseconds": 14500
+    },
+    "tests/test_iron_god_product_lane.py::test_the_worker_accepts_a_new_module_in_a_script_directory_but_not_in_an_empty_one": {
+      "cases": 1,
+      "milliseconds": 594
+    },
+    "tests/test_iron_god_product_lane.py::test_the_worker_writes_the_tests_from_the_plans_exact_examples": {
+      "cases": 1,
+      "milliseconds": 2047
+    },
+    "tests/test_iron_god_product_lane.py::test_two_repairs_of_one_publication_in_the_same_second_get_distinct_branches": {
+      "cases": 1,
+      "milliseconds": 4313
+    },
+    "tests/test_iron_god_product_lane.py::test_unavailable_ci_observation_expires_without_extending_deadline": {
+      "cases": 1,
+      "milliseconds": 1797
+    },
+    "tests/test_iron_god_product_lane.py::test_unavailable_ci_observation_keeps_reservation_and_recovers": {
+      "cases": 2,
+      "milliseconds": 3625
+    },
+    "tests/test_iron_god_product_lane.py::test_unreadable_active_worker_state_never_becomes_new_dispatch": {
+      "cases": 3,
+      "milliseconds": 782
+    },
+    "tests/test_iron_god_product_lane.py::test_unrelated_repository_does_not_probe_core": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_product_lane.py::test_unusable_plans_are_rejected_before_any_code": {
+      "cases": 20,
+      "milliseconds": 16735
+    },
+    "tests/test_iron_god_product_lane.py::test_verdicts_that_still_describe_main_keep_every_repository_out_of_the_rotation": {
+      "cases": 1,
+      "milliseconds": 235
+    },
+    "tests/test_iron_god_product_lane.py::test_when_memory_is_tight_the_primary_builder_still_runs_the_work": {
+      "cases": 1,
+      "milliseconds": 1406
+    },
+    "tests/test_iron_god_product_lane.py::test_when_no_calibrated_model_fits_the_lane_waits_with_the_exact_numbers": {
+      "cases": 1,
+      "milliseconds": 437
+    },
+    "tests/test_iron_god_product_lane.py::test_worker_without_authenticated_process_fingerprint_remains_uncertain": {
+      "cases": 1,
+      "milliseconds": 781
+    },
+    "tests/test_iron_god_product_lane.py::test_working_memory_is_bounded_and_merges_clear_blockers": {
+      "cases": 1,
+      "milliseconds": 235
+    },
+    "tests/test_iron_god_product_reality_adapter.py": {
+      "cases": 8,
+      "milliseconds": 32
+    },
+    "tests/test_iron_god_product_reality_knowledge_engine_core.py": {
+      "cases": 5,
+      "milliseconds": 1140
+    },
+    "tests/test_iron_god_product_reality_receipt.py": {
+      "cases": 8,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_product_reality_verification.py": {
+      "cases": 7,
+      "milliseconds": 15
+    },
+    "tests/test_iron_god_progress_preflight.py": {
+      "cases": 11,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_protected_work_audit.py": {
+      "cases": 9,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_publication_job.py": {
+      "cases": 17,
+      "milliseconds": 47
+    },
+    "tests/test_iron_god_publication_lane.py": {
+      "cases": 8,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_publication_state_machine.py": {
+      "cases": 8,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_recovery_reconstruction_report.py": {
+      "cases": 5,
+      "milliseconds": 2562
+    },
+    "tests/test_iron_god_recovery_refs.py": {
+      "cases": 8,
+      "milliseconds": 2891
+    },
+    "tests/test_iron_god_recovery_scheduler_integration.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_ref_namespaces.py": {
+      "cases": 5,
+      "milliseconds": 468
+    },
+    "tests/test_iron_god_ref_protection.py": {
+      "cases": 32,
+      "milliseconds": 63
+    },
+    "tests/test_iron_god_refs.py": {
+      "cases": 9,
+      "milliseconds": 3640
+    },
+    "tests/test_iron_god_repair_routing.py": {
+      "cases": 9,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_repository_fairness.py": {
+      "cases": 12,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_required_coverage.py": {
+      "cases": 8,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_reroute_unverifiable_local.py": {
+      "cases": 5,
+      "milliseconds": 15
+    },
+    "tests/test_iron_god_resource_admission.py": {
+      "cases": 11,
+      "milliseconds": 15
+    },
+    "tests/test_iron_god_retry_policy.py": {
+      "cases": 7,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_review_watcher.py": {
+      "cases": 6,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_reviewed_non_execution_adjudication.py": {
+      "cases": 18,
+      "milliseconds": 33156
+    },
+    "tests/test_iron_god_roadmap_continuation.py": {
+      "cases": 16,
+      "milliseconds": 4890
+    },
+    "tests/test_iron_god_roadmap_is_approval.py": {
+      "cases": 18,
+      "milliseconds": 15563
+    },
+    "tests/test_iron_god_roadmap_parser.py": {
+      "cases": 8,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_roadmap_progress.py": {
+      "cases": 56,
+      "milliseconds": 48032
+    },
+    "tests/test_iron_god_roadmap_refill.py": {
+      "cases": 116,
+      "milliseconds": 20673
+    },
+    "tests/test_iron_god_rocksmith_adapter.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_rocksmith_explanation_trace.py": {
+      "cases": 8,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_runner_manifest_enforcement.py": {
+      "cases": 7,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_s1_durability.py": {
+      "cases": 13,
+      "milliseconds": 375
+    },
+    "tests/test_iron_god_scoped_dispatch_authorization.py": {
+      "cases": 10,
+      "milliseconds": 15
+    },
+    "tests/test_iron_god_self_authored_oracle.py": {
+      "cases": 13,
+      "milliseconds": 47
+    },
+    "tests/test_iron_god_shadow_self_development.py": {
+      "cases": 17,
+      "milliseconds": 47
+    },
+    "tests/test_iron_god_shortcut_bindings.py": {
+      "cases": 14,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_slice_decomposition.py": {
+      "cases": 6,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_slicespec_generator.py": {
+      "cases": 6,
+      "milliseconds": 15
+    },
+    "tests/test_iron_god_stall_recovery.py": {
+      "cases": 8,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_stalled_worker_recovery.py": {
+      "cases": 5,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_state_reconstruction.py": {
+      "cases": 5,
+      "milliseconds": 2547
+    },
+    "tests/test_iron_god_storage_receipt.py": {
+      "cases": 7,
+      "milliseconds": 94
+    },
+    "tests/test_iron_god_strategic_upgrades.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_structured_handoff.py": {
+      "cases": 32,
+      "milliseconds": 156
+    },
+    "tests/test_iron_god_task_decomposer.py": {
+      "cases": 135,
+      "milliseconds": 11952
+    },
+    "tests/test_iron_god_temp.py": {
+      "cases": 10,
+      "milliseconds": 47
+    },
+    "tests/test_iron_god_three_microedit_canary_cli.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_iron_god_three_microedit_resume_canary.py": {
+      "cases": 1,
+      "milliseconds": 7547
+    },
+    "tests/test_iron_god_transport_deferral.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_iron_god_unreal_agent_stack.py": {
+      "cases": 12,
+      "milliseconds": 31
+    },
+    "tests/test_iron_god_validate_local_slice.py": {
+      "cases": 19,
+      "milliseconds": 62
+    },
+    "tests/test_iron_god_verification_receipt.py": {
+      "cases": 16,
+      "milliseconds": 47
+    },
+    "tests/test_iron_god_verify_knowledge_engine_core.py": {
+      "cases": 4,
+      "milliseconds": 3797
+    },
+    "tests/test_iron_god_voicestudio_adapter.py": {
+      "cases": 5,
+      "milliseconds": 15
+    },
+    "tests/test_iron_god_worker_authorization_boundary.py": {
+      "cases": 5,
+      "milliseconds": 5938
+    },
+    "tests/test_iron_god_workspace.py": {
+      "cases": 2,
+      "milliseconds": 15
+    },
+    "tests/test_iron_god_worktree_cleanup.py": {
+      "cases": 21,
+      "milliseconds": 14500
+    },
+    "tests/test_iron_god_worktree_gc.py": {
+      "cases": 3,
+      "milliseconds": 1000
+    },
+    "tests/test_iron_god_worktree_lifecycle.py": {
+      "cases": 13,
+      "milliseconds": 1813
+    },
+    "tests/test_issue_closure.py": {
+      "cases": 11,
+      "milliseconds": 31
+    },
+    "tests/test_issue_frontier_execution_admission.py": {
+      "cases": 6,
+      "milliseconds": 31
+    },
+    "tests/test_issued_grant_reservation.py": {
+      "cases": 8,
+      "milliseconds": 31
+    },
+    "tests/test_jev_account_evidence.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_jev_cost_governor.py": {
+      "cases": 4,
+      "milliseconds": 0
+    },
+    "tests/test_jev_evidence.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_jev_experiment.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_jev_live_free.py": {
+      "cases": 3,
+      "milliseconds": 16
+    },
+    "tests/test_jev_readiness.py": {
+      "cases": 4,
+      "milliseconds": 0
+    },
+    "tests/test_jev_reconciliation.py": {
+      "cases": 5,
+      "milliseconds": 0
+    },
+    "tests/test_jev_runtime.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_jev_shadow.py": {
+      "cases": 6,
+      "milliseconds": 16
+    },
+    "tests/test_kpi_runtime.py": {
+      "cases": 6,
+      "milliseconds": 31
+    },
+    "tests/test_kpi_telemetry.py": {
+      "cases": 7,
+      "milliseconds": 32
+    },
+    "tests/test_kpi_telemetry_workflow.py": {
+      "cases": 2,
+      "milliseconds": 15
+    },
+    "tests/test_lane_leases.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_laptop_actor.py": {
+      "cases": 7,
+      "milliseconds": 0
+    },
+    "tests/test_laptop_actor_bootstrap.py": {
+      "cases": 49,
+      "milliseconds": 2000
+    },
+    "tests/test_laptop_actor_bridge_liveness.py": {
+      "cases": 2,
+      "milliseconds": 0
+    },
+    "tests/test_laptop_actor_github_bridge.py": {
+      "cases": 9,
+      "milliseconds": 16
+    },
+    "tests/test_laptop_actor_local_pending.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_laptop_actor_runner.py": {
+      "cases": 11,
+      "milliseconds": 1562
+    },
+    "tests/test_learning.py": {
+      "cases": 7,
+      "milliseconds": 16
+    },
+    "tests/test_learning_candidates.py": {
+      "cases": 6,
+      "milliseconds": 16
+    },
+    "tests/test_learning_capacity.py": {
+      "cases": 6,
+      "milliseconds": 16
+    },
+    "tests/test_learning_effectiveness.py": {
+      "cases": 6,
+      "milliseconds": 15
+    },
+    "tests/test_ledger_forensics.py": {
+      "cases": 8,
+      "milliseconds": 32
+    },
+    "tests/test_ledger_recovery_publish.py": {
+      "cases": 5,
+      "milliseconds": 109
+    },
+    "tests/test_ledger_recovery_review_capa.py": {
+      "cases": 5,
+      "milliseconds": 125
+    },
+    "tests/test_linear_reconciliation.py": {
+      "cases": 9,
+      "milliseconds": 15
+    },
+    "tests/test_linear_reconciliation_worker.py": {
+      "cases": 2,
+      "milliseconds": 0
+    },
+    "tests/test_live_builder_state.py": {
+      "cases": 2,
+      "milliseconds": 0
+    },
+    "tests/test_live_laptop_dispatch.py": {
+      "cases": 2,
+      "milliseconds": 15
+    },
+    "tests/test_live_rotation_wiring_v2.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_live_supervisor_proof_init.py": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_liveness_auto_reacquire.py": {
+      "cases": 5,
+      "milliseconds": 32
+    },
+    "tests/test_local_acceptance.py": {
+      "cases": 8,
+      "milliseconds": 12203
+    },
+    "tests/test_local_acceptance_recovery.py": {
+      "cases": 9,
+      "milliseconds": 5297
+    },
+    "tests/test_local_acceptance_refill.py": {
+      "cases": 16,
+      "milliseconds": 32047
+    },
+    "tests/test_local_actor_launcher_windows.py": {
+      "cases": 4,
+      "milliseconds": 3937
+    },
+    "tests/test_local_continuous_worker_repository_aware_paths.py": {
+      "cases": 6,
+      "milliseconds": 62
+    },
+    "tests/test_local_dispatch_event_claim.py": {
+      "cases": 17,
+      "milliseconds": 25516
+    },
+    "tests/test_local_dispatch_outcome_reconciliation.py": {
+      "cases": 18,
+      "milliseconds": 43063
+    },
+    "tests/test_local_dispatch_worker_binding.py": {
+      "cases": 12,
+      "milliseconds": 30718
+    },
+    "tests/test_local_first_state.py": {
+      "cases": 23,
+      "milliseconds": 219
+    },
+    "tests/test_local_git_refs.py": {
+      "cases": 15,
+      "milliseconds": 6047
+    },
+    "tests/test_local_git_refs_baseline.py": {
+      "cases": 7,
+      "milliseconds": 7375
+    },
+    "tests/test_local_integration.py": {
+      "cases": 9,
+      "milliseconds": 11500
+    },
+    "tests/test_local_orphan_worktree_scan.py": {
+      "cases": 8,
+      "milliseconds": 4797
+    },
+    "tests/test_local_release_controller.py": {
+      "cases": 26,
+      "milliseconds": 25891
+    },
+    "tests/test_local_repair_routing.py": {
+      "cases": 12,
+      "milliseconds": 15
+    },
+    "tests/test_local_state.py": {
+      "cases": 12,
+      "milliseconds": 172
+    },
+    "tests/test_local_state_recovery.py": {
+      "cases": 18,
+      "milliseconds": 266
+    },
+    "tests/test_local_state_task_claim.py": {
+      "cases": 10,
+      "milliseconds": 140
+    },
+    "tests/test_local_storage_pressure.py": {
+      "cases": 8,
+      "milliseconds": 15
+    },
+    "tests/test_local_verification.py": {
+      "cases": 16,
+      "milliseconds": 4985
+    },
+    "tests/test_loop_audit.py": {
+      "cases": 13,
+      "milliseconds": 0
+    },
+    "tests/test_lvn_dispatch.py": {
+      "cases": 12,
+      "milliseconds": 32
+    },
+    "tests/test_mcp_coordination.py": {
+      "cases": 30,
+      "milliseconds": 391
+    },
+    "tests/test_mcp_coordination_accountability.py": {
+      "cases": 17,
+      "milliseconds": 297
+    },
+    "tests/test_merge_feedback_loop.py": {
+      "cases": 3,
+      "milliseconds": 16
+    },
+    "tests/test_merge_slice_reconciliation.py": {
+      "cases": 4,
+      "milliseconds": 31
+    },
+    "tests/test_merge_train.py": {
+      "cases": 8,
+      "milliseconds": 15
+    },
+    "tests/test_merge_train_allocation.py": {
+      "cases": 15,
+      "milliseconds": 47
+    },
+    "tests/test_merge_train_contract_fence.py": {
+      "cases": 12,
+      "milliseconds": 62
+    },
+    "tests/test_merge_train_github.py": {
+      "cases": 13,
+      "milliseconds": 16
+    },
+    "tests/test_merge_train_priority.py": {
+      "cases": 13,
+      "milliseconds": 15
+    },
+    "tests/test_merge_train_reconciliation.py": {
+      "cases": 34,
+      "milliseconds": 81266
+    },
+    "tests/test_multipass_continuation_proof.py": {
+      "cases": 3,
+      "milliseconds": 359
+    },
+    "tests/test_n8n_policy.py": {
+      "cases": 17,
+      "milliseconds": 62
+    },
+    "tests/test_n8n_runtime.py": {
+      "cases": 27,
+      "milliseconds": 2626
+    },
+    "tests/test_n8n_runtime_config.py": {
+      "cases": 5,
+      "milliseconds": 15
+    },
+    "tests/test_n8n_setup.py": {
+      "cases": 3,
+      "milliseconds": 1172
+    },
+    "tests/test_network_self_heal_contract.py": {
+      "cases": 9,
+      "milliseconds": 406
+    },
+    "tests/test_no_live_program_control.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_no_live_routine_tokens.py": {
+      "cases": 2,
+      "milliseconds": 16
+    },
+    "tests/test_no_work_lane_isolation.py": {
+      "cases": 2,
+      "milliseconds": 15
+    },
+    "tests/test_noop_slice_exhaustion.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_noop_terminal_history.py": {
+      "cases": 4,
+      "milliseconds": 15
+    },
+    "tests/test_notion_n02_connection_manager.py": {
+      "cases": 8,
+      "milliseconds": 1141
+    },
+    "tests/test_notion_n02_secret_store.py": {
+      "cases": 7,
+      "milliseconds": 16
+    },
+    "tests/test_notion_n02_transport.py": {
+      "cases": 16,
+      "milliseconds": 234
+    },
+    "tests/test_notion_source_adapter.py": {
+      "cases": 27,
+      "milliseconds": 63
+    },
+    "tests/test_notion_team_context.py": {
+      "cases": 15,
+      "milliseconds": 125
+    },
+    "tests/test_operator_console.py": {
+      "cases": 2,
+      "milliseconds": 0
+    },
+    "tests/test_orphan_unique_grant.py": {
+      "cases": 1,
+      "milliseconds": 16
+    },
+    "tests/test_owner_priority_reconciliation.py": {
+      "cases": 2,
+      "milliseconds": 0
+    },
+    "tests/test_owner_remote_preservation.py": {
+      "cases": 3,
+      "milliseconds": 6047
+    },
+    "tests/test_owner_state_test_isolation.py": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_parallel_grant_issue_retry.py": {
+      "cases": 2,
+      "milliseconds": 16
+    },
+    "tests/test_parallel_noop_exhaustion.py": {
+      "cases": 3,
+      "milliseconds": 31
+    },
+    "tests/test_parallel_runtime_boundary.py": {
+      "cases": 4,
+      "milliseconds": 0
+    },
+    "tests/test_parallel_worker_nonproductive_status.py": {
+      "cases": 3,
+      "milliseconds": 16
+    },
+    "tests/test_parallel_worker_pool.py": {
+      "cases": 14,
+      "milliseconds": 63
+    },
+    "tests/test_persisted_mutation_verification.py": {
+      "cases": 4,
+      "milliseconds": 907
+    },
+    "tests/test_persistent_supervisor_launcher.py": {
+      "cases": 22,
+      "milliseconds": 250
+    },
+    "tests/test_pinned_local_actor_launcher.py": {
+      "cases": 4,
+      "milliseconds": 3578
+    },
+    "tests/test_pinned_task_action_repair.py": {
+      "cases": 8,
+      "milliseconds": 3359
+    },
+    "tests/test_planning_dispatch_boundary.py": {
+      "cases": 6,
+      "milliseconds": 47
+    },
+    "tests/test_planning_idle_liveness.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_portfolio_advancement.py": {
+      "cases": 9,
+      "milliseconds": 31
+    },
+    "tests/test_portfolio_kpis.py": {
+      "cases": 5,
+      "milliseconds": 15
+    },
+    "tests/test_portfolio_laptop_probe.py": {
+      "cases": 2,
+      "milliseconds": 15
+    },
+    "tests/test_portfolio_readiness.py": {
+      "cases": 3,
+      "milliseconds": 15
+    },
+    "tests/test_pr_identity.py": {
+      "cases": 2,
+      "milliseconds": 0
+    },
+    "tests/test_pr_review_intake.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_preflight_environment_contract.py": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_preflight_evidence_binding.py": {
+      "cases": 3,
+      "milliseconds": 1422
+    },
+    "tests/test_preflight_failure_diagnostics.py": {
+      "cases": 8,
+      "milliseconds": 47
+    },
+    "tests/test_preflight_runtime_bounds.py": {
+      "cases": 8,
+      "milliseconds": 16
+    },
+    "tests/test_preflight_temp_path_budget.py": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_prepublish_base_refresh.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_preserved_recovery_cas.py": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_process_experiments.py": {
+      "cases": 28,
+      "milliseconds": 47
+    },
+    "tests/test_process_tree_fencing.py": {
+      "cases": 6,
+      "milliseconds": 5390
+    },
+    "tests/test_product_completion_builder.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_product_completion_evidence.py": {
+      "cases": 4,
+      "milliseconds": 0
+    },
+    "tests/test_product_completion_proof.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_product_completion_reconciliation.py": {
+      "cases": 3,
+      "milliseconds": 15
+    },
+    "tests/test_product_completion_transition.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_product_identity_certification.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_product_lane_utilization.py": {
+      "cases": 7,
+      "milliseconds": 62
+    },
+    "tests/test_product_reality.py": {
+      "cases": 6,
+      "milliseconds": 16
+    },
+    "tests/test_product_reality_dispatch.py": {
+      "cases": 5,
+      "milliseconds": 15
+    },
+    "tests/test_product_reality_learning.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_product_reality_queue.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_product_reality_result.py": {
+      "cases": 6,
+      "milliseconds": 16
+    },
+    "tests/test_production_evidence_contract.py": {
+      "cases": 4,
+      "milliseconds": 0
+    },
+    "tests/test_production_feedback.py": {
+      "cases": 3,
+      "milliseconds": 15
+    },
+    "tests/test_production_laptop_routing.py": {
+      "cases": 2,
+      "milliseconds": 0
+    },
+    "tests/test_productive_liveness.py": {
+      "cases": 7,
+      "milliseconds": 16
+    },
+    "tests/test_project_capability_graph.py": {
+      "cases": 9,
+      "milliseconds": 16
+    },
+    "tests/test_project_intake_validator.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_promote_preflight_green_repo_context.py": {
+      "cases": 3,
+      "milliseconds": 15
+    },
+    "tests/test_promotion_transport_recovery.py": {
+      "cases": 3,
+      "milliseconds": 16
+    },
+    "tests/test_quarantine_lane_reservation.py": {
+      "cases": 3,
+      "milliseconds": 15
+    },
+    "tests/test_quarantine_triage.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_rdi001_resident_dispatch_e2e_proof.py": {
+      "cases": 8,
+      "milliseconds": 15844
+    },
+    "tests/test_reconciliation_promotion.py": {
+      "cases": 10,
+      "milliseconds": 32
+    },
+    "tests/test_recovery_cas.py": {
+      "cases": 3,
+      "milliseconds": 31
+    },
+    "tests/test_recovery_generation_fence.py": {
+      "cases": 7,
+      "milliseconds": 32
+    },
+    "tests/test_recovery_generation_liveness.py": {
+      "cases": 6,
+      "milliseconds": 31
+    },
+    "tests/test_recovery_lifecycle_writer.py": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_recovery_manager_boundary.py": {
+      "cases": 4,
+      "milliseconds": 15
+    },
+    "tests/test_recovery_owner_lease.py": {
+      "cases": 3,
+      "milliseconds": 16
+    },
+    "tests/test_recovery_owner_shape_threshold.py": {
+      "cases": 2,
+      "milliseconds": 0
+    },
+    "tests/test_regression_prevention.py": {
+      "cases": 4,
+      "milliseconds": 0
+    },
+    "tests/test_reinvestment.py": {
+      "cases": 24,
+      "milliseconds": 46
+    },
+    "tests/test_repair.py": {
+      "cases": 8,
+      "milliseconds": 31
+    },
+    "tests/test_repair_eligibility_enforcement.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_repository_authority_manifest.py": {
+      "cases": 3,
+      "milliseconds": 860
+    },
+    "tests/test_repository_bounded_parallelism.py": {
+      "cases": 13,
+      "milliseconds": 93
+    },
+    "tests/test_required_checks.py": {
+      "cases": 7,
+      "milliseconds": 16
+    },
+    "tests/test_requirements_propagation.py": {
+      "cases": 3,
+      "milliseconds": 15
+    },
+    "tests/test_resident_dispatch_binding.py": {
+      "cases": 6,
+      "milliseconds": 47
+    },
+    "tests/test_resource_fencing.py": {
+      "cases": 6,
+      "milliseconds": 31
+    },
+    "tests/test_resource_leases.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_restart_grant_identity.py": {
+      "cases": 7,
+      "milliseconds": 172
+    },
+    "tests/test_restore_pinned_release_backup.py": {
+      "cases": 34,
+      "milliseconds": 87766
+    },
+    "tests/test_retained_learning.py": {
+      "cases": 6,
+      "milliseconds": 31
+    },
+    "tests/test_review_repair_scope.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_risk_predictor.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_roadmap_scope_gate.py": {
+      "cases": 11,
+      "milliseconds": 31
+    },
+    "tests/test_runner_capacity_dispatch.py": {
+      "cases": 2,
+      "milliseconds": 16
+    },
+    "tests/test_runner_productivity.py": {
+      "cases": 21,
+      "milliseconds": 62
+    },
+    "tests/test_runner_registry.py": {
+      "cases": 12,
+      "milliseconds": 31
+    },
+    "tests/test_runtime_capability_attestation.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_runtime_health.py": {
+      "cases": 4,
+      "milliseconds": 62
+    },
+    "tests/test_runtime_identity_requirements.py": {
+      "cases": 6,
+      "milliseconds": 0
+    },
+    "tests/test_runtime_lease_recovery.py": {
+      "cases": 3,
+      "milliseconds": 16
+    },
+    "tests/test_runtime_lease_state_integrity.py": {
+      "cases": 7,
+      "milliseconds": 16
+    },
+    "tests/test_runtime_leases.py": {
+      "cases": 35,
+      "milliseconds": 234
+    },
+    "tests/test_runtime_provenance.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_scheduler_policy.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_scheduler_report.py": {
+      "cases": 23,
+      "milliseconds": 218
+    },
+    "tests/test_self_driving_loop.py": {
+      "cases": 5,
+      "milliseconds": 15
+    },
+    "tests/test_self_improvement.py": {
+      "cases": 17,
+      "milliseconds": 47
+    },
+    "tests/test_shared_lifecycle_primitives.py": {
+      "cases": 25,
+      "milliseconds": 47
+    },
+    "tests/test_shared_memory.py": {
+      "cases": 5,
+      "milliseconds": 15
+    },
+    "tests/test_skill_effectiveness.py": {
+      "cases": 6,
+      "milliseconds": 16
+    },
+    "tests/test_skill_extraction.py": {
+      "cases": 12,
+      "milliseconds": 31
+    },
+    "tests/test_slice_grant_binding.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_slice_lifecycle_identity.py": {
+      "cases": 2,
+      "milliseconds": 16
+    },
+    "tests/test_slice_path_authority.py": {
+      "cases": 5,
+      "milliseconds": 0
+    },
+    "tests/test_slice_path_concurrency.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_spec_primitives.py": {
+      "cases": 8,
+      "milliseconds": 16
+    },
+    "tests/test_specialist_lanes.py": {
+      "cases": 8,
+      "milliseconds": 16
+    },
+    "tests/test_stable_merge_events.py": {
+      "cases": 3,
+      "milliseconds": 31
+    },
+    "tests/test_stale_git_lock_recovery.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_state_io.py": {
+      "cases": 9,
+      "milliseconds": 93
+    },
+    "tests/test_steward.py": {
+      "cases": 6,
+      "milliseconds": 16
+    },
+    "tests/test_steward_maintenance.py": {
+      "cases": 6,
+      "milliseconds": 31
+    },
+    "tests/test_structured_completion_criteria.py": {
+      "cases": 5,
+      "milliseconds": 0
+    },
+    "tests/test_supervised_runtime.py": {
+      "cases": 5,
+      "milliseconds": 625
+    },
+    "tests/test_supervisor_architecture_budget.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_supervisor_execution_authority.py": {
+      "cases": 10,
+      "milliseconds": 109
+    },
+    "tests/test_supervisor_health.py": {
+      "cases": 18,
+      "milliseconds": 46
+    },
+    "tests/test_supervisor_instance_fence.py": {
+      "cases": 4,
+      "milliseconds": 47
+    },
+    "tests/test_supervisor_lease_self_heal.py": {
+      "cases": 2,
+      "milliseconds": 0
+    },
+    "tests/test_supervisor_lifecycle_lock_scope.py": {
+      "cases": 1,
+      "milliseconds": 63
+    },
+    "tests/test_supervisor_process_incarnation.py": {
+      "cases": 5,
+      "milliseconds": 16
+    },
+    "tests/test_supervisor_restart_takeover.py": {
+      "cases": 4,
+      "milliseconds": 0
+    },
+    "tests/test_supervisor_runtime_boundary.py": {
+      "cases": 5,
+      "milliseconds": 15
+    },
+    "tests/test_supervisor_self_healing_liveness.py": {
+      "cases": 6,
+      "milliseconds": 31
+    },
+    "tests/test_supervisor_throughput_runtime.py": {
+      "cases": 3,
+      "milliseconds": 15
+    },
+    "tests/test_task_batch_scheduler.py": {
+      "cases": 4,
+      "milliseconds": 0
+    },
+    "tests/test_task_grant_dispatch.py": {
+      "cases": 8,
+      "milliseconds": 78
+    },
+    "tests/test_task_runner_affinity.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_team_runtime.py": {
+      "cases": 7,
+      "milliseconds": 31
+    },
+    "tests/test_telemetry_continuation_boundary.py": {
+      "cases": 4,
+      "milliseconds": 0
+    },
+    "tests/test_terminal_quarantine_reconciliation.py": {
+      "cases": 7,
+      "milliseconds": 203
+    },
+    "tests/test_throughput_guard.py": {
+      "cases": 18,
+      "milliseconds": 79
+    },
+    "tests/test_throughput_optimizer.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_timeseries.py": {
+      "cases": 31,
+      "milliseconds": 78
+    },
+    "tests/test_transient_memory.py": {
+      "cases": 6,
+      "milliseconds": 15
+    },
+    "tests/test_unattended_cycle.py": {
+      "cases": 3,
+      "milliseconds": 0
+    },
+    "tests/test_unreal_capability_discovery.py": {
+      "cases": 3,
+      "milliseconds": 31
+    },
+    "tests/test_untracked_preserved_work.py": {
+      "cases": 4,
+      "milliseconds": 2625
+    },
+    "tests/test_verified_delivery_throughput.py": {
+      "cases": 8,
+      "milliseconds": 31
+    },
+    "tests/test_verified_local_release_staging.py": {
+      "cases": 3,
+      "milliseconds": 735
+    },
+    "tests/test_verified_repair_learning_boundary.py": {
+      "cases": 2,
+      "milliseconds": 15
+    },
+    "tests/test_voicestudio_onboarding.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_wake_relay_server.py": {
+      "cases": 3,
+      "milliseconds": 1016
+    },
+    "tests/test_wheel_fail_closed_rollback.py": {
+      "cases": 6,
+      "milliseconds": 953
+    },
+    "tests/test_windows_hands_off_autostart.py": {
+      "cases": 2,
+      "milliseconds": 0
+    },
+    "tests/test_windows_process_fingerprint.py": {
+      "cases": 2,
+      "milliseconds": 0
+    },
+    "tests/test_windows_process_job_fencing.py": {
+      "cases": 8,
+      "milliseconds": 8047
+    },
+    "tests/test_windows_session_handoff.py": {
+      "cases": 4,
+      "milliseconds": 16
+    },
+    "tests/test_windows_worker_liveness.py": {
+      "cases": 4,
+      "milliseconds": 0
+    },
+    "tests/test_work_decomposition.py": {
+      "cases": 9,
+      "milliseconds": 31
+    },
+    "tests/test_worker_exception_diagnostics.py": {
+      "cases": 16,
+      "milliseconds": 78
+    },
+    "tests/test_worker_memory_admission.py": {
+      "cases": 17,
+      "milliseconds": 46
+    },
+    "tests/test_worker_ownership_state_isolation.py": {
+      "cases": 2,
+      "milliseconds": 16
+    },
+    "tests/test_worker_state_isolation.py": {
+      "cases": 6,
+      "milliseconds": 47
+    },
+    "tests/test_worker_transport.py": {
+      "cases": 52,
+      "milliseconds": 157
+    },
+    "tests/test_worker_worktree_isolation.py": {
+      "cases": 1,
+      "milliseconds": 0
+    },
+    "tests/test_workspace_recovery_boundary.py": {
+      "cases": 3,
+      "milliseconds": 16
+    }
+  },
+  "schema": 1,
+  "source": {
+    "archive_digest": "sha256:8ed99ac247150be76c306b3a2541a78849a7f32e370a445c44631922d9063a90",
+    "artifact_id": 15981816406,
+    "attempt": 1,
+    "checkout_sha": "2d6cdbf5b6cd188580c14d023029e1251b86c02f",
+    "head_sha": "52256a190ef344f7648a5b53c7f608fc2f363ccf",
+    "repository": "jweter/project-orchestrator",
+    "run_id": 47634650735,
+    "test_count": 5884
+  }
+}

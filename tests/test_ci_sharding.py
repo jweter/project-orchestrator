@@ -155,3 +155,31 @@ def test_verify_rejects_overlapping_profiles_without_destroying_input(tmp_path, 
     assert source.read_text(encoding="utf-8") == original
     if alias == "hardlink":
         assert target.read_text(encoding="utf-8") == original
+
+
+def test_weighted_run_and_aggregate_bind_profile(tmp_path):
+    from engineering.ci_experiment_context import digest
+
+    for name in "abcd":
+        (tmp_path / f"test_{name}.py").write_text("def test_x(): pass\n", encoding="utf-8")
+    profile = {"schema": 1, "modules": {
+        f"test_{name}.py": {"cases": 1, "milliseconds": ms}
+        for name, ms in zip("abcd", [100, 200, 300, 500])
+    }}
+    profile_path = tmp_path / "assignment.json"
+    profile_path.write_text(json.dumps(profile), encoding="utf-8")
+    receipts = tmp_path / "receipts"
+    for index in range(2):
+        result = subprocess.run([sys.executable, str(DRIVER), "run", "--count", "2",
+                                 "--index", str(index), "--profile", str(profile_path),
+                                 "--receipt", str(receipts / f"shard-{index}.json")],
+                                cwd=tmp_path, capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert verify(receipts, 2, profile["modules"]) == 4
+    row = json.loads((receipts / "shard-0.json").read_text(encoding="utf-8"))
+    assert row["assignment_profile_sha256"] == digest(profile["modules"])
+    with pytest.raises(ValueError, match="assignment profile digest"):
+        verify(receipts, 2)
+    profile["modules"]["test_a.py"]["milliseconds"] += 1
+    with pytest.raises(ValueError, match="assignment profile digest"):
+        verify(receipts, 2, profile["modules"])
