@@ -174,7 +174,7 @@ def record_disposition(path: Path, *, actor_label: str, request_id: str,
     with verified work or permission to execute.
     """
     mail._check_principal(actor_label)
-    if not isinstance(request_id, str) or not _REQUEST_ID.fullmatch(request_id):
+    if not mail._valid_existing_message_id(request_id):
         raise ValueError("INVALID_REQUEST_ID")
     if state not in STATES:
         raise ValueError("INVALID_DISPOSITION")
@@ -204,6 +204,13 @@ def record_disposition(path: Path, *, actor_label: str, request_id: str,
                 raise ValueError("TRACKED_REQUEST_NOT_FOUND")
             if req["recipient"] != actor_label:
                 raise ValueError("ONLY_REQUEST_RECIPIENT_MAY_DISPOSE")
+            if not _REQUEST_ID.fullmatch(request_id):
+                # Imported legacy handoffs are advisory, not structured work.
+                # Require the original immutable message and tracking record to agree.
+                message = db.execute("SELECT * FROM messages WHERE message_id=?", (request_id,)).fetchone()
+                if (message is None or message["kind"] not in {"handoff", "decision_request"}
+                        or any(message[field] != req[field] for field in ("sender_label", "recipient", "reference"))):
+                    raise ValueError("LEGACY_HANDOFF_ENVELOPE_MISMATCH")
             existing = db.execute(
                 "SELECT * FROM request_dispositions WHERE request_id=? AND event_key=?",
                 (request_id, key),
