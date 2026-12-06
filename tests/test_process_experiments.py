@@ -1,6 +1,8 @@
+from copy import deepcopy
+
 import pytest
 
-from project_orchestrator.process_experiments import activate, add_experiment, build_experiment, empty_store, evaluate, load_store, replace_experiment, write_store
+from project_orchestrator.process_experiments import activate, add_experiment, build_experiment, compare_matched_ci_trials, empty_store, evaluate, load_store, replace_experiment, write_store
 
 
 def proposal():
@@ -102,3 +104,89 @@ def test_invalid_retention_contract_fails_closed():
     }
     with pytest.raises(ValueError, match="retention.applicability"):
         build_experiment(p, target_metrics=["x"], baseline_refs=["baseline"])
+
+
+def matched_ci_evidence():
+    repo = "jweter/project-orchestrator"
+    def arm(run_id, head, elapsed, job):
+        return {"state": "MEASURED", "head_sha": head, "run_id": run_id,
+                "evidence_ref": f"https://github.com/{repo}/actions/runs/{run_id}/attempts/1",
+                "workload_sha256": "c" * 64, "environment_sha256": "d" * 64,
+                "elapsed_seconds": elapsed, "total_job_seconds": job}
+    return {"schema_version": 1, "repository": repo, "baseline_head": "a" * 40,
+            "candidate_head": "b" * 40,
+            "pairs": [{"baseline": arm(i, "a" * 40, 600, 1200),
+                       "candidate": arm(i + 10, "b" * 40, 300 + 10*i, 1100),
+                       "match_evidence_ref": f"independent-match-{i}"} for i in range(1, 4)]}
+
+
+def test_matched_ci_comparison_reports_paired_changes_without_accepting():
+    result = compare_matched_ci_trials(matched_ci_evidence())
+    assert result["state"] == "COMPARED"
+    assert result["authority"] == "COMPARISON_ONLY"
+    assert result["matching"] == "CALLER_ATTESTED"
+    assert result["metric_results"]["ci_elapsed_seconds"]["candidate_median"] == 320
+    assert result["metric_results"]["ci_elapsed_seconds"]["outcome"] == "IMPROVED"
+    assert result["metric_results"]["ci_total_job_seconds"]["outcome"] == "IMPROVED"
+    assert len(result["evidence_refs"]) == 9
+
+
+def test_ci_comparison_surfaces_cost_regression_even_with_faster_wall_time():
+    data = matched_ci_evidence()
+    data["pairs"][0]["candidate"]["total_job_seconds"] = 1300
+    metrics = compare_matched_ci_trials(data)["metric_results"]
+    assert metrics["ci_elapsed_seconds"]["outcome"] == "IMPROVED"
+    assert metrics["ci_total_job_seconds"]["outcome"] == "DEGRADED"
+    # Existing acceptance logic still vetoes a measured regression.
+    exp = activate(build_experiment(proposal(), target_metrics=list(metrics), baseline_refs=["baseline"]),
+                   change_ref="pr-1", verification_refs=["verified"])
+    assert evaluate(exp, metric_results=metrics, post_change_refs=["candidate"],
+                    safety_invariants_passed=True)["state"] == "REJECT"
+
+
+def test_ci_comparison_needs_three_pairs_and_consistent_improvement():
+    data = matched_ci_evidence()
+    few = deepcopy(data)
+    few["pairs"].pop()
+    result = compare_matched_ci_trials(few)
+    assert result["state"] == "INSUFFICIENT_DATA"
+    assert all(row["status"] == "UNKNOWN" for row in result["metric_results"].values())
+    data["pairs"][0]["candidate"]["elapsed_seconds"] = 590
+    assert compare_matched_ci_trials(data)["metric_results"]["ci_elapsed_seconds"]["outcome"] == "UNCHANGED"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("head_sha", "f" * 40), ("state", "UNKNOWN"), ("run_id", 1),
+    ("evidence_ref", "https://github.com/other/repo/actions/runs/11/attempts/1"),
+    ("workload_sha256", "e" * 64), ("environment_sha256", "e" * 64),
+    ("elapsed_seconds", 0), ("elapsed_seconds", float("nan")),
+    ("total_job_seconds", True),
+])
+def test_ci_comparison_rejects_unmatched_or_invalid_trials(field, value):
+    data = matched_ci_evidence()
+    data["pairs"][0]["candidate"][field] = value
+    with pytest.raises(ValueError):
+        compare_matched_ci_trials(data)
+
+
+def test_ci_comparison_rejects_missing_match_reference_and_mixed_contexts():
+    data = matched_ci_evidence()
+    del data["pairs"][0]["match_evidence_ref"]
+    with pytest.raises(ValueError, match="matching evidence"):
+        compare_matched_ci_trials(data)
+    data = matched_ci_evidence()
+    for arm in ("baseline", "candidate"):
+        data["pairs"][0][arm]["environment_sha256"] = "e" * 64
+    with pytest.raises(ValueError, match="mixed comparison"):
+        compare_matched_ci_trials(data)
+
+
+@pytest.mark.parametrize("seconds,outcome", [
+    (95, "UNCHANGED"), (105, "UNCHANGED"), (94.999, "IMPROVED"), (105.001, "DEGRADED"),
+])
+def test_ci_comparison_respects_exact_tolerance_boundary(seconds, outcome):
+    data = matched_ci_evidence()
+    for pair in data["pairs"]:
+        pair["baseline"]["elapsed_seconds"] = 100
+        pair["candidate"]["elapsed_seconds"] = seconds
+    assert compare_matched_ci_trials(data)["metric_results"]["ci_elapsed_seconds"]["outcome"] == outcome

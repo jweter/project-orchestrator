@@ -23,6 +23,7 @@ from .learning_effectiveness import add_application, build_report, load_store as
 from .operator_console import build_from_files as build_operator_console, render_html as render_operator_console_html
 from .product_reality import aggregate_product_reality_debt
 from .process_experiments import activate as activate_process_experiment, add_experiment, build_experiment, evaluate as evaluate_process_experiment, load_store as load_process_experiment_store, replace_experiment, write_store as write_process_experiment_store
+from .process_experiments import compare_matched_ci_trials
 from .reinvestment import plan_from_store
 from .retained_learning import add_rule as add_retained_rule, load_store as load_retained_store, retain_from_experiment, write_store as write_retained_store
 from .scheduler_policy import scheduler_context
@@ -439,6 +440,12 @@ def process_experiment_evaluate(
     return 0
 
 
+def process_experiment_compare_ci(evidence_path: Path) -> int:
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    print(json.dumps(compare_matched_ci_trials(evidence), indent=2, sort_keys=True))
+    return 0
+
+
 def process_experiment_report() -> int:
     print(json.dumps(load_process_experiment_store(DEFAULT_PROCESS_EXPERIMENTS), indent=2, sort_keys=True))
     return 0
@@ -648,6 +655,8 @@ def main(argv: list[str] | None = None) -> int:
     process_evaluate_parser.add_argument("--metrics", type=Path, required=True)
     process_evaluate_parser.add_argument("--post-change-ref", action="append", dest="post_change_refs", required=True)
     process_evaluate_parser.add_argument("--safety", choices=("passed", "failed", "unknown"), required=True)
+    compare_ci_parser = sub.add_parser("process-experiment-compare-ci")
+    compare_ci_parser.add_argument("evidence", type=Path)
     sub.add_parser("process-experiment-report")
     retain_parser = sub.add_parser("process-experiment-retain")
     retain_parser.add_argument("experiment_id")
@@ -751,6 +760,8 @@ def main(argv: list[str] | None = None) -> int:
         return process_experiment_activate(args.experiment_id, args.change_ref, args.verification_refs)
     if args.command == "process-experiment-evaluate":
         return process_experiment_evaluate(args.experiment_id, args.metrics, args.post_change_refs, args.safety)
+    if args.command == "process-experiment-compare-ci":
+        return process_experiment_compare_ci(args.evidence)
     if args.command == "process-experiment-report":
         return process_experiment_report()
     if args.command == "process-experiment-retain":

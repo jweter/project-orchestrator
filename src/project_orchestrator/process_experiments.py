@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
+import re
+from statistics import median
 from typing import Any
 
 _ALLOWED_STATES = {"PROPOSED", "BASELINE_READY", "ACTIVE", "MEASURING", "KEEP", "REJECT", "INSUFFICIENT_DATA"}
@@ -166,3 +169,93 @@ def add_experiment(store: dict[str, Any], experiment: dict[str, Any]) -> dict[st
     if any(item.get("experiment_id") == experiment.get("experiment_id") for item in store["experiments"]):
         raise ValueError("duplicate experiment_id")
     return {"schema_version": 1, "experiments": [*store["experiments"], experiment]}
+
+
+_CI_METRICS = {"ci_elapsed_seconds": "elapsed_seconds", "ci_total_job_seconds": "total_job_seconds"}
+
+
+def compare_matched_ci_trials(evidence: dict[str, Any]) -> dict[str, Any]:
+    """Compare 3–5 supplied matched trials without conferring acceptance.
+
+    Input observations and workload/environment digests must come from an
+    independently checked evidence manifest. This pure comparator validates
+    consistency, not the authenticity of those externally recorded facts.
+    """
+    if not isinstance(evidence, dict) or evidence.get("schema_version") != 1:
+        raise ValueError("invalid matched CI evidence schema")
+    repo = evidence.get("repository")
+    baseline_head, candidate_head = evidence.get("baseline_head"), evidence.get("candidate_head")
+    if (not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+            or any(not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)
+                   for head in (baseline_head, candidate_head))
+            or baseline_head == candidate_head):
+        raise ValueError("repository and distinct exact baseline/candidate heads required")
+    pairs = evidence.get("pairs")
+    if not isinstance(pairs, list) or len(pairs) > 5:
+        raise ValueError("expected at most five matched trial pairs")
+    result = {"schema_version": 1, "repository": repo, "baseline_head": baseline_head,
+              "candidate_head": candidate_head, "pair_count": len(pairs),
+              "authority": "COMPARISON_ONLY", "matching": "CALLER_ATTESTED",
+              "tolerance_percent": 5,
+              "metric_results": {key: {"status": "UNKNOWN"} for key in _CI_METRICS}}
+    if len(pairs) < 3:
+        return {**result, "state": "INSUFFICIENT_DATA", "reason": "need three to five matched pairs"}
+    run_ids = set()
+    refs = set()
+    contexts = set()
+    values: dict[str, list[tuple[float, float]]] = {key: [] for key in _CI_METRICS}
+    for pair in pairs:
+        if not isinstance(pair, dict):
+            raise ValueError("invalid trial pair")
+        match_ref = pair.get("match_evidence_ref")
+        if not isinstance(match_ref, str) or not match_ref.strip():
+            raise ValueError("independent matching evidence reference required")
+        arms = [pair.get("baseline"), pair.get("candidate")]
+        context = []
+        for arm, head in zip(arms, (baseline_head, candidate_head)):
+            if not isinstance(arm, dict) or arm.get("state") != "MEASURED" or arm.get("head_sha") != head:
+                raise ValueError("trial must be measured at its exact arm head")
+            run_id, ref = arm.get("run_id"), arm.get("evidence_ref")
+            if (type(run_id) is not int or run_id <= 0 or run_id in run_ids
+                    or not isinstance(ref, str)
+                    or not re.fullmatch(rf"https://github\.com/{re.escape(repo)}/actions/runs/{run_id}/attempts/[1-9][0-9]*", ref)):
+                raise ValueError("distinct repository-bound CI run evidence required")
+            run_ids.add(run_id)
+            refs.add(ref)
+            digests = tuple(arm.get(key) for key in ("workload_sha256", "environment_sha256"))
+            if any(not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                   for digest in digests):
+                raise ValueError("workload and environment digests required")
+            context.append(digests)
+            for field in _CI_METRICS.values():
+                number = arm.get(field)
+                if type(number) not in (int, float) or not math.isfinite(number) or number <= 0:
+                    raise ValueError("positive finite timing measurements required")
+        if context[0] != context[1]:
+            raise ValueError("unmatched workload or environment")
+        contexts.add(context[0])
+        if len(contexts) != 1:
+            raise ValueError("mixed comparison contexts")
+        refs.add(match_ref.strip())
+        for metric, field in _CI_METRICS.items():
+            values[metric].append((arms[0][field], arms[1][field]))
+    metrics = {}
+    for metric, samples in values.items():
+        changes = [(candidate / baseline - 1) * 100 for baseline, candidate in samples]
+        # Conservative policy: a material regression in any pair vetoes an
+        # improvement; otherwise require every pair to beat the tolerance.
+        def beyond(change: float, threshold: float) -> bool:
+            return not math.isclose(change, threshold, rel_tol=0, abs_tol=1e-10)
+
+        outcome = ("DEGRADED" if any(change > 5 and beyond(change, 5) for change in changes)
+                   else "IMPROVED" if all(change < -5 and beyond(change, -5) for change in changes)
+                   else "UNCHANGED")
+        metrics[metric] = {"status": "MEASURED", "outcome": outcome,
+                           "baseline_median": median(a for a, _ in samples),
+                           "candidate_median": median(b for _, b in samples),
+                           "paired_change_percent": changes,
+                           "median_change_percent": median(changes),
+                           "change_range_percent": [min(changes), max(changes)]}
+    return {**result, "state": "COMPARED", "metric_results": metrics,
+            "evidence_refs": sorted(refs),
+            "next_gate": "independent evidence and safety verification through existing process experiment evaluation"}
