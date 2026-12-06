@@ -2442,12 +2442,17 @@ def spawn_progress_preflight(release_repo: Path, release_sha: str, worktree: Pat
     log_path.parent.mkdir(parents=True, exist_ok=True)
     flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     with log_path.open("ab") as log:
-        process = subprocess.Popen(
+        from .iron_god_progress_process import launch
+
+        def check() -> None:
+            if evaluate_execution_authority(release_sha=release_sha).permitted is not True:
+                raise RuntimeError("EXECUTION_AUTHORITY_REVOKED")
+
+        return launch(
             [sys.executable, str(Path(release_repo) / "scripts" / "iron_god_progress_preflight.py"),
-             "--worktree", str(worktree), "--result", str(result)],
+             "--worktree", str(worktree), "--result", str(result)], worktree, result, check=check,
             cwd=str(release_repo), env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
             creationflags=flags)
-    return process.pid
 
 
 def runtime_lease(lease_pool: Any) -> tuple[Callable[[], str | None], Callable[[str], None]]:

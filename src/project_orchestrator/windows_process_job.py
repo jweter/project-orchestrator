@@ -51,6 +51,19 @@ class _ExtendedLimitInformation(ctypes.Structure):
     ]
 
 
+class _BasicAccountingInformation(ctypes.Structure):
+    _fields_ = [
+        ("TotalUserTime", ctypes.c_longlong),
+        ("TotalKernelTime", ctypes.c_longlong),
+        ("ThisPeriodTotalUserTime", ctypes.c_longlong),
+        ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
+        ("TotalPageFaultCount", wintypes.DWORD),
+        ("TotalProcesses", wintypes.DWORD),
+        ("ActiveProcesses", wintypes.DWORD),
+        ("TotalTerminatedProcesses", wintypes.DWORD),
+    ]
+
+
 class KillOnCloseJob:
     """Own one Windows job from process creation until supervisor cleanup.
 
@@ -60,7 +73,7 @@ class KillOnCloseJob:
     lease validation, or current runtime admission.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, name: str | None = None) -> None:
         if os.name != "nt":
             raise ProcessJobError("Windows job object is unavailable on this OS")
         api = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -75,9 +88,14 @@ class KillOnCloseJob:
         api.CloseHandle.argtypes = [wintypes.HANDLE]
         api.CloseHandle.restype = wintypes.BOOL
         self._api = api
-        self._handle = api.CreateJobObjectW(None, None)
+        ctypes.set_last_error(0)
+        self._handle = api.CreateJobObjectW(None, name)
+        error = ctypes.get_last_error()
         if not self._handle:
-            raise ProcessJobError(f"CREATE_PROCESS_JOB_FAILED:{ctypes.get_last_error()}")
+            raise ProcessJobError(f"CREATE_PROCESS_JOB_FAILED:{error}")
+        if name is not None and error == 183:  # ERROR_ALREADY_EXISTS
+            self.close()
+            raise ProcessJobError("PROCESS_JOB_NAME_COLLISION")
         settings = _ExtendedLimitInformation()
         settings.BasicLimitInformation.LimitFlags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         if not api.SetInformationJobObject(
@@ -86,6 +104,31 @@ class KillOnCloseJob:
             error = ctypes.get_last_error()
             self.close()
             raise ProcessJobError(f"CONFIGURE_PROCESS_JOB_FAILED:{error}")
+
+    @classmethod
+    def open_for_query(cls, name: str) -> KillOnCloseJob | None:
+        """Open only the named job with query access; never create a replacement.
+
+        ERROR_FILE_NOT_FOUND is distinct from access denied or any other failure.
+        Microsoft documents that a job is destroyed only after its last handle
+        closes and all associated processes terminate.
+        """
+        if os.name != "nt":
+            raise ProcessJobError("Windows job object is unavailable on this OS")
+        api = ctypes.WinDLL("kernel32", use_last_error=True)
+        api.OpenJobObjectW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+        api.OpenJobObjectW.restype = wintypes.HANDLE
+        api.CloseHandle.argtypes = [wintypes.HANDLE]
+        api.CloseHandle.restype = wintypes.BOOL
+        handle = api.OpenJobObjectW(0x0004, False, name)  # JOB_OBJECT_QUERY
+        if not handle:
+            error = ctypes.get_last_error()
+            if error == 2:  # ERROR_FILE_NOT_FOUND
+                return None
+            raise ProcessJobError(f"OPEN_PROCESS_JOB_FAILED:{error}")
+        obj = cls.__new__(cls)
+        obj._api, obj._handle = api, handle
+        return obj
 
     def attach(self, process: object) -> None:
         if not self._handle:
@@ -97,6 +140,30 @@ class KillOnCloseJob:
             self._handle, wintypes.HANDLE(int(process_handle)),
         ):
             raise ProcessJobError(f"ASSIGN_PROCESS_JOB_FAILED:{ctypes.get_last_error()}")
+
+    def active_processes(self) -> int:
+        """Query the owned tree, not just the original Popen PID."""
+        if not self._handle:
+            raise ProcessJobError("PROCESS_JOB_CLOSED")
+        api = self._api
+        api.QueryInformationJobObject.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+        ]
+        api.QueryInformationJobObject.restype = wintypes.BOOL
+        info = _BasicAccountingInformation()
+        if not api.QueryInformationJobObject(self._handle, 1, ctypes.byref(info), ctypes.sizeof(info), None):
+            raise ProcessJobError(f"QUERY_PROCESS_JOB_FAILED:{ctypes.get_last_error()}")
+        return int(info.ActiveProcesses)
+
+    def terminate(self) -> None:
+        """Terminate only this owned job; caller must subsequently query zero."""
+        if not self._handle:
+            raise ProcessJobError("PROCESS_JOB_CLOSED")
+        api = self._api
+        api.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        api.TerminateJobObject.restype = wintypes.BOOL
+        if not api.TerminateJobObject(self._handle, 1):
+            raise ProcessJobError(f"TERMINATE_PROCESS_JOB_FAILED:{ctypes.get_last_error()}")
 
     def close(self) -> None:
         if self._handle:
