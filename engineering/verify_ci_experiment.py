@@ -27,7 +27,7 @@ COUNT = 4
 SPLIT = frozenset({"tests/test_iron_god_product_lane.py"})
 MAX_ARCHIVE = 2 * 1024 * 1024
 MAX_MEMBER = 16 * 1024 * 1024
-PROFILE_PATH = "engineering/ci-timing-profile.json"
+PROFILE_PATH = "engineering/fixtures/ci-timing-profile.json"
 
 
 def _time(value):
