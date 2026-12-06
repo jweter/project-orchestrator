@@ -1225,14 +1225,16 @@ def test_core_fixture_block_stops_preflight_without_baseline_exception(tmp_path,
     assert result["output_tail"] == "CORE_CLI_MISSING: ke"
 
 
-def test_core_dependency_block_before_model_does_not_spend_unbounded_retries(env, monkeypatch):
+def test_core_dependency_block_before_model_does_not_spend_unbounded_retries(compact_env, monkeypatch):
+    env = compact_env
     monkeypatch.setattr(WORKER, "core_fixture_required", lambda *_a: True)
     monkeypatch.setattr(WORKER, "repository_environment", lambda *_a: {"overrides": {}})
     monkeypatch.setattr(WORKER, "core_fixture_dependency_problem", lambda *_a: "CORE_CLI_MISSING: ke")
     runner = Runner(plan=lambda *_a: pytest.fail("planner consumed model work before dependency readiness"))
-    step(env, runner)
+    dispatched = step(env, runner)
+    assert dispatched["status"] == "DISPATCHED", dispatched
     result = step(env, runner)
-    assert result["worker_status"] == "ENVIRONMENT_FAILURE"
+    assert result.get("worker_status") == "ENVIRONMENT_FAILURE", result
     assert result["worker_summary"].startswith("CORE_FIXTURE_DEPENDENCY_BLOCKED_BEFORE_BUILD:")
     lane = pl.ProductLane(env.state)
     outcome = "ENVIRONMENT_FAILURE: CORE_FIXTURE_DEPENDENCY_BLOCKED_BEFORE_BUILD: CORE_CLI_MISSING: ke"
