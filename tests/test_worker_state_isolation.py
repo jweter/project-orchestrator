@@ -74,7 +74,7 @@ def test_runtime_lease_reconciliation_uses_post_harvest_active_workers():
     assert reconcile_runtime_leases(leases,Pool())==[
         "dead-old","knowledge-engine-worker-1"
     ]
-    assert leases.active=={"rocksmith-worker-1", "rocksmith-worker-1:resource:ollama"}
+    assert leases.active=={"rocksmith-worker-1", "rocksmith-worker-1:resource:ollama", "iron-god-canon-worker"}
 
 
 def test_supervisor_reconciles_current_generation_runtime_leases_after_harvest():
@@ -120,4 +120,19 @@ def test_reconciliation_keeps_active_resource_generation_and_reclaims_orphans(tm
     assert reconcile_runtime_leases(leases, pool) == []
     pool.harvest()
     assert reconcile_runtime_leases(leases, pool) == sorted([worker, new.worker_id])
+    assert leases.snapshot()["leases"] == []
+
+def test_parallel_reconciliation_cannot_reclaim_commissioning_lane_lease(tmp_path):
+    from project_orchestrator.iron_god_canon_lane import WORKER_LEASE_ID, WORKER_LEASE_RUNTIME
+    from project_orchestrator.runtime_leases import RuntimeLeasePool
+    from project_orchestrator.supervisor_runtime import reconcile_runtime_leases
+
+    state = tmp_path / "leases.json"
+    leases = RuntimeLeasePool({"native-windows": 1, WORKER_LEASE_RUNTIME: 1}, state)
+    pool = ParallelWorkerPool(max_workers_per_product=1, max_total_workers=1, executor_factory=ManualExecutor)
+    canon = leases.acquire(WORKER_LEASE_RUNTIME, WORKER_LEASE_ID)
+    orphan = leases.acquire("native-windows", "everward-worker-1")
+    assert reconcile_runtime_leases(leases, pool) == [orphan.worker_id]
+    assert leases.assert_fence(WORKER_LEASE_ID, canon.lease_id) == canon
+    assert leases.release(WORKER_LEASE_ID, canon.lease_id)
     assert leases.snapshot()["leases"] == []
