@@ -1,5 +1,8 @@
 """Qualification admission and existing preflight progress contracts."""
+import os
 from pathlib import Path
+import shutil
+import subprocess
 
 import pytest
 
@@ -46,3 +49,43 @@ def test_failed_check_never_displays_pass(monkeypatch, capsys):
     monkeypatch.setattr(preflight, "run_check", lambda name, argv: expected)
     assert preflight.run_check_with_progress("tests", ["original"], 26, 28) is expected
     assert "tests: NOT PASSED" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows process ownership qualification")
+def test_real_two_worker_qualification_preserves_full_reference(tmp_path, monkeypatch):
+    # Tiny disposable repository exercises real child processes and job fences.
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    (ref / "engineering" / "fixtures").mkdir(parents=True)
+    for name in ("run_ci_shard.py", "ci_experiment_context.py"):
+        shutil.copyfile(qualification.ROOT / "engineering" / name, ref / "engineering" / name)
+    (ref / qualification.PROFILE).write_text(
+        '{"schema":1,"modules":{"test_a.py":{"cases":1,"milliseconds":10}}}', encoding="utf-8")
+    for name in "abcd":
+        (ref / f"test_{name}.py").write_text("def test_ok(): assert True\n", encoding="utf-8")
+    (ref / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n", encoding="utf-8")
+
+    def git(root, *args):
+        return subprocess.check_output(["git", *args], cwd=root, text=True, timeout=30).strip()
+
+    git(ref, "init")
+    git(ref, "add", ".")
+    git(ref, "-c", "user.name=Qualification Test", "-c", "user.email=test@example.invalid",
+        "commit", "-m", "fixture")
+    head = git(ref, "rev-parse", "HEAD")
+    workers = [tmp_path / "w0", tmp_path / "w1"]
+    for worker in workers:
+        git(tmp_path, "clone", "--no-hardlinks", str(ref), str(worker))
+    # Hardware admission has separate boundary tests; fixture workload is tiny.
+    monkeypatch.setattr(qualification, "ROOT", ref)
+    monkeypatch.setattr(qualification, "_resources", lambda paths: (8.0, 20.0))
+    monkeypatch.setattr(qualification, "worker_limit", lambda cpu, ram: 2)
+    result = qualification.qualify(ref, workers, tmp_path / "scratch", head, 120,
+                                    progress=lambda _: None)
+    assert result["test_count"] == 4
+    assert result["workers"] == 2
+    assert result["authority"] == "BENCHMARK_ONLY_NOT_RELEASE_EVIDENCE"
+    assert result["separate_native_proofs_run"] is False
+    assert not (ref / "preflight-evidence.json").exists()
+    assert (tmp_path / "scratch" / "qualification.json").is_file()
+    assert len(list((tmp_path / "scratch" / "receipts").glob("shard-*.json"))) == 2
