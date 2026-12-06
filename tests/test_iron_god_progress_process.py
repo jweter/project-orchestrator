@@ -121,3 +121,72 @@ def test_forced_tree_shutdown_never_accepts_green_receipt(tmp_path, monkeypatch)
     assert released == ["lease"] and calls == ["terminate", "close"]
     assert job["stage"] == "FAILED"
     assert fence.drained(result, record["launch_id"], record["head"], overdue=True, has_result=True) == "ABORTED"
+
+@pytest.mark.parametrize("mode", ["missing", "zero", "active", "denied", "alive_owner", "unknown_owner",
+                                  "unattached", "wrong_name", "wrong_host", "no_fingerprint"])
+def test_cross_restart_only_recovers_exact_attached_job_with_dead_owner(tmp_path, monkeypatch, mode):
+    import socket
+    result, record = intent(tmp_path)
+    record.update(state="FENCED", owner={"host": socket.gethostname(), "pid": 123,
+                                       "process_start_fingerprint": "windows:123456"},
+                  job_name=fence._job_name(record["launch_id"]))
+    if mode == "unattached":
+        record["state"] = "REQUIRED"
+    elif mode == "wrong_name":
+        record["job_name"] += "other"
+    elif mode == "wrong_host":
+        record["owner"]["host"] = "other"
+    elif mode == "no_fingerprint":
+        record["owner"].pop("process_start_fingerprint")
+    marker = result.with_suffix(".fence.json")
+    marker.write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(fence, "_OWNED", {})
+    monkeypatch.setattr(fence, "worker_liveness", lambda _: {"alive_owner": "ALIVE", "unknown_owner": "UNKNOWN"}.get(mode, "DEAD"))
+    calls = []
+    class QueryJob:
+        def active_processes(self):
+            return 1 if mode == "active" else 0
+        def close(self):
+            calls.append("close")
+    def query(name):
+        calls.append(name)
+        if mode == "denied":
+            raise RuntimeError("access denied")
+        return None if mode == "missing" else QueryJob()
+    monkeypatch.setattr(fence.KillOnCloseJob, "open_for_query", query)
+    job = {"branch": "progress/test", "stage": "VERIFYING", "result": str(result),
+           "launch_id": record["launch_id"], "commit_sha": record["head"], "started_at": 0, "lease_id": "lease"}
+    released = []
+    outcome = progress.settle_verification(tmp_path, job, now=lambda: 100000, release=released.append)
+    if mode in {"missing", "zero"}:
+        assert outcome["reason"] == "PREFLIGHT_PROCESS_TREE_ABORTED" and released == ["lease"]
+        assert json.loads(marker.read_text())["recovered_after_owner_exit"] is True
+        assert job["stage"] == "FAILED"
+    else:
+        assert outcome["status"] == "VERIFYING" and released == []
+    if mode in {"unattached", "wrong_name", "wrong_host", "no_fingerprint", "alive_owner", "unknown_owner"}:
+        assert calls == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows named kernel job")
+def test_named_job_disappears_after_disposable_supervisor_exit(tmp_path):
+    result, record = intent(tmp_path)
+    marker = tmp_path / "escaped-after-owner-exit.txt"
+    code = ("import pathlib,time;"
+            f"time.sleep(3);pathlib.Path({str(marker)!r}).write_text('escaped')")
+    supervisor = ("from pathlib import Path;import sys,os;"
+                  "from project_orchestrator.iron_god_progress_process import launch;"
+                  f"launch([sys.executable,'-c',{code!r}],Path({str(tmp_path)!r}),Path({str(result)!r}),check=lambda:None);"
+                  "os._exit(7)")
+    process = subprocess.run([sys.executable, "-c", supervisor], timeout=10, capture_output=True, text=True)
+    assert process.returncode == 7, process.stderr
+    assert json.loads(result.with_suffix(".fence.json").read_text())["state"] == "FENCED"
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        status = fence.drained(result, record["launch_id"], record["head"], overdue=True, has_result=False)
+        if status == "ABORTED":
+            break
+        time.sleep(.05)
+    assert status == "ABORTED"
+    time.sleep(3.1)
+    assert not marker.exists()
