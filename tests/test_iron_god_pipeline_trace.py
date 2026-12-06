@@ -382,3 +382,29 @@ def test_historical_draft_failures_are_not_current_local_progress(tmp_path):
     row = pt.scan(tmp_path, now=NOW)["slices"][0]
     assert row["status"] == "WAITING" and row["blocker"]["code"] == "LOCAL_DRAFT_ATTEMPTS_SPENT"
     assert row["evidence"]["attempts"] == pt.drafter.MAX_ATTEMPTS
+
+
+@pytest.mark.parametrize("record,status,code", [
+    ({"status": "DISPATCHED", "started_at": OLD - pt.capable_builder.STALE_SECONDS}, "WAITING", "CAPABLE_DISPATCH_UNVERIFIED"),
+    ({"status": "DISPATCHED"}, "WAITING", "CAPABLE_DISPATCH_UNVERIFIED"),
+    ({"status": "DISPATCHED", "started_at": NOW - 60}, "PROGRESSING", "CAPABLE_BUILDER_DISPATCHED"),
+    ({"status": "PASS", "outcome_kind": "PRODUCT_PR", "pr_state": "OPEN"}, "WAITING", "CAPABLE_PR_PENDING"),
+    ({"status": "PASS", "outcome_kind": "PRODUCT_PR", "pr_state": "MERGED"}, "DONE", None),
+])
+def test_capable_records_distinguish_pending_merge_and_unverified_dispatch(tmp_path, record, status, code):
+    req = request("RM-rock", level=3, slice_acceptance=[])
+    directory = tmp_path / "roadmap-requests"
+    directory.mkdir()
+    (directory / "RM-rock.json").write_text(json.dumps(req), encoding="utf-8")
+    dispatch = tmp_path / "capable-dispatches"
+    dispatch.mkdir()
+    (dispatch / "a.json").write_text(json.dumps({"task_key": "RM-rock#a0", **record}), encoding="utf-8")
+    row = pt.scan(tmp_path, now=NOW)["slices"][0]
+    assert row["status"] == status
+    assert (row["blocker"] or {}).get("code") == code
+
+
+def test_blocked_decomposition_with_spent_capable_attempts_reports_both():
+    row = run(request(), context=ctx(plans={"RM-a": "BLOCKED"}, capable_spent={"RM-a"}))
+    assert row["blocker"]["code"] == "CAPABLE_ATTEMPTS_EXHAUSTED"
+    assert row["evidence"]["plan_status"] == "BLOCKED"

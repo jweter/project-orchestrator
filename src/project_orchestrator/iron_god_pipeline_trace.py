@@ -50,6 +50,8 @@ BLOCKERS = {
     "NATIVE_SLICE_NEEDS_CPP_SPEC": "This slice is native (C++) code. The free local C++ lane can build it once the slice's capability graph declares a cpp section; until then only the stronger builder can.",
     "WAITING_FOR_CAPABLE_BUILDER_BUDGET": "The slice needs the stronger builder and today's budget is used up.",
     "CAPABLE_BUILDER_DISPATCHED": "The slice was handed to the stronger builder and is in progress there.",
+    "CAPABLE_DISPATCH_UNVERIFIED": "A dispatch is recorded but its current liveness is not established; preserve ownership and reconcile it.",
+    "CAPABLE_PR_PENDING": "A product pull request is recorded but merge is not confirmed.",
     "CAPABLE_ATTEMPTS_EXHAUSTED": "The stronger builder has used its allowed attempts; no live dispatch is recorded.",
     "LOCAL_DRAFT_ATTEMPTS_SPENT": "The normal draft attempts are spent. Await bounded recovery or engineering review; no draft is running.",
     "LOCAL_DRAFT_QUEUED": "This slice has an independent acceptance contract but no observed running draft.",
@@ -86,9 +88,10 @@ def refill_can_start(request: dict[str, Any]) -> bool:
     return refill.can_start_locally({**request, "route": {**(request.get("route") or {}), "builder": refill.LOCAL}})
 
 
-def gather(lane_root: Path) -> dict[str, Any]:
+def gather(lane_root: Path, *, now: float | None = None) -> dict[str, Any]:
     """Everything the classifier needs, read once. Nothing here changes any state."""
     root = Path(lane_root)
+    now = time.time() if now is None else now
     checked = refill.load_store(root).get("checked", {})
     in_flight = _in_flight_ids(root)
     requests = []
@@ -118,13 +121,27 @@ def gather(lane_root: Path) -> dict[str, Any]:
         if isinstance(event, dict):
             events.setdefault(str(event.get("id")), []).append(event)
     dispatched: dict[str, str] = {}
+    unverified_dispatches: set[str] = set()
+    pending_prs: set[str] = set()
+    merged_prs: set[str] = set()
     directory = root / "capable-dispatches"
     for path in sorted(directory.glob("*.json")) if directory.is_dir() else []:
         data = _read_json(path)
-        if isinstance(data, dict) and data.get("status") == "DISPATCHED":
-            key = str(data.get("task_key") or data.get("request_id") or "").split("#", 1)[0]
-            if key:
-                dispatched[key] = str(data.get("at") or data.get("dispatched_at_utc") or data.get("started_at") or "")
+        if not isinstance(data, dict):
+            continue
+        key = str(data.get("task_key") or data.get("request_id") or "").split("#", 1)[0]
+        if not key:
+            continue
+        if data.get("pr_state") == "MERGED":
+            merged_prs.add(key)
+        elif data.get("outcome_kind") == "PRODUCT_PR" and data.get("pr_state") in (None, "OPEN"):
+            pending_prs.add(key)
+        if data.get("status") == "DISPATCHED":
+            started = data.get("started_at")
+            if type(started) in (int, float) and 0 <= now - started < capable_builder.STALE_SECONDS:
+                dispatched[key] = str(data.get("at") or data.get("dispatched_at_utc") or started)
+            else:
+                unverified_dispatches.add(key)
     draft_jobs: dict[str, list[dict[str, Any]]] = {}
     for job in drafter._jobs(root):
         draft_jobs.setdefault(str(job.get("id")), []).append(job)
@@ -139,6 +156,7 @@ def gather(lane_root: Path) -> dict[str, Any]:
     backlog_state = _read_json(root / "backlog-state.json") or {}
     return {"requests": requests, "superseded": superseded, "jobs": jobs, "plans": plans, "events": events,
             "dispatched": dispatched, "capable_spent": capable_builder.spent_request_ids(root),
+            "unverified_dispatches": unverified_dispatches, "pending_prs": pending_prs, "merged_prs": merged_prs,
             "draft_jobs": draft_jobs, "draft_spent": draft_spent, "active_local": active_local,
             "backlog": backlog_state.get("items", {}) if isinstance(backlog_state, dict) else {}}
 
@@ -222,6 +240,15 @@ def classify(request: dict[str, Any], ctx: dict[str, Any], *, now: float, free_g
         return block("SLICE_CAPABILITY_LEVEL_UNDECLARED", "ROUTING", route_reason=route.get("reason"))
     if request.get("head_is_current") is False:
         return block("REPOSITORY_HEAD_MOVED", "ROUTING", "WAITING")
+    if builder == refill.CAPABLE or planning:
+        stage = "PLANNING_TASK" if planning else "CAPABLE_BUILDER"
+        if rid in ctx.get("merged_prs", set()):
+            row.update(stage=stage, status="DONE", evidence={"recorded_pr_state": "MERGED"})
+            return row
+        if rid in ctx.get("pending_prs", set()):
+            return block("CAPABLE_PR_PENDING", stage, "WAITING")
+        if rid not in ctx["dispatched"] and rid in ctx.get("unverified_dispatches", set()):
+            return block("CAPABLE_DISPATCH_UNVERIFIED", stage, "WAITING")
     if planning:
         row.update(stage="PLANNING_TASK")
         if rid in ctx["dispatched"]:
@@ -264,6 +291,8 @@ def classify(request: dict[str, Any], ctx: dict[str, Any], *, now: float, free_g
     plan_status = plans.get(rid)
     budget_out = any(isinstance(e.get("detail"), dict) and e["detail"].get("reason") == "DAILY_BUDGET_EXHAUSTED" for e in events)
     if plan_status in {"BLOCKED", "PARTIAL"} and rid not in ctx["dispatched"] and not budget_out:
+        if rid in ctx.get("capable_spent", set()):
+            return block("CAPABLE_ATTEMPTS_EXHAUSTED", "CAPABLE_BUILDER", plan_status=plan_status)
         code = "DECOMPOSITION_PARTIAL" if plan_status == "PARTIAL" else "DECOMPOSITION_PLAN_BLOCKED"
         return block(code, "CAPABLE_BUILDER", "WAITING", plan_status=plan_status)
 
@@ -319,7 +348,7 @@ def classify(request: dict[str, Any], ctx: dict[str, Any], *, now: float, free_g
 
 def scan(lane_root: Path, *, now: float | None = None, free_gib: float | None = None, need_gib: float | None = None) -> dict[str, Any]:
     now = time.time() if now is None else now
-    ctx = gather(lane_root)
+    ctx = gather(lane_root, now=now)
     rows = [classify(request, ctx, now=now, free_gib=free_gib, need_gib=need_gib) for request in ctx["requests"]]
     counts: dict[str, int] = {}
     for row in rows:
