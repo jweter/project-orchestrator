@@ -370,6 +370,51 @@ def test_noncanonical_graph_still_requires_preflight_before_publication(world: d
     assert remote_branches(world) == ["main"]
 
 
+@pytest.mark.parametrize("bom", [False, True])
+def test_progress_reads_exact_utf8_blob_and_preserves_unrelated_bytes(world: dict, bom: bool) -> None:
+    items, state, publications = merged_item(world)
+    payload = graph_payload()
+    payload["capabilities"][0]["capability"] = "Research \u2014 \u03b1 \u6c34"
+    original = (json.dumps(payload, indent=4, ensure_ascii=False) + "\n").replace("\n", "\r\n")
+    raw = (b"\xef\xbb\xbf" if bom else b"") + original.encode("utf-8")
+    run(world["clone"], "config", "core.autocrlf", "false")
+    (world["clone"] / SOURCE).write_bytes(raw)
+    run(world["clone"], "commit", "-qam", "Unicode graph")
+    run(world["clone"], "push", "-q", "origin", "main")
+    world["head"] = run(world["clone"], "rev-parse", "HEAD")
+    refill.refill_repository(world["lane"], world["state_root"], REPO, world["clone"], world["head"],
+                             items=[], state={}, reserved=set(), max_level=2)
+    publisher, preflight = Publisher(), Preflight()
+    first = step(world, items, state, publications, publisher=publisher, preflight=preflight)
+    assert first["status"] == "VERIFYING", first
+    assert remote_branches(world) == ["main"]
+    result = step(world, items, state, publications, publisher=publisher, preflight=preflight)
+    assert result["status"] == "OPENED", result
+    pushed = subprocess.run(["git", "-C", str(world["origin"]), "show", f"{result['branch']}:{SOURCE}"],
+                            capture_output=True, check=True).stdout
+    expected = progress.apply_completions(original, [{"capability": "cap-a", "slice": "s1",
+                       "evidence": [f"https://github.com/{REPO}/pull/7 merged as {'a' * 12}"]}])
+    assert pushed == (b"\xef\xbb\xbf" if bom else b"") + expected.encode("utf-8")
+
+
+def test_progress_refuses_invalid_utf8_without_creating_a_branch(world: dict) -> None:
+    items, state, publications = merged_item(world)
+    (world["clone"] / SOURCE).write_bytes(b'{"invalid": "\xff"}')
+    run(world["clone"], "commit", "-qam", "invalid bytes")
+    world["head"] = run(world["clone"], "rev-parse", "HEAD")
+    # Simulate an existing compiled projection; the writer independently validates the raw blob.
+    compiled_path = world["state_root"] / "capability-graphs" / f"{REPO.replace('/', '__')}.json"
+    compiled = json.loads(compiled_path.read_text(encoding="utf-8"))
+    compiled["authority"]["exact_head"] = world["head"]
+    compiled_path.write_text(json.dumps(compiled), encoding="utf-8")
+    preflight, publisher = Preflight(), Publisher()
+    result = step(world, items, state, publications, preflight=preflight, publisher=publisher)
+    assert result == {"status": "BLOCKED", "reason": "GRAPH_FILE_INVALID_UTF8"}
+    assert not preflight.spawned and not publisher.calls
+    assert remote_branches(world) == ["main"]
+    assert run(world["clone"], "branch", "--list") == "* main"
+
+
 def test_a_graph_compiled_for_a_different_head_is_not_used(world: dict) -> None:
     items, state, publications = merged_item(world)
     world["head"] = "f" * 40
