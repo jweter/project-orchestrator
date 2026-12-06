@@ -56,7 +56,8 @@ def head_of(worktree: Path) -> str:
 
 
 def run(worktree: Path, result_path: Path, *, preflight: Callable[[Path, Callable[[], None], int], dict[str, Any]],
-        authority: Callable[[], bool], head: Callable[[Path], str] = head_of) -> dict[str, Any]:
+        authority: Callable[[], bool], head: Callable[[Path], str] = head_of,
+        launch_id: str | None = None, expected_head: str | None = None) -> dict[str, Any]:
     """Verify ``worktree`` and write the result; a revoked authority or any error is a failed result, never a pass."""
 
     def check() -> None:
@@ -66,17 +67,35 @@ def run(worktree: Path, result_path: Path, *, preflight: Callable[[Path, Callabl
     commit = head(worktree)
     try:
         check()
+        if expected_head is not None and commit != expected_head:
+            raise RuntimeError("PREFLIGHT_LAUNCH_HEAD_MISMATCH")
         outcome = preflight(worktree, check, PREFLIGHT_TIMEOUT_S)
-        result = {"ok": bool(outcome.get("ok")), "returncode": outcome.get("returncode"),
-                  "output_tail": evidence_of(outcome.get("output_tail", ""))}
-        if result["ok"] is False and outcome.get("environment") == "DEPENDENCY_BLOCKED":
+        check()
+        # A baseline-equivalent failure is not a green native preflight for
+        # a graph progress commit. Do not coerce truthy values or accept a
+        # nonzero/missing return code.
+        rc = outcome.get("returncode")
+        strict = (outcome.get("ok") is True and type(rc) is int and rc == 0
+                  and not outcome.get("baseline_match"))
+        result = {"ok": strict, "returncode": rc,
+                  "output_tail": evidence_of(outcome.get("failure_diagnostic") or outcome.get("output_tail", ""))}
+        if not strict and outcome.get("ok") is True:
+            result["output_tail"] = evidence_of("NATIVE_PREFLIGHT_NOT_STRICTLY_GREEN: " + result["output_tail"])
+        if not strict and outcome.get("environment") == "DEPENDENCY_BLOCKED":
             result["environment"] = "DEPENDENCY_BLOCKED"
     except Exception as exc:  # a failed run must be recorded, not raised into a silent hang
         result = {"ok": False, "returncode": None, "output_tail": f"{type(exc).__name__}: {str(exc)[:600]}"}
     if head(worktree) != commit:
         result.update(ok=False, output_tail="HEAD MOVED DURING VERIFICATION")
         result.pop("environment", None)
-    result.update(head=commit, finished_at=datetime.now(UTC).isoformat())
+    if not re.fullmatch(r"[0-9a-f]{40}", commit) or commit == "0"*40:
+        result.update(ok=False, output_tail="PREFLIGHT_HEAD_UNVERIFIED")
+        result.pop("environment", None)
+    result.update(schema_version=2, head=commit, finished_at=datetime.now(UTC).isoformat())
+    if launch_id is not None:
+        # Last operation after the native preflight and its cleanup. This
+        # receipt is the handoff, not a heartbeat or a claim of process death.
+        result.update(launch_id=launch_id, terminal=True)
     result_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = result_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(result, indent=2), encoding="utf-8")
@@ -104,7 +123,14 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             return False
 
-    run(args.worktree, args.result, preflight=worker.production_preflight, authority=authority)
+    intent = json.loads(args.result.with_suffix(".launch.json").read_text(encoding="utf-8"))
+    if (not isinstance(intent, dict) or not isinstance(intent.get("launch_id"), str)
+            or not re.fullmatch(r"[0-9a-f]{32}", intent["launch_id"])
+            or not isinstance(intent.get("head"), str) or not re.fullmatch(r"[0-9a-f]{40}", intent["head"])
+            or intent.get("worktree") != str(args.worktree.resolve())):
+        raise RuntimeError("PREFLIGHT_LAUNCH_INTENT_INVALID")
+    run(args.worktree, args.result, preflight=worker.production_preflight, authority=authority,
+        launch_id=intent["launch_id"], expected_head=intent["head"])
     return 0
 
 

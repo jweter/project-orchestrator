@@ -30,12 +30,14 @@ merges it once the repository's checks pass. No new merge path is introduced.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -328,9 +330,93 @@ def _save(workspace: Path, job: dict[str, Any]) -> None:
     atomic_json(_job_file(workspace, job["branch"]), job)
 
 
+def dependency_context(release_repo: Path, clone: Path) -> str | None:
+    """Read exact dependency-relevant implementation and synchronized Core identity.
+
+    This is a retry eligibility hint, not a successful installation receipt.
+    Ignore unrelated changes in the worker (e.g. timing, prompts, formatting).
+    The candidate's exact base binds its own lockfile and project manifest.
+    """
+    try:
+        source = (release_repo / "scripts" / "iron_god_product_worker.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        names = {"repository_environment", "poetry_lock_pins", "git_pin_reinstall_argv",
+                 "prepare_core_fixture_environment", "core_fixture_dependency_problem", "core_fixture_required"}
+        pieces = {node.name: ast.dump(node, include_attributes=False) for node in tree.body
+                  if isinstance(node, ast.FunctionDef) and node.name in names}
+        if set(pieces) != names:
+            return None
+        recipes = [ast.dump(node, include_attributes=False) for node in tree.body
+                   if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "ENV_RECIPE"
+                                                            for t in node.targets)]
+        if len(recipes) != 1:
+            return None
+        core_head = None
+        if clone.name in {"knowledge-engine-ai", "knowledge-engine-web"}:
+            core = clone.parent / "knowledge-engine-core"
+            origin = _git(core, "remote", "get-url", "origin")
+            head = _git(core, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+            if (origin.returncode or origin.stdout.strip().removesuffix(".git")
+                    != "https://github.com/jweter/knowledge-engine-core" or head.returncode
+                    or not re.fullmatch(r"[0-9a-f]{40}", head.stdout.strip())):
+                return None
+            core_head = head.stdout.strip()
+        payload = {"recipe": recipes[0], "implementation": pieces, "core_head": core_head,
+                   "interpreter": sys.version}
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    except (OSError, ValueError, SyntaxError, subprocess.SubprocessError):
+        return None
+
+
+def _digest(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _retry_dependency_failure(workspace: Path, job: dict[str, Any], context: str | None) -> bool:
+    """One retry of the same graph-only commit after a changed dependency input.
+
+    Legacy failures without a recorded context or exact dependency-blocked
+    receipt remain blocked. Never reset attempts or overwrite their evidence.
+    """
+    if (job.get("stage") != "FAILED" or job.get("reason") != "PREFLIGHT_DEPENDENCY_BLOCKED"
+            or job.get("dependency_retry_count", 0) != 0 or job.get("lease_id")
+            or not _digest(context) or not _digest(job.get("dependency_context"))
+            or context == job["dependency_context"]):
+        return False
+    try:
+        result = Path(job["result"]).resolve(strict=True)
+        expected = (workspace / "results" / (job["branch"].replace("/", "-") + ".json")).resolve()
+        if result != expected:
+            return False
+        evidence = json.loads(result.read_text(encoding="utf-8"))
+        if (not isinstance(evidence, dict) or evidence.get("schema_version") != 2
+                or evidence.get("head") != job["commit_sha"] or evidence.get("ok") is not False
+                or evidence.get("environment") != "DEPENDENCY_BLOCKED"
+                or evidence.get("returncode") is not None
+                or (job.get("launch_id") is not None and
+                    (evidence.get("launch_id") != job["launch_id"] or evidence.get("terminal") is not True))):
+            return False
+        tree = Path(job["worktree"]).resolve(strict=True)
+        if tree != tree_path(workspace, job["branch"]).resolve():
+            return False
+        current = _git(tree, "rev-parse", "HEAD")
+        parent = _git(tree, "rev-parse", "HEAD^")
+        branch = _git(tree, "branch", "--show-current")
+        dirty = _git(tree, "status", "--porcelain", "--untracked-files=all")
+        diff = _git(tree, "diff", "--name-only", job["base"], job["commit_sha"])
+        if (any(row.returncode for row in (current, parent, branch, dirty, diff))
+                or current.stdout.strip() != job["commit_sha"] or parent.stdout.strip() != job["base"]
+                or branch.stdout.strip() != job["branch"] or dirty.stdout.strip()
+                or diff.stdout.splitlines() != [job["source"]]):
+            return False
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return False
+    return True  # eligibility only: the retry is consumed with durable launch intent
+
+
 def verifying(workspace: Path) -> bool:
     """True while a progress preflight is running; other heavy local work waits for it."""
-    return any(job["stage"] == "VERIFYING" for job in _jobs(workspace))
+    return any(job["stage"] in {"VERIFYING", "LAUNCH_UNCONFIRMED"} for job in _jobs(workspace))
 
 
 def _return_lease(job: dict[str, Any], release: Callable[[str], None] | None) -> None:
@@ -352,23 +438,43 @@ def _fail(workspace: Path, job: dict[str, Any], reason: str, detail: str = "",
 
 def settle_verification(workspace: Path, job: dict[str, Any], *, now: Callable[[], float],
                         release: Callable[[str], None] | None) -> dict[str, Any] | None:
-    """VERIFYING -> VERIFIED or FAILED once the result is in or the run hung; None means settled and still going.
+    """Settle a verifying or ambiguous launch only after its terminal receipt; age alone is not proof.
 
     Needs neither the repository clone nor GitHub, so it can run for every job on every turn.
     """
     branch = job["branch"]
     result_path = Path(job["result"])
+    launch_id = job.get("launch_id")
+    ambiguous = job["stage"] == "LAUNCH_UNCONFIRMED"
+    def pending(reason: str) -> dict[str, Any]:
+        return {"status": "VERIFYING", "branch": branch, "reason": reason}
+
     if not result_path.is_file():
         if now() - float(job.get("started_at", 0)) > PREFLIGHT_TIMEOUT_S + 600:
-            return _fail(workspace, job, "PREFLIGHT_TIMED_OUT", release=release)
-        return {"status": "VERIFYING", "branch": branch}
+            # Age is not process-tree termination evidence. Keep exclusion
+            # until a bound terminal receipt or explicit reconciliation.
+            return pending("PREFLIGHT_TIMEOUT_RECONCILIATION_REQUIRED")
+        return pending("PREFLIGHT_LAUNCH_UNCONFIRMED") if ambiguous else {"status": "VERIFYING", "branch": branch}
     try:
         verdict = json.loads(result_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return _fail(workspace, job, "PREFLIGHT_RESULT_UNREADABLE", release=release)
+        return pending("PREFLIGHT_RESULT_UNREADABLE")
+    if not isinstance(verdict, dict):
+        return pending("PREFLIGHT_RESULT_UNREADABLE")
+    if launch_id is not None or ambiguous:
+        if (not isinstance(launch_id, str) or not re.fullmatch(r"[0-9a-f]{32}", launch_id)
+                or verdict.get("schema_version") != 2 or verdict.get("launch_id") != launch_id
+                or verdict.get("terminal") is not True or type(verdict.get("ok")) is not bool):
+            return pending("PREFLIGHT_TERMINAL_RECEIPT_UNVERIFIED")
+    # The child emits its bound terminal receipt only after all supervised
+    # work and cleanup return. A mismatched head is a failure, not a pass;
+    # a matching launch still proves completion of that attempt.
     if verdict.get("head") == job["commit_sha"] and verdict.get("ok") is False and verdict.get("environment") == "DEPENDENCY_BLOCKED":
         return _fail(workspace, job, "PREFLIGHT_DEPENDENCY_BLOCKED", str(verdict.get("output_tail", "")), release=release)
-    if verdict.get("ok") is not True or verdict.get("head") != job["commit_sha"]:
+    if (verdict.get("ok") is not True or verdict.get("head") != job["commit_sha"]
+            or (verdict.get("schema_version") == 2
+                and (type(verdict.get("returncode")) is not int or verdict["returncode"] != 0))
+            or (job.get("dependency_retry_count", 0) and verdict.get("schema_version") != 2)):
         return _fail(workspace, job, "PREFLIGHT_FAILED", str(verdict.get("output_tail", "")), release=release)
     _return_lease(job, release)  # the heavy part is over; pushing and publishing need no model
     job["stage"] = "VERIFIED"
@@ -378,13 +484,13 @@ def settle_verification(workspace: Path, job: dict[str, Any], *, now: Callable[[
 
 def harvest(workspace: Path, *, now: Callable[[], float] = time.time,
             release: Callable[[str], None] | None = None) -> list[dict[str, Any]]:
-    """Settle every verifying job (result in, or hung) whatever happens to its repository; returns the failures.
+    """Settle completed or failed verification independently of repository sync.
 
-    A repository that cannot be synced must not leave a finished or hung job holding the shared runtime lease and the
-    portfolio-wide exclusion: that would suppress executable work everywhere else.
+    A completed job must not hold the shared lease merely because its repository is unreachable.
+    Unconfirmed work without terminal evidence retains its exclusion.
     """
     failures = []
-    for job in [row for row in _jobs(workspace) if row["stage"] == "VERIFYING"]:
+    for job in [row for row in _jobs(workspace) if row["stage"] in {"VERIFYING", "LAUNCH_UNCONFIRMED"}]:
         outcome = settle_verification(workspace, job, now=now, release=release)
         if outcome is not None and outcome["status"] == "BLOCKED":
             failures.append({**outcome, "repository": job["repository"]})
@@ -394,28 +500,59 @@ def harvest(workspace: Path, *, now: Callable[[], float] = time.time,
 def _advance(job: dict[str, Any], *, workspace: Path, publisher: Callable[[str, str, str, str], str],
              pr_lookup: Callable[[str, str], dict[str, Any] | None], spawn: Callable[[Path, Path], int | None],
              may_start: bool, now: Callable[[], float], reserve: Callable[[], str | None] | None = None,
-             release: Callable[[str], None] | None = None) -> dict[str, Any]:
+             release: Callable[[str], None] | None = None,
+             dependency_inputs: str | None = None) -> dict[str, Any]:
     tree, branch, repository = Path(job["worktree"]), job["branch"], job["repository"]
     while True:
         stage = job["stage"]
-        if stage == "PREPARED":
+        if stage in {"PREPARED", "FAILED"}:
+            retry = stage == "FAILED"
+            if retry and not _retry_dependency_failure(workspace, job, dependency_inputs):
+                return {"status": "BLOCKED", "reason": job.get("reason", "PRIOR_ATTEMPT_FAILED"), "branch": branch}
             if not may_start:  # the lane is busy with a worker; heavy checks run serially
                 return {"status": "WAITING_FOR_IDLE", "branch": branch}
             lease = reserve() if reserve is not None else None  # the shared runtime lease: heavy checks stay serial
             if reserve is not None and lease is None:
                 return {"status": "WAITING_FOR_IDLE", "branch": branch}
-            result = Path(workspace) / "results" / (branch.replace("/", "-") + ".json")
-            result.unlink(missing_ok=True)
+            suffix = "-dependency-retry1" if retry else ""
+            result = Path(workspace) / "results" / (branch.replace("/", "-") + suffix + ".json")
+            intent = result.with_suffix(".launch.json")
+            if result.exists() or intent.exists():
+                if lease and release is not None:
+                    release(lease)
+                return {"status": "BLOCKED", "reason": "PREFLIGHT_RESULT_ALREADY_EXISTS", "branch": branch}
+            # Popen can succeed immediately before the process is interrupted.
+            # Persist the intent first and never retry an ambiguous launch.
+            if retry:
+                job["prior_dependency_failure"] = {
+                    "context": job["dependency_context"], "result": str(Path(job["result"]).resolve()),
+                    "reason": job["reason"], "detail": job.get("detail", ""),
+                }
+                job.update(dependency_retry_count=1, dependency_context=dependency_inputs)
+                job.pop("reason", None)
+                job.pop("detail", None)
+            job.update(stage="LAUNCH_UNCONFIRMED", started_at=now(), pid=None,
+                       result=str(result), lease_id=lease, launch_id=uuid.uuid4().hex)
+            if not job.get("dependency_retry_count") and _digest(dependency_inputs):
+                job["dependency_context"] = dependency_inputs
             try:
-                pid = spawn(tree, result)
+                _save(workspace, job)
             except Exception:
                 if lease and release is not None:
                     release(lease)
                 raise
-            job.update(stage="VERIFYING", started_at=now(), pid=pid, result=str(result), lease_id=lease)
+            try:
+                atomic_json(intent, {"launch_id": job["launch_id"], "head": job["commit_sha"],
+                                     "worktree": str(tree.resolve())})
+                pid = spawn(tree, result)
+            except Exception:
+                return {"status": "BLOCKED", "reason": "PREFLIGHT_LAUNCH_UNCONFIRMED", "branch": branch}
+            if type(pid) is not int or pid <= 0:
+                return {"status": "BLOCKED", "reason": "PREFLIGHT_LAUNCH_UNCONFIRMED", "branch": branch}
+            job.update(stage="VERIFYING", pid=pid)
             _save(workspace, job)
             return {"status": "VERIFYING", "branch": branch}
-        if stage == "VERIFYING":
+        if stage in {"VERIFYING", "LAUNCH_UNCONFIRMED"}:
             outcome = settle_verification(workspace, job, now=now, release=release)
             if outcome is not None:
                 return outcome
@@ -487,10 +624,12 @@ def record_progress(lane_root: Path, state_root: Path, repository: str, clone: P
                     spawn: Callable[[Path, Path], int | None] = spawn_preflight, may_start: bool = True,
                     now: Callable[[], float] = time.time, reserve: Callable[[], str | None] | None = None,
                     release: Callable[[str], None] | None = None,
-                    pr_state: Callable[[str], str | None] = gh_pr_state) -> dict[str, Any]:
+                    pr_state: Callable[[str], str | None] = gh_pr_state,
+                    dependency_inputs: str | None = None) -> dict[str, Any]:
     """Advance (or start) the single progress job for ``repository``; never raises on a refusal."""
     context = {"workspace": Path(workspace), "publisher": publisher, "pr_lookup": pr_lookup, "spawn": spawn,
-               "may_start": may_start, "now": now, "reserve": reserve, "release": release}
+               "may_start": may_start, "now": now, "reserve": reserve, "release": release,
+               "dependency_inputs": dependency_inputs}
     unfinished = [job for job in _jobs(workspace) if job["repository"] == repository and job["stage"] not in FINAL]
     if unfinished:  # one open progress job per repository: finish it before looking at anything newer
         return _advance(unfinished[0], **context)
@@ -518,6 +657,8 @@ def record_progress(lane_root: Path, state_root: Path, repository: str, clone: P
     if prior is not None:  # a final job for this exact set and base: published already, or failed for a recorded reason
         if prior["stage"] == "PUBLISHED":
             return {"status": "ALREADY_OPEN", "branch": branch, "pr": prior.get("pr")}
+        if may_start and _retry_dependency_failure(workspace, prior, dependency_inputs):
+            return _advance(prior, **context)
         return {"status": "BLOCKED", "reason": prior.get("reason", "PRIOR_ATTEMPT_FAILED"), "branch": branch}
     # Read the authoritative blob as bytes: Windows locale decoding and
     # universal newline conversion can corrupt a valid graph or unrelated formatting.
@@ -551,5 +692,7 @@ def record_progress(lane_root: Path, state_root: Path, repository: str, clone: P
     job = {"repository": repository, "branch": branch, "base": head, "source": source, "clone": str(clone),
            "worktree": str(tree), "commit_sha": _git(tree, "rev-parse", "HEAD").stdout.strip(), "stage": "PREPARED",
            "slices": [c["slice"] for c in completions], "title": title, "body": render_body(completions, source, head)}
+    if _digest(dependency_inputs):
+        job["dependency_context"] = dependency_inputs
     _save(workspace, job)
     return _advance(job, **context)
