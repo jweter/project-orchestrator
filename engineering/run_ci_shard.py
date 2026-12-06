@@ -83,6 +83,7 @@ class Shard:
         self.split_modules = split_modules
         self.started: dict[str, int] = {}
         self.module_ms: dict[str, int] = defaultdict(int)
+        self.outcomes: dict[str, list[list]] = defaultdict(list)
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, config, items) -> None:
@@ -95,6 +96,9 @@ class Shard:
 
     def pytest_runtest_logstart(self, nodeid, location) -> None:
         self.started[nodeid] = time.monotonic_ns()
+
+    def pytest_runtest_logreport(self, report) -> None:
+        self.outcomes[report.nodeid].append([report.when, report.outcome, hasattr(report, "wasxfail")])
 
     def pytest_runtest_logfinish(self, nodeid, location) -> None:
         started = self.started.pop(nodeid)
@@ -190,6 +194,7 @@ def main() -> int:
     run.add_argument("--profile", type=Path)
     run.add_argument("--split-module", action="append", default=[])
     run.add_argument("--capture-context", action="store_true")
+    run.add_argument("--capture-outcomes", action="store_true")
     scope_arguments(run)
     collect = sub.add_parser("collect-reference")
     collect.add_argument("--output", type=Path, required=True)
@@ -266,6 +271,10 @@ def main() -> int:
     if result != 0:
         return int(result)
     receipt = shard.receipt()
+    if args.capture_outcomes:
+        if set(shard.outcomes) != set(shard.selected):
+            raise ValueError("missing per-case test outcome evidence")
+        receipt["outcomes"] = dict(shard.outcomes)
     if context is not None:
         receipt["native_context"] = context
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
