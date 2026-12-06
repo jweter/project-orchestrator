@@ -14,6 +14,7 @@ from pathlib import Path
 from .grant_lifecycle import mutate_grant_lifecycle
 from .capability_authority import CapabilityAuthorityError, compile_capability_authority
 from .state_io import atomic_json
+from .fix_it_routing import candidate_blocker
 from scripts.capability_slice_contract import derive_slice
 from scripts.product_completion_proof import build_completion_proof
 
@@ -633,6 +634,9 @@ def load_execution_slice(state_root:Path,repo:str,exact_head:str,*,derive_fn=der
         atomic_json(direction_dir/f"{repo.replace('/','__')}.json",request)
         raise RuntimeError(f"EXECUTION_SLICE_NOT_READY:{repo}:{derived.get('status','UNKNOWN')}")
     execution_slice=derived["slice"]
+    blocker = candidate_blocker(execution_slice, payload, repo, exact_head)
+    if blocker is not None:
+        raise RuntimeError(blocker)
     exhaustion=repeated_noop_slice_evidence(state_root,repo,execution_slice)
     if exhaustion["exhausted"]:
         record_exhausted_slice_direction(state_root,repo,exact_head,execution_slice,exhaustion)

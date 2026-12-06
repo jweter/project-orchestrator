@@ -10,6 +10,7 @@ from .decision_learning import planning_hint
 from .iron_god_conflict_detector import shared_contracts_conflict
 from .portfolio_advancement import build_resilient_advancement_plan
 from .state_io import atomic_json
+from .fix_it_routing import candidate_blocker
 
 PRODUCT_BY_REPOSITORY = {
     "jweter/project-orchestrator": "iron-god",
@@ -307,6 +308,9 @@ def ready_task_batch(
             continue
         request_path.unlink(missing_ok=True)
         for task in derived.get("slices", []):
+            blocker = candidate_blocker(task, payload, repo, head)
+            if blocker is not None:
+                continue
             exhaustion = repeated_noop_slice_evidence(state_root, repo, task)
             if exhaustion["exhausted"]:
                 record_exhausted_slice_direction(state_root, repo, head, task, exhaustion)
