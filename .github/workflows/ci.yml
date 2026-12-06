@@ -86,4 +86,9 @@ jobs:
           path: ci-receipts
           merge-multiple: true
       - name: Verify identical collection and exact full coverage
-        run: python -m engineering.run_ci_shard verify --count 4 --directory ci-receipts
+        run: python -m engineering.run_ci_shard verify --count 4 --directory ci-receipts --write-profile ci-receipts/module-timings.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-module-timings
+          path: ci-receipts/module-timings.json
+          if-no-files-found: error
