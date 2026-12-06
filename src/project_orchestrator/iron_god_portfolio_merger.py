@@ -838,7 +838,15 @@ def process(port: Port, ledger: Ledger | None, repo: str, summary: dict[str, Any
     row: dict[str, Any] = {"repository": repo, "pr": facts["number"], "head": facts["head"], "decision": verdict.action,
                            "reasons": list(verdict.reasons), "merged": False, "promoted": False}
     extra = {"advisor": opinion} if opinion else {}
+    # Advisory only: a review handoff must be revalidated by the existing
+    # product lane. Never treat a merge verdict as a repair execution grant.
+    if (verdict.action == REFUSE and scope_verdict(facts).action == AUTHORIZED
+            and verdict.authorization.get("kind") == "slice"
+            and any(reason.startswith("UNRESOLVED_REVIEW_THREADS:") for reason in verdict.reasons)):
+        row["next_action"] = "REVIEW_SCOPE_VALIDATION_REQUIRED"
     if verdict.action == IGNORE:
+        if verdict.reasons == ("NOT_ROADMAP_PR",) and facts.get("author") in OWNER_LOGINS:
+            row["next_action"] = "OWNER_PR_OUTSIDE_ROADMAP_MERGER"
         return row
     if dry_run or verdict.action not in {MERGE, PROMOTE}:
         if ledger is not None and not dry_run and verdict.action in {REFUSE, ESCALATE}:
