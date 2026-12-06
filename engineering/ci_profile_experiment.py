@@ -114,9 +114,10 @@ def preview_profile_experiment(transport, downloader, experiment, request, *, no
     if request.get("design_id") != design["design_id"] or design["design_id"] not in experiment.get("verification_refs", []):
         raise ValueError("experiment must reference the exact qualified design")
     result = preview_decision(transport, downloader, experiment, request, now=now,
-                              expected_assignment_profiles=design["assignment_profiles"])
+                              expected_assignment_profiles=design["assignment_profiles"],
+                              expected_trial_order=design["trial_order"])
     return {**result, "qualified_design": design,
-            "limitations": ["planned order is not proof of actual randomized execution",
+            "limitations": ["run windows check planned order and non-overlap, not randomized assignment or outside workload",
                             "matching metadata does not establish equal runner load",
                             "independent safety acceptance and retention remain separate"]}
 
