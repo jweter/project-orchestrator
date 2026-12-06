@@ -43,6 +43,7 @@ example = [
   "examples/flow-signal-quality.example.json",
 ]
 fixture = [
+  "fixtures/ci-timing-profile.json",
   "fixtures/regression-prevention-smoke-events.json",
   "fixtures/regression-prevention-smoke-policies.json",
 ]

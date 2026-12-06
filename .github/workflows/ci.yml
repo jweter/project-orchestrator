@@ -56,7 +56,7 @@ jobs:
       - run: python -m mypy
         if: matrix.index == 0
       - name: Run full collection shard and report slowest tests
-        run: python -m engineering.run_ci_shard run --count 4 --split-module tests/test_iron_god_product_lane.py --index ${{ matrix.index }} --capture-context --receipt ci-receipts/shard-${{ matrix.index }}.json
+        run: python -m engineering.run_ci_shard run --count 4 --profile engineering/fixtures/ci-timing-profile.json --split-module tests/test_iron_god_product_lane.py --index ${{ matrix.index }} --capture-context --receipt ci-receipts/shard-${{ matrix.index }}.json
       - run: project-orchestrator validate
         if: matrix.index == 0
       - uses: actions/upload-artifact@v4
@@ -86,7 +86,7 @@ jobs:
           path: ci-receipts
           merge-multiple: true
       - name: Verify identical collection and exact full coverage
-        run: python -m engineering.run_ci_shard verify --count 4 --split-module tests/test_iron_god_product_lane.py --directory ci-receipts --write-profile ci-receipts/module-timings.json --write-context ci-receipts/experiment-context.json
+        run: python -m engineering.run_ci_shard verify --count 4 --profile engineering/fixtures/ci-timing-profile.json --split-module tests/test_iron_god_product_lane.py --directory ci-receipts --write-profile ci-receipts/module-timings.json --write-context ci-receipts/experiment-context.json
       - uses: actions/upload-artifact@v4
         with:
           name: ci-module-timings
