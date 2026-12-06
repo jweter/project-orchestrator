@@ -173,7 +173,7 @@ def _current_subtasks(
     rows = []
     for sub in plan["subtasks"]:
         base = f"{plan['parent_id']}-{sub['key']}"
-        status, candidate_id = refill._slice_status(base, items, state)
+        status, candidate_id = decomposer.child_slice_status(base, items, state)
         # FAILED returns the *future* revision id (e.g. -r1), which has no
         # outcome yet. Preserve the last existing revision as the observed
         # attempt and report the candidate separately for recovery diagnostics.
@@ -240,7 +240,7 @@ def repair_candidates(
     for sub in plan["subtasks"]:
         key = sub["key"]
         row = by_key.get(key, {})
-        if row.get("status") != "EXHAUSTED":
+        if row.get("status") not in {"EXHAUSTED", "ENVIRONMENT_EXHAUSTED"}:
             continue
 
         impacted = {key}
@@ -262,7 +262,8 @@ def repair_candidates(
         scope = [sub.get("module_path"), sub.get("test_path")]
         candidates.append(
             {
-                "kind": "EXHAUSTED_LOCAL_MICROTASK",
+                "kind": ("ENVIRONMENT_EXHAUSTED_LOCAL_MICROTASK"
+                         if row["status"] == "ENVIRONMENT_EXHAUSTED" else "EXHAUSTED_LOCAL_MICROTASK"),
                 "failed_key": key,
                 "observed_attempt_id": row.get("attempt_id"),
                 "blocked_keys": [
@@ -274,7 +275,9 @@ def repair_candidates(
                 "outcome": row.get("outcome"),
                 "attempts": row.get("attempts"),
                 "packet_ids": list(row.get("packet_ids") or []),
-                "proposed_action": "PROPOSE_SMALLER_ROADMAP_REPAIR_FOR_OWNER_APPROVAL",
+                "proposed_action": ("INVESTIGATE_ENVIRONMENT_AND_REVALIDATE_EXISTING_CONTRACT"
+                                    if row["status"] == "ENVIRONMENT_EXHAUSTED"
+                                    else "PROPOSE_SMALLER_ROADMAP_REPAIR_FOR_OWNER_APPROVAL"),
                 "requires_new_authorization": True,
                 "dispatchable": False,
                 "attempt_budget_reset": False,

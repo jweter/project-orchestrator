@@ -942,11 +942,11 @@ def child_requests(
         status_of = {}
         for sub in plan["subtasks"]:
             base = f"{plan['parent_id']}-{sub['key']}"
-            status_of[sub["key"]] = (base, *refill._slice_status(base, items, state))
+            status_of[sub["key"]] = (base, *child_slice_status(base, items, state))
         for sub in plan["subtasks"]:
             base, status, ident = status_of[sub["key"]]
             if (
-                status in {"DONE", "PENDING", "EXHAUSTED"}
+                status in {"DONE", "PENDING", "EXHAUSTED", "ENVIRONMENT_EXHAUSTED"}
                 or drafting_exhausted(lane_root, ident, directed=sub.get("kind") == "edit")
                 or any(status_of[d][1] != "DONE" for d in sub["depends_on"])
             ):
@@ -1002,6 +1002,20 @@ def drafting_exhausted(lane_root: Path, ident: str, *, directed: bool = False) -
             and drafter._draft_state(lane_root, ident) != "UNJUDGED")
 
 
+def child_slice_status(base: str, items: list[dict[str, Any]], state: dict[str, Any]) -> tuple[str, str]:
+    """Keep environment exhaustion distinct from a live pending child.
+
+    Do not retry, retire or escalate the child: environment exhaustion is
+    not evidence that a stronger builder can solve its problem.
+    """
+    status, ident = refill._slice_status(base, items, state)
+    row = state.get("items", {}).get(ident, {})
+    if (status == "PENDING" and str(row.get("outcome", "")).startswith("ENVIRONMENT_FAILURE")
+            and type(row.get("attempts")) is int and row["attempts"] >= refill.backlog.MAX_ITEM_ATTEMPTS):
+        return "ENVIRONMENT_EXHAUSTED", ident
+    return status, ident
+
+
 def remaining_independent_work(plan: dict[str, Any], statuses: dict[str, str]) -> bool:
     """Whether verified work can still advance despite an exhausted sibling.
 
@@ -1038,7 +1052,7 @@ def settle(
         if plan.get("status") != "ACTIVE":
             continue
         rows = {
-            s["key"]: refill._slice_status(f"{plan['parent_id']}-{s['key']}", items, state)
+            s["key"]: child_slice_status(f"{plan['parent_id']}-{s['key']}", items, state)
             for s in plan["subtasks"]
         }
         kinds = {s["key"]: s.get("kind") == "edit" for s in plan["subtasks"]}
@@ -1059,6 +1073,16 @@ def settle(
             )
         elif all(v == "DONE" for v in statuses.values()):
             plan.update(status="DONE", completed_at=_now())
+        elif "ENVIRONMENT_EXHAUSTED" in statuses.values():
+            if remaining_independent_work(plan, statuses):
+                continue
+            key = next(k for k, v in statuses.items() if v == "ENVIRONMENT_EXHAUSTED")
+            blocker = f"SUBTASK_ENVIRONMENT_EXHAUSTED: {key} requires engineering recovery; no retry or offload authorized"
+            if plan.get("blocker") == blocker:
+                continue
+            # Keep ACTIVE as the existing parent ownership fence. A separate
+            # status could silently release the plan to the paid capable lane.
+            plan["blocker"] = blocker
         elif "EXHAUSTED" in statuses.values():
             if remaining_independent_work(plan, statuses):
                 continue  # preserve the parent and finish every unrelated local branch first

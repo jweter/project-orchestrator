@@ -1547,3 +1547,54 @@ def test_a_function_that_returns_none_for_only_some_examples_is_still_a_pure_fun
     sub = _io_sub("def first_even(values: list) -> int | None:",
                   [("{fn}([1, 2, 3])", 2), ("{fn}([1, 3])", None), ("{fn}([])", None)])
     assert not any("side effect" in p for p in td._example_problems(sub))
+
+
+def test_environment_exhaustion_is_diagnosed_without_releasing_or_retrying_parent(tmp_path):
+    from project_orchestrator import iron_god_microtask_progress as progress
+
+    lane = tmp_path / "lane"
+    active_plan(lane)
+    t1 = PARENT["id"] + "-t1"
+    items = [{"id": t1, "repository": REPO, "status": "approved", "level": 1}]
+    state = {"items": {t1: {"outcome": "ENVIRONMENT_FAILURE: LOCAL_OLLAMA_REFUSED",
+                            "attempts": 3, "packets": ["p1", "p2", "p3"]}}}
+    assert td.child_requests(lane, REPO, "b" * 40, items, state) == []
+    (change,) = td.settle(lane, items, state)
+    assert change["status"] == "ACTIVE"
+    assert change["blocker"].startswith("SUBTASK_ENVIRONMENT_EXHAUSTED: t1")
+    assert td.active_parent_ids(lane) == {PARENT["id"]}
+    assert td.settle(lane, items, state) == []  # no repeated mutation
+    plan = td.load_plans(lane)[0]
+    rows = progress._current_subtasks(lane, plan, items, state)
+    assert rows[0]["status"] == "ENVIRONMENT_EXHAUSTED"
+    (repair,) = progress.repair_candidates(plan, rows)
+    assert repair["kind"] == "ENVIRONMENT_EXHAUSTED_LOCAL_MICROTASK"
+    assert repair["proposed_action"] == "INVESTIGATE_ENVIRONMENT_AND_REVALIDATE_EXISTING_CONTRACT"
+    assert not repair["dispatchable"] and not repair["attempt_budget_reset"]
+    assert state["items"][t1]["attempts"] == 3
+
+
+def test_environment_exhaustion_preserves_independent_sibling(tmp_path):
+    lane = tmp_path / "lane"
+    independent = mutated(lambda p: p["subtasks"][1].update(depends_on=[]))
+    normalized, problems = td.validate_plan(independent, PARENT, exists=lambda _p: False)
+    assert normalized is not None and problems == []
+    td.write_plan(lane, PARENT, normalized, planner="qwen2.5-coder:7b")
+    t1, t2 = PARENT["id"] + "-t1", PARENT["id"] + "-t2"
+    items = [{"id": t1, "repository": REPO, "status": "approved", "level": 1}]
+    state = {"items": {t1: {"outcome": "ENVIRONMENT_FAILURE: connection refused", "attempts": 3}}}
+    assert td.settle(lane, items, state) == []
+    assert [req["id"] for req in td.child_requests(lane, REPO, "b" * 40, items, state)] == [t2]
+    items.append({"id": t2, "repository": REPO, "status": "approved"})
+    state["items"][t2] = {"outcome": "DISPATCHED", "attempts": 1}
+    assert td.settle(lane, items, state) == []
+    state["items"][t2] = {"outcome": "MERGED", "attempts": 1}
+    assert td.settle(lane, items, state)[0]["blocker"].startswith("SUBTASK_ENVIRONMENT_EXHAUSTED")
+    assert td.active_parent_ids(lane) == {PARENT["id"]}
+
+
+def test_environment_failure_with_attempt_remaining_is_not_terminal():
+    ident = PARENT["id"] + "-t1"
+    items = [{"id": ident, "status": "approved", "direct": {"module": "example"}}]
+    state = {"items": {ident: {"outcome": "ENVIRONMENT_FAILURE: connection refused", "attempts": 1}}}
+    assert td.child_slice_status(ident, items, state) == ("PENDING", ident)
