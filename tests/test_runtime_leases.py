@@ -67,7 +67,7 @@ def test_restart_recovers_stale_lease_when_owner_died(tmp_path):
     fp=lambda pid:f"proc:{pid}:start"
     first=RuntimeLeasePool({"laptop-actor":1},state,fp,lambda pid:True)
     first.acquire("laptop-actor","w1",owner_pid=77)
-    second=RuntimeLeasePool({"laptop-actor":1},state,fp,lambda pid:False)
+    second=RuntimeLeasePool({"laptop-actor":1},state,fp,lambda pid:pid!=77)
     assert second.running("laptop-actor")==0
     assert second.acquire("laptop-actor","w2",owner_pid=88).worker_id=="w2"
 
@@ -171,7 +171,7 @@ def test_superseded_worker_cannot_cross_execution_fence(tmp_path):
 
 
 
-def test_aged_same_process_lock_is_reclaimed(tmp_path):
+def test_aged_same_process_lock_without_thread_evidence_is_not_reclaimed(tmp_path):
     state=tmp_path/"leases.json"; lock=tmp_path/"leases.json.lock"
     fp=lambda pid:"self"
     lock.write_text(json.dumps({
@@ -182,8 +182,10 @@ def test_aged_same_process_lock_is_reclaimed(tmp_path):
         "acquired_at":time.time()-60,
     })+"\n")
     pool=RuntimeLeasePool({"native-windows":1},state,fp,lambda pid:True)
-    assert pool.acquire("native-windows","w").worker_id=="w"
-    assert not lock.exists()
+    before=lock.read_bytes()
+    with pytest.raises(RuntimeError,match="RUNTIME_LEASE_LOCK_TIMEOUT"):
+        with pool._locked(timeout=0.03): pass
+    assert lock.read_bytes()==before
 
 
 def test_stale_generation_cannot_release_replacement_lease(tmp_path):
@@ -475,3 +477,37 @@ def test_atomic_admission_cannot_alias_parent_as_resource(tmp_path):
     with pytest.raises(RuntimeError, match="RUNTIME_RESOURCE_IDENTITY_INVALID"):
         pool.acquire_worker("native-windows", "w", ("native-windows",))
     assert not pool.snapshot()["leases"]
+
+@pytest.mark.parametrize("alive,known_fp", [(None, True), (True, False), (None, False)])
+def test_unknown_owner_identity_retains_worker_and_resource_capacity(tmp_path, alive, known_fp):
+    caps = {"native-windows": 2, "resource:ollama": 1}
+    state = tmp_path / "leases.json"
+    first = RuntimeLeasePool(caps, state, lambda p: f"p:{p}", lambda p: True)
+    parent, resources = first.acquire_worker("native-windows", "old", ("resource:ollama",), owner_pid=77)
+    first.acquire_worker("native-windows", "new", (), owner_pid=88)
+    def fp(pid):
+        return f"p:{pid}" if pid != 77 or known_fp else None
+    second = RuntimeLeasePool(caps, state, fp, lambda p: alive if p == 77 else True)
+    before = state.read_bytes()
+    assert second.recover_stale() == []
+    with pytest.raises(RuntimeError, match="RUNTIME_LEASE_ALREADY_HELD"):
+        second.acquire_worker("native-windows", "old", (), owner_pid=99)
+    new_parent = next(x for x in second.snapshot()["leases"] if x["worker_id"]=="new")
+    with pytest.raises(RuntimeError, match="RUNTIME_SATURATED"):
+        second.transition_resources("new", new_parent["lease_id"], {}, ("resource:ollama",))
+    with pytest.raises(RuntimeError, match="FENCE_REJECTED"):
+        second.assert_fence("old", parent.lease_id)
+    assert state.read_bytes() == before
+    assert second.running("resource:ollama") == len(resources)
+
+
+def test_unknown_lock_owner_is_not_reclaimed(tmp_path):
+    state=tmp_path/"leases.json"; lock=tmp_path/"leases.json.lock"
+    lock.write_text('{"schema_version":1,"pid":77,"fingerprint":"old","token":"uncertain","acquired_at":1}')
+    pool=RuntimeLeasePool({"native-windows":1},state,
+        fingerprint=lambda pid:"self" if pid==os.getpid() else None,
+        pid_alive=lambda pid:True if pid==os.getpid() else None)
+    before=lock.read_bytes()
+    with pytest.raises(RuntimeError,match="RUNTIME_LEASE_LOCK_TIMEOUT"):
+        with pool._locked(timeout=0.03): pass
+    assert lock.read_bytes()==before
