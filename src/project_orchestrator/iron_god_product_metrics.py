@@ -82,6 +82,77 @@ def _timings(handback: dict, packet: dict) -> dict | None:
     return timing
 
 
+def _native_acceptance(lane: Path, verifier: str, publication: dict, report: dict) -> bool:
+    """Native lanes retain job and request evidence rather than Python handbacks."""
+    from . import iron_god_cpp_lane as cpp
+    from . import iron_god_gdscript_lane as godot
+
+    head, repo, branch = publication.get("head_sha"), publication.get("repository"), publication.get("branch")
+    if (publication.get("verified_by") != verifier or not isinstance(repo, str)
+            or not isinstance(branch, str) or not branch
+            or not isinstance(report, dict) or report.get("passed") is not True
+            or report.get("head_sha") != head or not _sha(head)):
+        return False
+    base = report.get("base_sha")
+    if not _sha(base) or base == head:
+        return False
+    if verifier.startswith("godot-") and publication.get("lane") == "godot":
+        ident = publication.get("source_request_id")
+        if not _safe_id(ident) or publication.get("base_sha") != base:
+            return False
+        path = godot.job_path(lane, {"repository": repo, "id": ident})
+        if verifier != "godot-" + path.stem:
+            return False
+        job = _json(path, {})
+        if not isinstance(job, dict) or job.get("repository") != repo or job.get("base") != base:
+            return False
+        request = job.get("request")
+        packet = _json(lane / "packets" / f"{verifier}.json", {})
+        if (not isinstance(request, dict) or not godot.eligible(request, repository=repo, base=base)
+                or not isinstance(packet, dict) or packet.get("packet_id") != verifier
+                or packet.get("repository") != repo or packet.get("base_sha") != base
+                or packet.get("branch") != branch or not isinstance(packet.get("slice"), dict)
+                or packet["slice"].get("id") != ident
+                or packet["slice"].get("gdscript") != request.get("gdscript")):
+            return False
+        required = {"parse", "independent_test", "canonical_preflight"}
+    elif verifier.startswith("cpp-") and publication.get("lane") in (None, "cpp"):
+        # Older C++ publication records have no lane field or Python packet.
+        # Derive the job filename from the exact request identity, never follow
+        # arbitrary filesystem paths stored in the job.
+        stem = verifier.removeprefix("cpp-")
+        if not re.fullmatch(r"[a-z0-9_]{1,64}", stem):
+            return False
+        path = cpp.jobs_dir(lane) / f"{stem}.json"
+        job = _json(path, {})
+        request = _json(path.with_suffix(".request.json"), {})
+        if not isinstance(job, dict) or not isinstance(request, dict):
+            return False
+        ident = request.get("id")
+        if (not _safe_id(ident) or cpp._job_file(lane, ident) != path or cpp.classify(request) is None
+                or request.get("owner_approved") is not True or request.get("exact_head") != base
+                or job.get("verifier") != verifier or report.get("branch") != branch):
+            return False
+        required = {"scope", "configure", "build", "test", "clean_tree", "canonical_preflight"}
+    else:
+        return False
+    if (not isinstance(request, dict) or request.get("id") != ident
+            or request.get("repository") != repo or job.get("id") != ident
+            or job.get("state") != "PUBLISHED"):
+        return False
+    result, checks = job.get("result"), report.get("checks")
+    if (not isinstance(result, dict) or result.get("status") != "BUILT_AND_VERIFIED"
+            or result.get("request") != ident or result.get("base") != base
+            or result.get("head") != head or result.get("branch") != branch
+            or not isinstance(result.get("preflight"), dict)
+            or result["preflight"].get("ok") is not True or result["preflight"].get("head_sha") != head
+            or not isinstance(checks, list) or len(checks) != len(required)
+            or any(not isinstance(check, dict) or check.get("ok") is not True
+                   or not isinstance(check.get("name"), str) for check in checks)):
+        return False
+    return {check["name"] for check in checks} == required
+
+
 def _accepted_packets(lane: Path, publications: dict) -> set[str]:
     """Local acceptance is an independently verified exact candidate, not any publication state."""
     accepted = set()
@@ -93,6 +164,10 @@ def _accepted_packets(lane: Path, publications: dict) -> set[str]:
         if not _safe_id(verifier) or not _sha(head):
             continue
         report = _json(lane / "reports" / f"{verifier}-verification.json", {})
+        if publication.get("lane") in {"godot", "cpp"} or verifier.startswith(("godot-", "cpp-")):
+            if _native_acceptance(lane, verifier, publication, report):
+                accepted.add(verifier)
+            continue
         handback = _json(lane / "handbacks" / f"{verifier}.json", {})
         packet = _json(lane / "packets" / f"{verifier}.json", {})
         if (all(isinstance(row, dict) for row in (report, packet, handback))
@@ -147,6 +222,7 @@ def compute(state_root: Path, release_repo: Path) -> dict[str, Any]:
         "duplicate_planning_failures": turns["duplicate_plan"],
         "worker_repairs": dict(repairs),
         "accepted_slices": len(accepted),
+        "accepted_native_slices": sum(verifier.startswith(("godot-", "cpp-")) for verifier in accepted),
         "passing_repository_preflight": turns["passed_repository_preflight"],
         "pull_requests": dict(states),
         "merged_pull_requests": autonomous_merged,

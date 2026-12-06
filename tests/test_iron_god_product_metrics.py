@@ -65,3 +65,68 @@ def test_no_instrumented_turns_are_unknown_not_zero_elapsed(tmp_path, monkeypatc
     assert report["worker_stage_measurements"]["total_measured_seconds"] is None
     assert report["worker_stage_measurements"]["unattributed_seconds"] is None
     assert report["worker_minutes_per_accepted_slice"] is None
+
+@pytest.mark.parametrize("kind", ["godot", "cpp"])
+@pytest.mark.parametrize("defect", [None, "bad_head", "bad_base", "bad_request", "bad_repo", "missing_job",
+                                   "bad_status", "bad_preflight", "bad_check", "missing_check", "external",
+                                   "different_branch", "no_approval", "wrong_job_id"])
+def test_native_local_acceptance_uses_exact_job_and_independent_report(tmp_path, kind, defect):
+    from project_orchestrator import iron_god_cpp_lane as cpp
+    from project_orchestrator import iron_god_gdscript_lane as godot
+
+    lane = tmp_path / "iron-god-products"
+    repo, base, head, branch, ident = "jweter/Project-Everward", "a"*40, "b"*40, "ig/native", "EW-1"
+    request = {"id": ident, "repository": repo, "exact_head": base, "owner_approved": True,
+               "route": {"builder": "LOCAL"}, "capability_level": 1, kind if kind == "cpp" else "gdscript": {}}
+    if kind == "godot":
+        path = godot.job_path(lane, request)
+        names = ["parse", "independent_test", "canonical_preflight"]
+    else:
+        path = cpp._job_file(lane, ident)
+        names = ["scope", "configure", "build", "test", "clean_tree", "canonical_preflight"]
+    verifier = kind + "-" + path.stem
+    publication = {"state": "MERGED", "repository": repo, "branch": branch, "head_sha": head,
+                   "verified_by": verifier}
+    if kind == "godot":
+        publication.update(lane="godot", source_request_id=ident, base_sha=base)
+    result = {"request": ident, "status": "BUILT_AND_VERIFIED", "base": base, "head": head,
+              "branch": branch, "preflight": {"ok": True, "head_sha": head}}
+    job = {"id": ident, "repository": repo, "base": base, "request": request,
+           "state": "PUBLISHED", "verifier": verifier, "result": result}
+    report = {"passed": True, "base_sha": base, "head_sha": head, "branch": branch,
+              "checks": [{"name": name, "ok": True} for name in names]}
+    if defect == "bad_head":
+        report["head_sha"] = "c"*40
+    elif defect == "bad_base":
+        result["base"] = "c"*40
+    elif defect == "bad_request":
+        result["request"] = "other"
+    elif defect == "bad_repo":
+        request["repository"] = "other/repo"
+    elif defect == "bad_status":
+        job["state"] = "BUILT"
+    elif defect == "bad_preflight":
+        result["preflight"]["head_sha"] = "c"*40
+    elif defect == "bad_check":
+        report["checks"][0]["ok"] = False
+    elif defect == "missing_check":
+        report["checks"].pop()
+    elif defect == "external":
+        publication["external_merge_observed"] = {"head_sha": head}
+    elif defect == "different_branch":
+        result["branch"] = "other"
+    elif defect == "no_approval":
+        request["owner_approved"] = False
+    elif defect == "wrong_job_id":
+        job["id"] = "other"
+    if defect != "missing_job":
+        write(path, job)
+    if kind == "cpp":
+        write(path.with_suffix(".request.json"), request)
+    else:
+        write(lane / "packets" / f"{verifier}.json",
+              {"packet_id": verifier, "repository": repo, "branch": branch, "base_sha": base,
+               "slice": {"id": ident, "gdscript": {}}})
+    write(lane / "reports" / f"{verifier}-verification.json", report)
+    assert metrics._accepted_packets(lane, {verifier: publication}) == (
+        {verifier} if defect is None else set())
