@@ -172,7 +172,7 @@ def test_the_planning_hook_remembers_the_stall_for_the_final_report(tmp_path, mo
 
 # --- the lane-level proof for review finding 1 (the helper alone was not enough) ----------------------------------------------
 from tests.test_iron_god_product_lane import (  # noqa: E402,F401  (env is a pytest fixture)
-    FULL, PERMIT, REPOS, FakeGitHub, RoutedRunner, direct_item, directed_env, env, measured, routed_step)
+    FULL, PERMIT, REPOS, FakeGitHub, RoutedRunner, direct_item, directed_env, env, measured, remote_templates, routed_step)
 
 
 def test_the_lane_does_not_call_work_a_memory_stall_when_its_repository_cannot_start_it_anyway(env, monkeypatch) -> None:
