@@ -346,7 +346,7 @@ def test_existing_remote_recovery_commit_can_preserve_tracked_work_despite_works
         assert result == {}
         assert lifecycle.read_bytes() == before
 
-@pytest.mark.parametrize("mode", ["unchanged", "changed", "revoked", "explicit_changed"])
+@pytest.mark.parametrize("mode", ["unchanged", "changed", "revoked", "regranted", "explicit_changed"])
 def test_preservation_probe_outside_lifecycle_lock_and_exact_record_cas(tmp_path, monkeypatch, mode):
     grant_owner_authority(tmp_path)
     lifecycle = tmp_path / "hands-off-grant-lifecycle.json"
@@ -373,8 +373,10 @@ def test_preservation_probe_outside_lifecycle_lock_and_exact_record_cas(tmp_path
         assert not held, "network probe under lifecycle lock"
         if mode in {"changed", "explicit_changed"}:
             _write(lifecycle, {"g": {**record, "recovery_generation": "new"}})
-        elif mode == "revoked":
+        elif mode in {"revoked", "regranted"}:
             revoke_owner_authority(tmp_path)
+            if mode == "regranted":
+                grant_owner_authority(tmp_path)
         return proof["commit_sha"] if mode == "explicit_changed" else proof
 
     monkeypatch.setattr(recovery_manager, "acquire_lifecycle_lock", acquire)
@@ -395,3 +397,53 @@ def test_preservation_probe_outside_lifecycle_lock_and_exact_record_cas(tmp_path
             assert result == {"g": "PRESERVATION_PROOF_REJECTED"}
         else:
             assert result == {}
+
+@pytest.mark.parametrize("marker", [
+    {"claimed_at": None}, {"worker_pid": 123}, {"execution_stage": "EXECUTING"},
+    {"base_sha": "a"*40}, {"claim_token": "recorded"}, {"pr_number": 1},
+])
+def test_builder_exit_label_cannot_override_claim_evidence(tmp_path, marker):
+    grant_owner_authority(tmp_path)
+    path = tmp_path / "hands-off-grant-lifecycle.json"
+    row = {**_expired_issue(), "result_status": "BUILDER_EXITED_WITHOUT_CLAIM:1", **marker}
+    _write(path, {"g": row})
+    before = path.read_bytes()
+    assert terminalize_abandoned_preclaim_quarantines(tmp_path) == {"g": "PRECLAIM_IDENTITY_UNVERIFIED"}
+    assert path.read_bytes() == before
+
+
+def test_pending_owner_ack_cannot_terminalize_quarantine(tmp_path):
+    from project_orchestrator import iron_god_owner_control as owner
+    path = tmp_path / "hands-off-grant-lifecycle.json"
+    _write(path, {"g": _expired_issue()})
+    owner.issue_command(owner.control_root(tmp_path), owner.TAKE_THE_WHEEL,
+                        release_sha="a"*40, origin_check=lambda: {"session_id": 1, "origin": "desktop-control"})
+    before = path.read_bytes()
+    assert terminalize_abandoned_preclaim_quarantines(tmp_path) == {}
+    assert path.read_bytes() == before
+
+
+def test_owner_regrant_immediately_before_write_rejects_reconciliation(tmp_path, monkeypatch):
+    from project_orchestrator import iron_god_owner_control as owner
+    grant_owner_authority(tmp_path)
+    path = tmp_path / "hands-off-grant-lifecycle.json"
+    _write(path, {"g": _expired_issue()})
+    before = path.read_bytes()
+    original = owner.evaluate
+    calls = 0
+
+    def evaluate(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            # Don't recurse through the monkeypatch in the fixture.
+            with monkeypatch.context() as m:
+                m.setattr(owner, "evaluate", original)
+                revoke_owner_authority(tmp_path)
+                grant_owner_authority(tmp_path)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(owner, "evaluate", evaluate)
+    assert terminalize_abandoned_preclaim_quarantines(tmp_path) == {}
+    assert calls == 3
+    assert path.read_bytes() == before
