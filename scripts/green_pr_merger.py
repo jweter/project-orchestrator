@@ -197,19 +197,38 @@ def review_repair_ready(repo: str, number: int, head_sha: str, threads: list[dic
     if not open_findings:
         return False
     comments = gh_paginated(f"repos/{repo}/pulls/{number}/comments?per_page=100")
-    for comment in comments:
-        if (comment.get("commit_id") != head_sha
-                or (comment.get("path"), comment.get("body")) not in open_findings
-                or (comment.get("user") or {}).get("login") not in CODEX_REVIEW_BOTS
-                or "<!-- codex-code-review-finding:v1 -->" not in str(comment.get("body") or "")):
-            continue
-        try:
-            stamp = datetime.fromisoformat(str(comment.get("updated_at") or "").replace("Z", "+00:00"))
-            if stamp.tzinfo is not None and (datetime.now(UTC)-stamp).total_seconds() >= REVIEW_SETTLE_SECONDS:
-                return True
-        except ValueError:
-            continue
-    return False
+    reviews = gh_paginated(f"repos/{repo}/pulls/{number}/reviews?per_page=100")
+    latest = None
+    authenticated = set()
+    def observe(stamp):
+        nonlocal latest
+        when = datetime.fromisoformat(str(stamp or "").replace("Z", "+00:00"))
+        if when.tzinfo is None:
+            raise ValueError("REVIEW_ACTIVITY_TIME_UNVERIFIED")
+        latest = when if latest is None else max(latest, when)
+    try:
+        for comment in comments:
+            if comment.get("commit_id") != head_sha:
+                continue
+            observe(comment.get("updated_at") or comment.get("created_at"))
+            key = (comment.get("path"), comment.get("body"))
+            if (key in open_findings
+                    and (comment.get("user") or {}).get("login") in CODEX_REVIEW_BOTS
+                    and "<!-- codex-code-review-finding:v1 -->" in str(comment.get("body") or "")):
+                authenticated.add(key)
+        for review in reviews:
+            if review.get("commit_id") not in (None, "", head_sha):
+                continue
+            if review.get("state") == "PENDING":
+                return False
+            observe(review.get("submitted_at"))
+    except (TypeError, ValueError):
+        return False
+    # Every current blocking finding must have authenticated source evidence.
+    # A new follow-up or review submission restarts the whole quiet window.
+    return (authenticated == open_findings and latest is not None
+            and (datetime.now(UTC)-latest).total_seconds() >= REVIEW_SETTLE_SECONDS)
+
 
 
 def review_threads(repo:str, number:int)->list[dict[str,Any]]:
