@@ -84,7 +84,8 @@ def finding(thread: dict[str, Any], head_sha: str, merger: ModuleType) -> dict[s
 
 def assess(pr: dict[str, Any], threads: list[dict[str, Any]], *, repository: str,
            verified_head: str, verification_ok: bool,
-           settled: bool, age_seconds: float, repaired_thread_ids: set[str], merger: ModuleType) -> Readiness:
+           settled: bool, age_seconds: float, repaired_thread_ids: set[str], merger: ModuleType,
+           repair_ready: bool = False) -> Readiness:
     """Decide MERGE / WAIT / REPAIR / RESOLVE / BLOCKED for one pull request at one instant."""
     head = str(pr.get("headRefOid") or "")
     if not verification_ok:
@@ -95,13 +96,13 @@ def assess(pr: dict[str, Any], threads: list[dict[str, Any]], *, repository: str
         return Readiness(BLOCKED, "BASE_NOT_MAIN")
     if str(pr.get("state") or "OPEN") != "OPEN":
         return Readiness(BLOCKED, f"PULL_REQUEST_{pr.get('state')}")
-    if not settled:
-        return Readiness(WAIT, "REVIEW_SETTLE_WINDOW")
     unresolved = [t for t in threads if not t.get("resolved")]
     current = [t for t in unresolved if any(c.get("commit") == head for c in t.get("comments") or [])]
-    if current:
+    if current and (settled or repair_ready):
         return Readiness(REPAIR, "REVIEW_FINDINGS_ON_CURRENT_HEAD",
                          [finding(t, head, merger) for t in current])
+    if not settled:
+        return Readiness(WAIT, "REVIEW_SETTLE_WINDOW")
     unrepaired = [t for t in unresolved if t.get("id") not in repaired_thread_ids]
     if unrepaired:
         return Readiness(REPAIR, "UNRESOLVED_REVIEW_FINDINGS", [finding(t, head, merger) for t in unrepaired])

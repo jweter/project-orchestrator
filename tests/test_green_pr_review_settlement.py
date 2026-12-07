@@ -95,3 +95,42 @@ def test_paginated_review_activity_uses_late_page(monkeypatch):
         return []
     monkeypatch.setattr(merger,"gh_paginated",pages)
     assert merger.review_settled("o/r",1,"head",created) is False
+
+def test_authenticated_exact_head_finding_can_start_repair_without_clean_approval(monkeypatch):
+    head = "a"*40
+    body = "P2 regression <!-- codex-code-review-finding:v1 -->"
+    threads = [{"id": "T", "resolved": False, "path": "pkg/a.py",
+                "comments": [{"commit": head, "body": body}]}]
+    comment = {"commit_id": head, "path": "pkg/a.py", "body": body,
+               "updated_at": _iso(600), "user": {"login": "chatgpt-codex-connector[bot]"}}
+    monkeypatch.setattr(merger, "gh_paginated", lambda endpoint: [comment] if "/comments" in endpoint else [])
+    assert merger.review_repair_ready("o/r", 1, head, threads)
+    for changes in ({"commit_id": "b"*40}, {"updated_at": _iso(10)},
+                    {"user": {"login": "untrusted"}}, {"body": "P2 other"}, {"path": "pkg/b.py"}):
+        monkeypatch.setattr(merger, "gh_paginated", lambda endpoint, changes=changes: [{**comment, **changes}] if "/comments" in endpoint else [])
+        assert not merger.review_repair_ready("o/r", 1, head, threads)
+
+def test_repair_waits_for_latest_exact_head_activity_and_authenticates_all_findings(monkeypatch):
+    head = "a"*40
+    body = "P2 regression <!-- codex-code-review-finding:v1 -->"
+    first = {"commit_id": head, "path": "pkg/a.py", "body": body,
+             "updated_at": _iso(600), "user": {"login": "chatgpt-codex-connector[bot]"}}
+    threads = [{"id": "T", "resolved": False, "path": "pkg/a.py",
+                "comments": [{"commit": head, "body": body}]}]
+    comments = [first]
+    reviews = []
+    monkeypatch.setattr(merger, "gh_paginated", lambda endpoint: comments if "/comments" in endpoint else reviews)
+    assert merger.review_repair_ready("o/r", 1, head, threads)
+    comments.append({**first, "body": "follow-up", "updated_at": _iso(10)})
+    assert not merger.review_repair_ready("o/r", 1, head, threads)
+    comments[-1]["commit_id"] = "b"*40
+    assert merger.review_repair_ready("o/r", 1, head, threads)
+    reviews.append({"commit_id": head, "submitted_at": _iso(10), "state": "COMMENTED"})
+    assert not merger.review_repair_ready("o/r", 1, head, threads)
+    reviews[0]["submitted_at"] = _iso(600)
+    assert merger.review_repair_ready("o/r", 1, head, threads)
+    reviews[0]["state"] = "PENDING"
+    assert not merger.review_repair_ready("o/r", 1, head, threads)
+    reviews.clear()
+    threads[0]["comments"].append({"commit": head, "body": "P2 unverified finding"})
+    assert not merger.review_repair_ready("o/r", 1, head, threads)

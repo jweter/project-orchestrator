@@ -182,6 +182,55 @@ def review_settled(repo:str, number:int, head_sha:str, created_at:str)->bool:
         latest = max(latest, *accepted_receipts)
     return (datetime.now(UTC)-latest).total_seconds() >= REVIEW_SETTLE_SECONDS
 
+def review_repair_ready(repo: str, number: int, head_sha: str, threads: list[dict[str, Any]]) -> bool:
+    """A completed exact-head blocking finding can authorize scoped repair, never merge.
+
+    The clean-review receipt required for merge cannot exist until the finding
+    is repaired. Authenticate the finding using GitHub's actual comment
+    authorship, not the text of a PR comment or a claimed reviewer identity.
+    """
+    if not re.fullmatch(r"[0-9a-f]{40}", head_sha):
+        return False
+    open_findings = {(t.get("path"), c.get("body")) for t in blocking_threads(threads, head_sha)
+                     for c in t["comments"] if c.get("commit") == head_sha
+                     and BLOCKING_RE.search(c.get("body", ""))}
+    if not open_findings:
+        return False
+    comments = gh_paginated(f"repos/{repo}/pulls/{number}/comments?per_page=100")
+    reviews = gh_paginated(f"repos/{repo}/pulls/{number}/reviews?per_page=100")
+    latest = None
+    authenticated = set()
+    def observe(stamp):
+        nonlocal latest
+        when = datetime.fromisoformat(str(stamp or "").replace("Z", "+00:00"))
+        if when.tzinfo is None:
+            raise ValueError("REVIEW_ACTIVITY_TIME_UNVERIFIED")
+        latest = when if latest is None else max(latest, when)
+    try:
+        for comment in comments:
+            if comment.get("commit_id") != head_sha:
+                continue
+            observe(comment.get("updated_at") or comment.get("created_at"))
+            key = (comment.get("path"), comment.get("body"))
+            if (key in open_findings
+                    and (comment.get("user") or {}).get("login") in CODEX_REVIEW_BOTS
+                    and "<!-- codex-code-review-finding:v1 -->" in str(comment.get("body") or "")):
+                authenticated.add(key)
+        for review in reviews:
+            if review.get("commit_id") not in (None, "", head_sha):
+                continue
+            if review.get("state") == "PENDING":
+                return False
+            observe(review.get("submitted_at"))
+    except (TypeError, ValueError):
+        return False
+    # Every current blocking finding must have authenticated source evidence.
+    # A new follow-up or review submission restarts the whole quiet window.
+    return (authenticated == open_findings and latest is not None
+            and (datetime.now(UTC)-latest).total_seconds() >= REVIEW_SETTLE_SECONDS)
+
+
+
 def review_threads(repo:str, number:int)->list[dict[str,Any]]:
     """Every review thread as {id, resolved, path, line, comments:[{body, commit}]}; fails closed if unavailable."""
     owner,name=repo.split("/",1)
