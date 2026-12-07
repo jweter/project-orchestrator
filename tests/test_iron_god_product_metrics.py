@@ -42,6 +42,12 @@ def test_metrics_use_only_verified_exact_candidates_and_measured_cohort(tmp_path
     report = metrics.compute(tmp_path, tmp_path)
     assert report["worker_minutes_per_accepted_slice"] is None
     assert report["worker_stage_measurements"]["unmeasured_turns"] == 1
+    cohort = report["measured_worker_cohort"]
+    assert cohort["worker_minutes_per_measured_accepted_slice"] == 3
+    assert cohort["accepted_measured_slices_per_worker_hour"] == 20
+    assert cohort["coverage_fraction"] == pytest.approx(2/3)
+    assert cohort["unidentified_turns"] == 1
+    assert cohort["by_repository"][repo]["coverage_fraction"] == 1
 
 
 @pytest.mark.parametrize("change", [
@@ -130,3 +136,59 @@ def test_native_local_acceptance_uses_exact_job_and_independent_report(tmp_path,
     write(lane / "reports" / f"{verifier}-verification.json", report)
     assert metrics._accepted_packets(lane, {verifier: publication}) == (
         {verifier} if defect is None else set())
+
+@pytest.mark.parametrize("malformed", [None, "root", "row", "lane", "state"])
+def test_measured_cohort_includes_failures_and_excludes_unmeasured_and_external_accepts(tmp_path, monkeypatch, malformed):
+    lane = tmp_path / "iron-god-products"
+    pubs = {}
+    timing = {"schema_version": 1, "clock": "monotonic_worker_wall", "elapsed_seconds": 120,
+              "stage_seconds": {"implementation": 60}, "stage_calls": {"implementation": 1}}
+    for pid, repo, measured, status, external in [
+        ("a", "jweter/a", True, "PASS", False),
+        ("b", "jweter/a", True, "FAIL", False),
+        ("c", "jweter/a", False, "PASS", False),
+        ("d", "jweter/b", True, "PASS", True),
+        ("e", "jweter/b", True, "FAIL", False),
+    ]:
+        packet = {"packet_id": pid, "repository": repo, "base_sha": "a"*40}
+        handback = {**packet, "head_sha": "b"*40, "status": status}
+        if measured:
+            handback["stage_measurements"] = timing
+        write(lane / "packets" / f"{pid}.json", packet)
+        write(lane / "handbacks" / f"{pid}.json", handback)
+        write(lane / "reports" / f"{pid}-verification.json", {"head_sha": "b"*40, "passed": status == "PASS"})
+        pubs[pid] = {"state": "MERGED", "head_sha": "b"*40, "repository": repo,
+                     "external_merge_revalidated": external}
+    if malformed == "row":
+        pubs["invalid"] = []
+    elif malformed == "lane":
+        pubs["a"]["lane"] = []
+    elif malformed == "state":
+        pubs["a"]["state"] = {}
+    write(lane / "publications.json", [] if malformed == "root" else {"items": pubs})
+    monkeypatch.setattr(metrics.backlog, "load_backlog", lambda _: ([], {}))
+    monkeypatch.setattr(metrics.backlog, "load_state", lambda _: {"items": {}})
+    report = metrics.compute(tmp_path, tmp_path)
+    c = report["measured_worker_cohort"]
+    assert c["measured_turns"] == 4 and c["unmeasured_turns"] == 1
+    assert c["coverage_fraction"] == .8 and c["total_measured_worker_seconds"] == 480
+    assert report["worker_minutes_per_accepted_slice"] is None
+    assert c["activation_authorized"] is False
+    if malformed:
+        assert c["publication_evidence_complete"] is False
+        assert c["verified_accepted_measured_turns"] is None
+        assert c["accepted_measured_slices_per_worker_hour"] is None
+        assert c["by_repository"]["jweter/a"]["worker_minutes_per_measured_accepted_slice"] is None
+    else:
+        assert c["verified_accepted_without_measurement"] == 1
+        assert c["verified_accepted_measured_turns"] == 1
+        assert c["worker_minutes_per_measured_accepted_slice"] == 8
+        assert c["accepted_measured_slices_per_worker_hour"] == 7.5
+        assert c["by_repository"]["jweter/a"]["worker_minutes_per_measured_accepted_slice"] == 4
+        assert c["by_repository"]["jweter/b"]["accepted_measured_slices_per_worker_hour"] == 0
+
+
+def test_cohort_zero_duration_is_not_infinite_throughput():
+    c = metrics._measured_cohort({"p": {"elapsed_seconds": 0}}, {"p"}, 1)
+    assert c["worker_minutes_per_measured_accepted_slice"] is None
+    assert c["accepted_measured_slices_per_worker_hour"] is None
