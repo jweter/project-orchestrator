@@ -1288,3 +1288,22 @@ def test_drafter_skips_reserved_or_stale_request_without_charging_and_starts_ind
     assert [r["id"] for r in outcomes if r["status"] == "STARTED"] == ["RM-independent"]
     assert len(reserves) == len(spawner.launched) == 1
     assert [r["id"] for r in drafter._jobs(world["lane"])] == ["RM-independent"]
+
+def test_quote_style_does_not_duplicate_roadmap_acceptance_in_draft(world):
+    request = request_of(world)
+    request["acceptance_examples"] = [
+        {"call": '{fn}("local_corpus")', "expected": "local", "why": "owner"},
+        {"call": '{fn}("online_evidence_only")', "expected": "online", "why": "owner"},
+        {"call": "{fn}(None)", "expected": "unknown", "why": "owner"},
+        {"call": '{fn}(" ONLINE_EVIDENCE_ONLY ")', "expected": "online", "why": "owner"},
+        {"call": '{fn}("")', "expected": "unknown", "why": "owner"},
+    ]
+    raw = {**GOOD_PLAN, "signature": "def newest_entries(value: str) -> str:",
+           "examples": [{**e, "call": e["call"].replace("{fn}", "newest_entries").replace('"', "'")}
+                        for e in request["acceptance_examples"]]}
+    packet = author.build_packet(request, ["pkg/"], world["head"], [".github/", "engineering/", "docs/"], [])
+    validated = WORKER.validate_plan(raw, world["clone"], world["head"], packet)
+    draft = drafter.plan_to_draft(request, raw, validated)
+    assert len(draft["build"]["examples"]) == 5
+    assert all(e["why"].startswith("roadmap acceptance example:") for e in draft["build"]["examples"])
+    assert len(WORKER.validate_plan(draft["build"], world["clone"], world["head"], packet)["examples"]) == 5
