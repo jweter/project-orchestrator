@@ -55,9 +55,16 @@ digest and a pinned release containing the matching lease contract. The existing
 resource:ollama lease and guarded inference/model slot protect the run, with
 ongoing owner/quiescence, fence and memory checks. A lost/cancelled response
 or unverified unload retains the exact benchmark lease even after client death;
-do not manually remove it without independently verified server termination
-and an approved reconciliation procedure. Normal production recovery must not
-reclaim this special lease by PID or age alone. No execution until the matching
+do not manually remove it. A durable PREPARED receipt proves no dispatch;
+DISPATCHED means the request may still be running, and TERMINAL means verified
+response and unload preceded release. In an explicitly approved owner-held
+isolated session, use recover-reservation --lease-id EXACT_LEASE_ID
+--isolated-session-confirmed only for a proven dead client with a matching
+PREPARED or TERMINAL receipt. Missing, malformed or DISPATCHED receipts
+remain protected and require a separately approved server-termination
+reconciliation procedure. No request is replayed and recovery is not accepted
+engineering output. Normal production recovery must not reclaim this special
+lease by PID or age alone. No execution until the matching
 release is installed and the isolated session is authorized. Do not execute
 untrusted proposals outside an approved OS sandbox. No real multi-request
 qualification is established by these admission and simulated cancellation tests.
