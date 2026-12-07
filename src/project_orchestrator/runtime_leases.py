@@ -4,6 +4,10 @@ from pathlib import Path
 import json, os, time, uuid
 from contextlib import contextmanager
 
+# An HTTP client dying does not prove its server-side inference ended.
+# Retain this exact experimental lease until terminal evidence is established.
+BENCHMARK_WORKER_ID = "iron-god-benchmark-worker"
+
 @dataclass(frozen=True)
 class RuntimeLease:
     runtime_id:str
@@ -196,6 +200,8 @@ class RuntimeLeasePool:
         if isinstance(records,list):
             for record in records:
                 if not isinstance(record,dict): continue
+                if record.get("worker_id") == BENCHMARK_WORKER_ID:
+                    raise RuntimeError("RUNTIME_BENCHMARK_RECONCILIATION_REQUIRED")
                 try: pid=int(record.get("owner_pid",0))
                 except (TypeError,ValueError): pid=0
                 expected=record.get("owner_fingerprint")
@@ -232,7 +238,8 @@ class RuntimeLeasePool:
     def _recover_stale_locked(self)->list[str]:
         removed=[]
         for worker,lease in self._leases.items():
-            if _proven_stale_owner(lease.owner_pid,lease.owner_fingerprint,self._pid_alive,self._fingerprint):
+            if worker != BENCHMARK_WORKER_ID and _proven_stale_owner(
+                    lease.owner_pid,lease.owner_fingerprint,self._pid_alive,self._fingerprint):
                 removed.append(worker)
         if removed:
             previous = self._leases.copy()
@@ -285,7 +292,8 @@ class RuntimeLeasePool:
                 self._reload()
             stale = {
                 key for key, lease in self._leases.items()
-                if _proven_stale_owner(lease.owner_pid,lease.owner_fingerprint,self._pid_alive,self._fingerprint)
+                if key != BENCHMARK_WORKER_ID and _proven_stale_owner(
+                    lease.owner_pid,lease.owner_fingerprint,self._pid_alive,self._fingerprint)
             }
             live = {key: lease for key, lease in self._leases.items() if key not in stale}
             if worker_id in live or any(key.startswith(f"{worker_id}:resource:") for key in live):
@@ -445,7 +453,8 @@ class RuntimeLeasePool:
             # Do not persist recovery separately: denial must preserve state.
             stale = {
                 key for key, lease in self._leases.items()
-                if _proven_stale_owner(lease.owner_pid,lease.owner_fingerprint,self._pid_alive,self._fingerprint)
+                if key != BENCHMARK_WORKER_ID and _proven_stale_owner(
+                    lease.owner_pid,lease.owner_fingerprint,self._pid_alive,self._fingerprint)
             }
             if worker_id in stale or any(lease.worker_id in stale for lease in owned.values()):
                 raise RuntimeError("RUNTIME_LEASE_FENCE_REJECTED")
@@ -526,7 +535,8 @@ class RuntimeLeasePool:
             if self.state_path:
                 self._reload()
             for worker_id,lease in list(self._leases.items()):
-                if lease.owner_pid==pid and lease.owner_fingerprint==fp and worker_id not in active_worker_ids:
+                if (worker_id != BENCHMARK_WORKER_ID and lease.owner_pid==pid
+                        and lease.owner_fingerprint==fp and worker_id not in active_worker_ids):
                     del self._leases[worker_id]
                     removed.append(worker_id)
             if removed:

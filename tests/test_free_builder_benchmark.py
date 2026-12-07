@@ -150,11 +150,64 @@ class TestBenchmark(unittest.TestCase):
     @patch("benchmark.live_supervisor", return_value=False)
     @patch("benchmark.memory_gib", return_value=8)
     @patch("benchmark.quiescence_verified", return_value=False)
-    @patch("benchmark.urllib.request.urlopen")
-    def test_unknown_quiescence_never_calls_model(self, urlopen, _quiet, _memory, _running):
+    @patch("benchmark._pinned_lease_contract_verified")
+    def test_unknown_quiescence_never_calls_model(self, contract, _quiet, _memory, _running):
         with self.assertRaisesRegex(RuntimeError, "Isolated owner-held"):
             local_ollama_proposal("model", isolated_session_confirmed=True)
-        urlopen.assert_not_called()
+        contract.assert_not_called()
+
+    def test_benchmark_proposal_fences_dispatch_and_quarantines_ambiguous_completion(self):
+        from project_orchestrator.runtime_leases import RuntimeLeasePool, BENCHMARK_WORKER_ID
+        from project_orchestrator.iron_god_local_model import ModelCancelled, OllamaClient
+        model, digest = "qwen2.5-coder:7b", "a"*64
+        for failure in (None, "old_release", "wrong_digest", "cancelled", "no_done", "unload_failed", "idle_unknown"):
+            with self.subTest(failure=failure):
+                pool = RuntimeLeasePool({"resource:ollama": 1})
+                calls = []
+                def generate(client, name, prompt, **kwargs):
+                    self.assertEqual(pool.running("resource:ollama"), 1)
+                    self.assertIsNone(kwargs["should_abort"]())
+                    calls.append("generate")
+                    if failure == "cancelled":
+                        raise ModelCancelled("owner changed")
+                    return {"done": failure != "no_done", "model": model, "response": "proposal"}
+                def unload(client, name, **kwargs):
+                    calls.append("unload")
+                    return failure != "unload_failed"
+                def loaded(client):
+                    if failure == "idle_unknown" and "generate" in calls:
+                        raise OSError("unverified server")
+                    return []
+                def guarded(prompt, **kwargs):
+                    client = kwargs["client"]
+                    try:
+                        return client.generate(model, prompt, should_abort=kwargs["should_abort"])
+                    finally:
+                        client.unload(model)
+                with (
+                    patch("benchmark.live_supervisor", return_value=False),
+                    patch("benchmark.memory_gib", return_value=9),
+                    patch("benchmark.quiescence_verified", return_value=True),
+                    patch("benchmark._pinned_lease_contract_verified", return_value=failure != "old_release"),
+                    patch("benchmark._model_digest", return_value="b"*64 if failure == "wrong_digest" else digest),
+                    patch("project_orchestrator.iron_god_canon_lane.default_lease_pool", return_value=pool),
+                    patch("project_orchestrator.iron_god_local_model.guarded_generate", side_effect=guarded),
+                    patch.object(OllamaClient, "generate", generate),
+                    patch.object(OllamaClient, "unload", unload),
+                    patch.object(OllamaClient, "loaded", loaded),
+                ):
+                    if failure is None:
+                        self.assertEqual(local_ollama_proposal(model, isolated_session_confirmed=True,
+                                                               model_digest=digest), "proposal")
+                    else:
+                        with self.assertRaises((RuntimeError, OSError)):
+                            local_ollama_proposal(model, isolated_session_confirmed=True, model_digest=digest)
+                retained = failure in {"cancelled", "no_done", "unload_failed", "idle_unknown"}
+                self.assertEqual(pool.running("resource:ollama"), int(retained))
+                if failure in {"old_release", "wrong_digest"}:
+                    self.assertEqual(calls, [])
+                if retained:
+                    self.assertEqual(pool.snapshot()["leases"][0]["worker_id"], BENCHMARK_WORKER_ID)
 
     @patch("benchmark.local_ollama_proposal", return_value='{"files":{"src/tempo.py":"untrusted"}}')
     @patch("benchmark.verify")
