@@ -864,6 +864,12 @@ def refill_repository(lane_root: Path, state_root: Path, repository: str, clone:
         """
         if not can_start_locally(request):
             return False
+        if not isinstance(request.get("gdscript"), dict):
+            from . import iron_god_task_decomposer as decomposer_attempts
+
+            if decomposer_attempts.drafting_exhausted(
+                    lane_root, request["id"], directed=request.get("capability_level") == 2):
+                return False
         scope = [*_strings(request.get("allowed_paths")), *([source] if source else [])]
         return not any(_matches(path, scope) for path in reserved)
 
@@ -923,7 +929,7 @@ def refill_repository(lane_root: Path, state_root: Path, repository: str, clone:
         for ident in report.get("local_lookahead", []):
             if not any(e["kind"] == "LOCAL_LOOKAHEAD" and e["id"] == ident and e["detail"].get("head") == head for e in recent):
                 _log(store, "LOCAL_LOOKAHEAD", repository, ident,
-                     {"head": head, "reason": "the head of the line needs a stronger builder; this slice is offered to the local builder"})
+                     {"head": head, "reason": "the head of the line cannot start locally; this independent slice is offered to the local builder"})
         for builder in (CAPABLE, NONE):
             for ident in report["routed"][builder]:
                 reason = next(r["route"]["reason"] for r in derived["requests"] if r["id"] == ident)

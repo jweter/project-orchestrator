@@ -1273,3 +1273,18 @@ def test_recoverable_draft_is_not_abandoned_by_decomposition_or_displaced_by_pla
     drafter.harvest(world["lane"])
     assert decomposer.drafting_exhausted(world["lane"], request["id"])
     assert not decomposer.local_work_waiting(world["lane"], [request])
+
+@pytest.mark.parametrize("blocked", [{"reserved_conflicts": ["pkg/core.py"]}, {"exact_head": "0"*40}])
+def test_drafter_skips_reserved_or_stale_request_without_charging_and_starts_independent_work(world, blocked):
+    first = request_of(world, **blocked)
+    second = {**request_of(world), "id": "RM-independent"}
+    spawner = Spawner()
+    reserves = []
+    def reserve():
+        reserves.append(True)
+        return "lease"
+    outcomes = drafter.advance(world["lane"], [first, second], world["clone"], world["head"],
+                               spawn=spawner, reserve=reserve)
+    assert [r["id"] for r in outcomes if r["status"] == "STARTED"] == ["RM-independent"]
+    assert len(reserves) == len(spawner.launched) == 1
+    assert [r["id"] for r in drafter._jobs(world["lane"])] == ["RM-independent"]

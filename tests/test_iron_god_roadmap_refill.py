@@ -1371,3 +1371,28 @@ def test_a_re_authored_request_carries_what_its_earlier_attempts_hit(tmp_path: P
     assert "evidence" not in second  # no packet, no evidence: never guessed
     assert refill.failure_lessons(requests[0]) == ["TypeError: unhashable type: 'list'"]
     assert refill.failure_lessons(requests[1]) == []
+
+@pytest.mark.parametrize("outage", [False, True])
+def test_draft_attempt_exhaustion_does_not_starve_independent_lookahead(tmp_path, outage):
+    from project_orchestrator import iron_god_local_drafter as d
+
+    repository = PORTFOLIO[0]
+    caps = [capability("cap-first", small_slice("first")), capability("cap-second", small_slice("second"))]
+    payload = {"schema_version": 1, "repository": repository, "capabilities": caps,
+               "roadmap": [c["id"] for c in caps]}
+    clone, head = product(tmp_path, repository, payload)
+    first = run_refill(tmp_path, repository, clone, head)
+    rid = first["local_requests"][0]["id"]
+    lane = tmp_path / "lane"
+    for folder in (d.JOBS, d.RESULTS):
+        (lane / folder).mkdir(exist_ok=True)
+    for n in range(d.MAX_ATTEMPTS):
+        result = lane / d.RESULTS / f"{rid}.a{n}.json"
+        reason = d._OLLAMA_REFUSAL if outage else "PlanRejected: actual failure"
+        result.write_text(json.dumps({"ok": False, "id": rid, "base": head, "reason": reason}))
+        (lane / d.JOBS / f"{rid}.a{n}.json").write_text(json.dumps({
+            "id": rid, "attempt": n, "stage": "FAILED", "base": head, "reason": reason, "result": str(result)
+        }))
+    report = run_refill(tmp_path, repository, clone, head)
+    assert [r["slice"] for r in report["local_requests"]] == (["first"] if outage else ["first", "second"])
+    assert len(report["local_lookahead"]) == (0 if outage else 1)

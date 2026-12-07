@@ -682,6 +682,12 @@ def advance(lane_root: Path, requests: list[dict[str, Any]], clone: Path, base: 
     for request in requests:
         if not eligible(request) or _draft_state(lane_root, request["id"]) == "UNJUDGED":
             continue
+        # Refill can keep a reserved head visible while offering a later
+        # independent slice. Do not burn the model turn on that blocked head.
+        if request.get("reserved_conflicts"):
+            continue
+        if request.get("exact_head") != base:
+            continue
         if request["id"] in admitted:
             continue  # a valid draft is already admitted for this request: a second model run only burns RAM and time
         rows = [row for row in _jobs(lane_root) if row["id"] == request["id"]]
