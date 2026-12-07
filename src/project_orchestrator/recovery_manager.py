@@ -583,9 +583,24 @@ def terminalize_abandoned_preclaim_quarantines(
     # holding the global lifecycle lock. A heartbeat or new claim must not wait
     # behind historical recovery. Recheck complete records and owner control
     # under the lock before applying any terminal outcome.
-    from .human_ownership import human_mode_active
+    from . import iron_god_owner_control as owner
 
-    if not path.exists() or human_mode_active(state_root):
+    def authority():
+        try:
+            decision = owner.evaluate(owner.control_root(state_root))
+            if (decision.permitted is not True or type(decision.generation) is not int
+                    or not decision.command_id or not decision.release_sha
+                    or not decision.supervisor_instance_id):
+                return None
+            return (decision.generation, decision.command_id, decision.release_sha,
+                    decision.supervisor_instance_id)
+        except Exception:
+            return None
+
+    if not path.exists():
+        return {}
+    original_authority = authority()
+    if original_authority is None:
         return {}
     try:
         snapshot = json.loads(path.read_text(encoding="utf-8")).get("grants", {})
@@ -614,7 +629,7 @@ def terminalize_abandoned_preclaim_quarantines(
                 verified_preserved[grant_id] = proof["commit_sha"]
     lock = acquire_lifecycle_lock(path)
     try:
-        if human_mode_active(state_root):
+        if authority() != original_authority:
             return {}
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
@@ -656,8 +671,7 @@ def terminalize_abandoned_preclaim_quarantines(
             expired_unclaimed = result_status == "ISSUE_LEASE_EXPIRED_ISSUER_DEAD"
             if not expired_unclaimed and not result_status.startswith("BUILDER_EXITED_WITHOUT_CLAIM:"):
                 continue
-            if expired_unclaimed and (
-                record.get("issuer_liveness") != "DEAD"
+            if ((expired_unclaimed and record.get("issuer_liveness") != "DEAD")
                 or any(key in record for key in (
                     "claimed_at", "worker_pid", "worker_host", "process_start_fingerprint",
                     "execution_stage", "base_sha", "pr_number", "remote_head_sha",
@@ -683,6 +697,11 @@ def terminalize_abandoned_preclaim_quarantines(
             outcomes[grant_id] = "TERMINALIZED_PRECLAIM_NO_PRODUCT_WORK"
             changed = True
         if changed:
+            # Reject a takeover/regrant or supervisor replacement even if
+            # authority is permitted again. This is a fresh pre-write check,
+            # not a cross-store atomic transaction with the owner controller.
+            if authority() != original_authority:
+                return {}
             atomic_lifecycle_json(path, payload)
         return outcomes
     finally:
