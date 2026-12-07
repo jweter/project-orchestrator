@@ -58,3 +58,29 @@ not a representative qualification set, and identity claims are unverified.
 No reviewer execution, approval, acceptance threshold or policy activation is
 implemented here. Real independent review, a broader held-out corpus including
 critical defects, and separately approved acceptance criteria remain required.
+
+
+### Blinded historical packet preparation
+
+Use the existing corpus with the separately pinned observed PR base and
+verified merge-base mapping in scripts/independent_review_baselines.json.
+In isolated local evidence repositories, fetch the exact historical objects
+first; the packet builder does not fetch missing objects or run source code.
+
+Run: python -m scripts.independent_review_blind OUTPUT --repo
+jweter/project-orchestrator=LOCAL_ORCHESTRATOR --repo
+jweter/Project-Everward=LOCAL_EVERWARD
+
+The builder checks the origin, non-shallow history, immediate repair parent,
+unique merge base, and complete bounded patch and changed-file source text.
+It refuses binary/nonregular/oversized/missing context rather than truncating.
+Identical repository/base/head snapshots are deduplicated and shuffled with
+opaque random IDs. Send only OUTPUT/reviewer to a separately authorized
+reviewer, never OUTPUT/evaluator, which binds packet digests to target labels.
+Keep the original outputs for later adjudication with the existing scorer.
+The reviewer packets contain historical code, so transfer requires existing
+repository authorization; no automatic upload or model invocation occurs.
+Changed-file context does not prove full unchanged-caller coverage. Public
+historical code and test names can reveal defects, so this is a blinded
+historical calibration set, not a genuinely unseen holdout or qualified review.
+No change to existing acceptance or merge gates.

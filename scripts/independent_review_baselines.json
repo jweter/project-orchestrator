@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "cases": {
+    "gitlink-visibility": {
+      "observed_pr_base": "aa607c9bd5cb3c2d9010c2c7ea5e81260b1578db",
+      "merge_base": "aa607c9bd5cb3c2d9010c2c7ea5e81260b1578db"
+    },
+    "patch-presentation": {
+      "observed_pr_base": "aa607c9bd5cb3c2d9010c2c7ea5e81260b1578db",
+      "merge_base": "aa607c9bd5cb3c2d9010c2c7ea5e81260b1578db"
+    },
+    "replacement-objects": {
+      "observed_pr_base": "aa607c9bd5cb3c2d9010c2c7ea5e81260b1578db",
+      "merge_base": "aa607c9bd5cb3c2d9010c2c7ea5e81260b1578db"
+    },
+    "checkpoint-rock-radius": {
+      "observed_pr_base": "a69b05ba88afe6bafc20aec49eb5f2e88d6127a3",
+      "merge_base": "05e8e2511c5feb01a090f7f3f4da4126ec45c2c2"
+    },
+    "checkpoint-extra-body": {
+      "observed_pr_base": "a69b05ba88afe6bafc20aec49eb5f2e88d6127a3",
+      "merge_base": "988b3d433d397d1f5d8275e47703dd227f6eae37"
+    }
+  }
+}
