@@ -3258,3 +3258,27 @@ def test_uv_cache_requires_verified_lock_and_preserves_optional_packages(tmp_pat
     assert installs == ([] if failure is None else [("uv", "sync", "--locked", "--inexact")])
     assert len(checked) == (2 if failure == "drift" else 1)
     assert json.loads(marker.read_text())["lock_sha256"] == digest
+
+def test_worker_deduplicates_syntactic_examples_without_rewriting_literals(env):
+    packet, tree = plan_for(env)
+    rows = [{"call": f"add_two({v!r})", "expected": v, "why": "literal"}
+            for v in ("local_corpus", "online_evidence_only", None, " ONLINE_EVIDENCE_ONLY ", "")]
+    rows += [{**e, "call": e["call"].replace("'", '"')} for e in rows if "'" in e["call"]]
+    assert len(rows) == 9
+    result = WORKER.validate_plan({**GOOD_PLAN, "examples": rows}, tree, packet["base_sha"], packet)
+    assert len(result["examples"]) == 5
+    assert [e["call"] for e in result["examples"]] == [e["call"] for e in rows[:5]]
+    with pytest.raises(WORKER.PlanRejected, match="PLAN_EXAMPLE_CONTRADICTORY"):
+        WORKER.validate_plan({**GOOD_PLAN, "examples": [*rows, {"call": 'add_two("local_corpus")',
+                            "expected": "different", "why": "contradiction"}]}, tree, packet["base_sha"], packet)
+
+
+def test_distinct_literal_whitespace_and_oversized_plan_are_not_silently_dropped(env):
+    packet, tree = plan_for(env)
+    rows = [{"call": f"add_two({v!r})", "expected": v, "why": "literal"} for v in ("a b", "a  b", "a")]
+    plan = WORKER.validate_plan({**GOOD_PLAN, "examples": rows}, tree, packet["base_sha"], packet)
+    assert len(plan["examples"]) == 3
+    assert plan["examples"][1]["call"] == "add_two('a  b')"
+    rows += [{"call": f"add_two({n})", "expected": n, "why": "distinct"} for n in range(6)]
+    with pytest.raises(WORKER.PlanRejected, match="PLAN_EXAMPLES_EXCEED_BOUND: 9 distinct"):
+        WORKER.validate_plan({**GOOD_PLAN, "examples": rows}, tree, packet["base_sha"], packet)

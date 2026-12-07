@@ -305,9 +305,10 @@ def validate_plan(plan: Any, worktree: Path, base: str, packet: dict[str, Any]) 
     if not 20 <= len(objective) <= 600:
         raise PlanRejected("PLAN_SPEC_INCOMPLETE")
     examples = []
+    seen_calls: dict[str, str] = {}
     for item in plan.get("examples") or []:
         try:
-            call = " ".join(str(item["call"]).split())
+            call = str(item["call"]).strip()
             tree = ast.parse(call, mode="eval").body
             if not (isinstance(tree, ast.Call) and isinstance(tree.func, ast.Name) and tree.func.id == name):
                 raise ValueError("not a call of the planned function")
@@ -330,9 +331,20 @@ def validate_plan(plan: Any, worktree: Path, base: str, packet: dict[str, Any]) 
         if (any(k not in params for k in keywords) or positional > len(declared.posonlyargs) + len(declared.args)
                 or not set(params[:required]) <= bound):
             raise PlanRejected(f"PLAN_EXAMPLE_DOES_NOT_MATCH_SIGNATURE: {call[:120]}")
+        # Quote style and insignificant whitespace do not define another
+        # acceptance case. Preserve literal contents and dict insertion order.
+        identity = ast.dump(tree, include_attributes=False)
+        oracle = ast.dump(ast.parse(expected, mode="eval").body, include_attributes=False)
+        if identity in seen_calls:
+            if seen_calls[identity] != oracle:
+                raise PlanRejected(f"PLAN_EXAMPLE_CONTRADICTORY: {call[:120]}")
+            continue
+        seen_calls[identity] = oracle
         examples.append({"call": call, "expected": expected})
-    if not 3 <= len(examples) <= 8:
+    if len(examples) < 3:
         raise PlanRejected(f"PLAN_EXAMPLES_INSUFFICIENT: {len(examples)} usable")
+    if len(examples) > 8:
+        raise PlanRejected(f"PLAN_EXAMPLES_EXCEED_BOUND: {len(examples)} distinct")
     criteria = [f"{e['call']} returns {e['expected']}" for e in examples]
     criteria.append("the module imports only the Python standard library")
     task = (f"Create {module} defining exactly this function: {signature} -- {objective} "

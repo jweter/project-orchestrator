@@ -279,7 +279,7 @@ def _parsed_roadmap_examples(request: dict[str, Any]) -> tuple[list[dict[str, An
     for example in examples:
         if not isinstance(example, dict) or "expected" not in example or not str(example.get("why", "")).strip():
             continue
-        call = " ".join(str(example.get("call", "")).split())
+        call = str(example.get("call", "")).strip()
         templated = call.startswith("{fn}(")
         expression = "planned_function" + call[4:] if templated else call
         try:
@@ -424,32 +424,53 @@ def plan_to_draft(request: dict[str, Any], raw: dict[str, Any], validated: dict[
     pinned_name = owner_function_name(request)
     if pinned_name is not None and name != pinned_name:
         raise ContradictsRoadmap(f"OWNER_FUNCTION_NAME_MISMATCH: expected {pinned_name}, got {name}")
-    given = {" ".join(call.split()): example for example in roadmap_examples(request)
-             for call in [example["call"].replace("{fn}", name, 1)]}
-    usable = {" ".join(str(e["call"]).split()) for e in validated["examples"]}
+    def identity(call: str) -> str:
+        return ast.dump(ast.parse(call.strip(), mode="eval").body, include_attributes=False)
+
+    def oracle(value: Any) -> str:
+        return ast.dump(ast.parse(repr(value), mode="eval").body, include_attributes=False)
+
+    given = {}
+    for example in roadmap_examples(request):
+        call = example["call"].replace("{fn}", name, 1)
+        key = identity(call)
+        if key in given and oracle(given[key]["expected"]) != oracle(example["expected"]):
+            raise ContradictsRoadmap("OWNER_EXAMPLES_CONTRADICTORY")
+        given.setdefault(key, {**example, "call": call})
+    usable = {identity(str(e["call"])) for e in validated["examples"]}
     own = []
+    seen = set(given)
     misread = False
     for e in raw.get("examples", []):
         if not (isinstance(e, dict) and "call" in e and "expected" in e):
             continue
-        call = " ".join(str(e["call"]).split())
-        if call not in usable:
+        call = str(e["call"]).strip()
+        try:
+            key = identity(call)
+        except (SyntaxError, ValueError):
             continue
-        if call in given and given[call]["expected"] != e["expected"]:
+        if key not in usable:
+            continue
+        if key in given and oracle(given[key]["expected"]) != oracle(e["expected"]):
             misread = True
             continue
-        if call not in given:
+        if key not in seen:
             own.append({"call": call, "why": " ".join(str(e.get("why", "")).split()), "expected": e["expected"]})
+            seen.add(key)
     decomposition = request.get("decomposition") or {}
     self_authored = isinstance(decomposition, dict) and decomposition.get("oracle") == "SELF_AUTHORED"
     origin = ("self-authored decomposition example (unverified): " if self_authored
               else "roadmap acceptance example: ")
     criteria_origin = "self-authored decomposition, unverified" if self_authored else "roadmap acceptance"
-    injected = [{"call": call, "why": origin + example["why"], "expected": example["expected"]}
-                for call, example in given.items()]
+    injected = [{"call": example["call"], "why": origin + example["why"], "expected": example["expected"]}
+                for example in given.values()]
     if misread:
         own = []
+    # Never truncate owner acceptance. A genuinely oversized combined
+    # contract is rejected at drafting, not after worker dispatch.
     examples = [*injected, *own]
+    if len(examples) > 8:
+        raise ContradictsRoadmap(f"PLAN_EXAMPLES_EXCEED_BOUND: {len(examples)} distinct")
     # When the planner misreads an authoritative example, its criteria are no
     # more trustworthy than its objective or examples. Keep only roadmap-owned
     # acceptance criteria; otherwise a discarded interpretation can still
