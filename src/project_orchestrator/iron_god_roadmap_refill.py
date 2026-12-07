@@ -251,6 +251,8 @@ def _slice_status(base_id: str, items: list[dict[str, Any]], state: dict[str, An
     row = state.get("items", {}).get(latest["id"], {})
     if backlog.is_done(latest, state):
         return "DONE", latest["id"]
+    if row.get("outcome") not in backlog.IN_FLIGHT and backlog.engineering_recovery_required(state, latest["id"]):
+        return "ENGINEERING_RECOVERY_REQUIRED", latest["id"]
     limit = backlog.DIRECT_ATTEMPTS if latest.get("direct") else backlog.MAX_ITEM_ATTEMPTS
     # 2026-11-02 (VoiceStudio S2): an item that spent every attempt on REVIEW_REQUIRED stayed PENDING forever, because only
     # a FAIL outcome counted as failed. An environment failure is not re-authored (the plan was not at fault), and an
@@ -353,6 +355,16 @@ def derive(repository: str, head: str, payload: dict[str, Any], source: str, *, 
     for chosen in derived["slices"]:
         base_id = item_id(repository, capability_id, str(chosen["slice_id"]))
         status, expected = _slice_status(base_id, items, state, external_done)
+        if status == "ENGINEERING_RECOVERY_REQUIRED":
+            category, count = backlog.engineering_recovery_required(state, expected)
+            result["direction_required"].append({
+                "capability": capability_id, "slice": chosen["slice_id"], "id": expected,
+                "reason": "ENGINEERING_RECOVERY_REQUIRED",
+                "evidence": {"failure_class": category, "distinct_failed_packets": count},
+                "question": f"Diagnose {category} for {chosen['slice_id']} and verify corrected evidence before re-admission. "
+                            "Do not reset attempts or offload this failure automatically.",
+            })
+            continue
         if status == "EXHAUSTED":
             chain = revisions(base_id, items)
             failures = []
@@ -465,7 +477,10 @@ def local_lookahead(repository: str, head: str, payload: dict[str, Any], source:
         fresh = [request for request in derived["requests"] if str(request.get("capability")) not in skipped]
         # A capability whose request is already open in the capable lane (or already done) yields no request but is reported
         # under ``skipped``: set it aside too and keep looking, or the search would pick it again and stop.
-        passed_over = {str(row["capability"]) for row in derived.get("skipped", []) if row.get("capability")} - skipped
+        passed_over = {str(row["capability"]) for row in [*derived.get("skipped", []),
+                       *[row for row in derived.get("direction_required", [])
+                         if row.get("reason") == "ENGINEERING_RECOVERY_REQUIRED"]]
+                       if row.get("capability")} - skipped
         skipped |= passed_over
         if not fresh and not passed_over:
             break
@@ -884,7 +899,9 @@ def refill_repository(lane_root: Path, state_root: Path, repository: str, clone:
                 repository, head, payload, source, items=items, state=state, route_request=route_request,
                 can_take=locally_unreserved,
                 skip={str(r["capability"]) for r in derived["requests"] if r.get("capability")}
-                | {str(row["capability"]) for row in derived["skipped"] if row.get("capability")},
+                | {str(row["capability"]) for row in derived["skipped"] if row.get("capability")}
+                | {str(row["capability"]) for row in derived["direction_required"]
+                   if row.get("capability") and row.get("reason") == "ENGINEERING_RECOVERY_REQUIRED"},
                 external_pending=frozenset(capable_builder.open_request_ids(lane_root))
                 | decomposer_lookahead.active_parent_ids(lane_root),
                 external_done=frozenset(capable_builder.merged_request_ids(lane_root))
