@@ -54,7 +54,9 @@ BLOCKERS = {
     "CAPABLE_DISPATCH_UNVERIFIED": "A dispatch is recorded but its current liveness is not established; preserve ownership and reconcile it.",
     "CAPABLE_PR_PENDING": "A product pull request is recorded but merge is not confirmed.",
     "CAPABLE_ATTEMPTS_EXHAUSTED": "The stronger builder has used its allowed attempts; no live dispatch is recorded.",
-    "LOCAL_DRAFT_ATTEMPTS_SPENT": "The normal draft attempts are spent. Await bounded recovery or engineering review; no draft is running.",
+    "LOCAL_DRAFT_ATTEMPTS_SPENT": "The draft attempt policy permits no further draft now; no draft is running.",
+    "LOCAL_DRAFT_OUTAGE_RECOVERY_QUEUED": "Exact pre-plan outage receipts permit one bounded recovery attempt, subject to endpoint, ownership and resource admission. No draft is running.",
+    "DECOMPOSITION_ENVIRONMENT_EXHAUSTED": "The active decomposition holds ownership of a child whose environment attempts are exhausted. Engineering recovery is required; no retry or paid offload is authorized.",
     "GODOT_WORKER_UNVERIFIED": "A Godot worker is recorded but its exact process identity or base needs reconciliation.",
     "GODOT_BUILD_QUEUED": "A graph-declared Godot build is waiting for admission or retry.",
     "GODOT_ATTEMPTS_EXHAUSTED": "The Godot worker spent its allowed attempts.",
@@ -164,6 +166,14 @@ def gather(lane_root: Path, *, now: float | None = None) -> dict[str, Any]:
     for job in drafter._jobs(root):
         draft_jobs.setdefault(str(job.get("id")), []).append(job)
     draft_spent = {rid: drafter.spent_attempts(root, rows) for rid, rows in draft_jobs.items()}
+    # Use the scheduler's own bounded-attempt rule. Endpoint readiness is a
+    # separate admission predicate; scanning must never start the service.
+    draft_kinds = {
+        r["id"]: drafter.draft_attempt_kind(root, draft_jobs.get(r["id"], []),
+                                           directed=r.get("capability_level") == drafter.DIRECTED_LEVEL,
+                                           require_endpoint=False)
+        for r in requests if refill_can_start(r)
+    }
     active = _read_json(root / "active.json")
     active_local = None
     if isinstance(active, dict) and active.get("launch_state") == "SPAWN_CONFIRMED":
@@ -179,10 +189,29 @@ def gather(lane_root: Path, *, now: float | None = None) -> dict[str, Any]:
                 and worker.get("process_start_fingerprint") and worker_liveness(worker) == "ALIVE"):
             godot_live.add(key)
     backlog_state = _read_json(root / "backlog-state.json") or {}
+    items = refill.admitted_items(root)
+    # A parent can have zero visible children because its admitted child
+    # exhausted environmental attempts. Reuse the same child status predicate
+    # that settlement uses, not a second interpretation of retry counts.
+    environment_children = {}
+    for plan in decomposer.load_plans(root):
+        if plan.get("status") != "ACTIVE":
+            continue
+        exhausted = []
+        for sub in plan["subtasks"]:
+            if not isinstance(sub, dict) or not isinstance(sub.get("key"), str):
+                continue
+            status, ident = decomposer.child_slice_status(
+                f"{plan['parent_id']}-{sub['key']}", items, backlog_state)
+            if status == "ENVIRONMENT_EXHAUSTED":
+                exhausted.append(ident)
+        if exhausted:
+            environment_children[plan["parent_id"]] = exhausted
     return {"requests": requests, "superseded": superseded, "jobs": jobs, "plans": plans, "events": events,
             "dispatched": dispatched, "capable_spent": capable_builder.spent_request_ids(root),
             "unverified_dispatches": unverified_dispatches, "pending_prs": pending_prs, "merged_prs": merged_prs,
-            "draft_jobs": draft_jobs, "draft_spent": draft_spent, "active_local": active_local,
+            "draft_jobs": draft_jobs, "draft_spent": draft_spent, "draft_kinds": draft_kinds,
+            "environment_children": environment_children, "active_local": active_local,
             "godot_jobs": godot_jobs, "godot_live": godot_live, "godot_merged": godot_lane.merged_request_ids(root),
             "backlog": backlog_state.get("items", {}) if isinstance(backlog_state, dict) else {}}
 
@@ -331,7 +360,11 @@ def classify(request: dict[str, Any], ctx: dict[str, Any], *, now: float, free_g
                 row.update(stage="LOCAL_DRAFT", status="WAITING", evidence={"recorded_job_stage": "DRAFTING"})
                 return row
         spent = ctx.get("draft_spent", {}).get(rid, 0)
-        if spent >= (1 if level == 2 else drafter.MAX_ATTEMPTS):
+        kinds = ctx.get("draft_kinds", {})
+        if kinds.get(rid) == "OUTAGE_RECOVERY":
+            return block("LOCAL_DRAFT_OUTAGE_RECOVERY_QUEUED", "LOCAL_DRAFT", "WAITING",
+                         attempts=spent, attempt_kind="OUTAGE_RECOVERY", endpoint_verified=False)
+        if (rid in kinds and kinds[rid] is None) or spent >= (1 if level == 2 else drafter.MAX_ATTEMPTS):
             return block("LOCAL_DRAFT_ATTEMPTS_SPENT", "LOCAL_DRAFT", "WAITING", attempts=spent)
         return block("LOCAL_DRAFT_QUEUED", "LOCAL_DRAFT", "WAITING")
 
@@ -353,6 +386,10 @@ def classify(request: dict[str, Any], ctx: dict[str, Any], *, now: float, free_g
             children = [c for c in ctx["requests"] if str(c.get("parent") or c.get("parent_id") or "") == rid]
             row["evidence"] = {"children": len(children)}
             if plan_status != "DONE" and not children:
+                exhausted = ctx.get("environment_children", {}).get(rid, [])
+                if exhausted:
+                    return block("DECOMPOSITION_ENVIRONMENT_EXHAUSTED", "DECOMPOSED", "WAITING",
+                                 children=0, environment_exhausted_children=exhausted)
                 return block("DECOMPOSITION_CHILDREN_UNOBSERVED", "DECOMPOSED", "WAITING", children=0)
             return row
         if jobs:

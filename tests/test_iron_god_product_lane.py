@@ -2291,7 +2291,7 @@ def test_a_draft_job_holds_the_runtime_lease_so_a_repair_or_build_cannot_run_bes
     request = {"id": "RM-x", "repository": REPOS[1], "slice": "s1", "capability": "c", "roadmap_ref": "g#c/s",
                "objective": "Keep the newest entries.", "allowed_paths": ["pkg/**"], "forbidden_paths": [],
                "slice_acceptance": [], "capability_level": 1, "acceptance_examples": examples,
-               "route": {"builder": "LOCAL"}}
+               "route": {"builder": "LOCAL"}, "exact_head": "a" * 40}
     monkeypatch.setattr(pl, "spawn_draft_author", lambda *a: 4242)
 
     pl.draft_with_local_builder(lane, REPOS[1], {"local_requests": [request]}, env.tmp, "a" * 40,

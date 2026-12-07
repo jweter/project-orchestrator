@@ -439,3 +439,38 @@ def test_godot_jobs_use_their_own_worker_identity(tmp_path, monkeypatch, state, 
 def test_unstarted_godot_work_is_not_a_python_draft():
     req = request("RM-godot", level=1, builder="LOCAL", gdscript={})
     assert run(req)["blocker"]["code"] == "GODOT_BUILD_QUEUED"
+
+@pytest.mark.parametrize("fault", [None, "postplan", "wrong_base", "spent_recovery"])
+def test_trace_uses_exact_bounded_outage_verdict(tmp_path, fault):
+    d = pt.drafter
+    req = request("RM-local", level=1, builder="LOCAL", acceptance_examples=EXAMPLES_OK)
+    for folder in ("roadmap-requests", d.JOBS, d.RESULTS):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "roadmap-requests/RM-local.json").write_text(json.dumps(req))
+    for n in range(d.MAX_ATTEMPTS):
+        receipt = tmp_path / d.RESULTS / f"RM-local.a{n}.json"
+        result = {"ok": False, "id": "RM-local", "base": "a"*40, "reason": d._OLLAMA_REFUSAL}
+        if fault == "postplan":
+            result["plan"] = {}
+        if fault == "wrong_base":
+            result["base"] = "b"*40
+        receipt.write_text(json.dumps(result))
+        (tmp_path / d.JOBS / f"RM-local.a{n}.json").write_text(json.dumps({
+            "id": "RM-local", "attempt": n, "base": "a"*40, "stage": "FAILED",
+            "reason": d._OLLAMA_REFUSAL, "result": str(receipt),
+            "outage_recovery": fault == "spent_recovery",
+        }))
+    row = pt.scan(tmp_path, now=NOW)["slices"][0]
+    assert row["status"] == "WAITING"
+    assert row["blocker"]["code"] == ("LOCAL_DRAFT_OUTAGE_RECOVERY_QUEUED" if fault is None
+                                     else "LOCAL_DRAFT_ATTEMPTS_SPENT")
+    if fault is None:
+        assert row["evidence"]["endpoint_verified"] is False
+
+
+def test_environment_exhausted_child_is_named_without_releasing_parent():
+    row = run(request(), context=ctx(plans={"RM-a": "ACTIVE"},
+                                   environment_children={"RM-a": ["RM-a-t1-r2"]}))
+    assert row["status"] == "WAITING"
+    assert row["blocker"]["code"] == "DECOMPOSITION_ENVIRONMENT_EXHAUSTED"
+    assert row["evidence"]["environment_exhausted_children"] == ["RM-a-t1-r2"]
