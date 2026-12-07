@@ -299,7 +299,11 @@ def _pinned_lease_contract_verified() -> bool:
                 or _git(repo, "rev-parse", "HEAD") != sha
                 or _git(repo, "status", "--porcelain", "--", relative)):
             return False
-        return (repo / relative).read_text(encoding="utf-8") == source.read_text(encoding="utf-8")
+        boot_relative = "src/project_orchestrator/benchmark_boot_evidence.py"
+        return ((repo / relative).read_text(encoding="utf-8") == source.read_text(encoding="utf-8")
+                and not _git(repo, "status", "--porcelain", "--", boot_relative)
+                and (repo / boot_relative).read_text(encoding="utf-8")
+                == source.with_name("benchmark_boot_evidence.py").read_text(encoding="utf-8"))
     except Exception:
         return False
 
@@ -359,7 +363,13 @@ def local_ollama_proposal(model: str, *, isolated_session_confirmed: bool = Fals
             check()
             if name != model or _model_digest(self, model) != model_digest:
                 raise RuntimeError("BENCHMARK_MODEL_IDENTITY_CHANGED")
-            pool.dispatch_benchmark(lease.lease_id)
+            from project_orchestrator.benchmark_boot_evidence import native_ollama_listener, snapshot
+            listener = native_ollama_listener()
+            boot = snapshot()
+            if native_ollama_listener() != listener:
+                raise RuntimeError("BENCHMARK_NATIVE_LISTENER_CHANGED")
+            check()
+            pool.dispatch_benchmark(lease.lease_id, boot_evidence=boot)
             dispatched = True
             reply = super().generate(name, prompt, **kwargs)
             terminal = reply.get("done") is True and reply.get("model") == model
@@ -397,7 +407,8 @@ def local_ollama_proposal(model: str, *, isolated_session_confirmed: bool = Fals
 
 
 
-def recover_benchmark_reservation(lease_id: str, *, isolated_session_confirmed: bool = False) -> bool:
+def recover_benchmark_reservation(lease_id: str, *, isolated_session_confirmed: bool = False,
+                                  allow_full_boot: bool = False) -> bool:
     """Never contact, stop or restart Ollama during lease reconciliation."""
     if not isolated_session_confirmed or not re.fullmatch(r"[0-9a-f]{32}", lease_id):
         raise RuntimeError("Explicit isolated session and exact benchmark lease ID required")
@@ -408,7 +419,7 @@ def recover_benchmark_reservation(lease_id: str, *, isolated_session_confirmed: 
             raise RuntimeError("BENCHMARK_RECOVERY_AUTHORITY_UNVERIFIED")
 
     check()
-    return default_lease_pool().recover_benchmark(lease_id, check=check)
+    return default_lease_pool().recover_benchmark(lease_id, check=check, allow_full_boot=allow_full_boot)
 
 
 def candidate_executable(name: str, command: str) -> str | None:
@@ -437,6 +448,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--lease-id", help="Exact protected benchmark reservation generation")
+    parser.add_argument("--confirm-full-boot-recovery", action="store_true",
+                        help="Owner-approved read-only recovery after an independently corroborated full boot")
     parser.add_argument("--proposal", type=Path)
     parser.add_argument("--model", default="qwen2.5-coder:7b")
     parser.add_argument("--model-digest", help="Exact installed model SHA-256 digest")
@@ -468,7 +481,8 @@ def main(argv: list[str] | None = None) -> int:
         if not args.lease_id:
             parser.error("--lease-id is required")
         recovered = recover_benchmark_reservation(args.lease_id,
-                                                  isolated_session_confirmed=args.isolated_session_confirmed)
+                                                  isolated_session_confirmed=args.isolated_session_confirmed,
+                                                  allow_full_boot=args.confirm_full_boot_recovery)
         print("RESERVATION_RECOVERED" if recovered else "RESERVATION_GENERATION_NOT_FOUND")
         return 0 if recovered else 2
     if args.workspace is None:

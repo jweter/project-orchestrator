@@ -366,7 +366,7 @@ class RuntimeLeasePool:
         if (not isinstance(record, dict) or record.get("schema_version") != 1
                 or record.get("lease") != lease.__dict__
                 or not isinstance(record.get("stage"), str)
-                or record["stage"] not in {"PREPARED", "DISPATCHED", "TERMINAL"}):
+                or record["stage"] not in {"PREPARED", "DISPATCHED", "TERMINAL", "ABORTED_AFTER_FULL_BOOT"}):
             raise RuntimeError("RUNTIME_BENCHMARK_RECEIPT_UNVERIFIED")
         return record
 
@@ -379,11 +379,11 @@ class RuntimeLeasePool:
         self._benchmark_record_path(lease)
         return lease
 
-    def _write_benchmark_record(self, lease: RuntimeLease, stage: str) -> None:
+    def _write_benchmark_record(self, lease: RuntimeLease, stage: str, **evidence) -> None:
         from .state_io import atomic_json
 
         atomic_json(self._benchmark_record_path(lease), {
-            "schema_version": 1, "lease": lease.__dict__, "stage": stage,
+            "schema_version": 1, "lease": lease.__dict__, "stage": stage, **evidence,
         })
 
     def prepare_benchmark(self, lease_id: str) -> None:
@@ -395,14 +395,19 @@ class RuntimeLeasePool:
                 raise RuntimeError("RUNTIME_BENCHMARK_RECEIPT_ALREADY_EXISTS")
             self._write_benchmark_record(lease, "PREPARED")
 
-    def dispatch_benchmark(self, lease_id: str) -> None:
+    def dispatch_benchmark(self, lease_id: str, *, boot_evidence: dict | None = None) -> None:
         """Durably mark the point beyond which a response may be lost."""
         with self._locked():
             self._reload()
             lease = self._benchmark_live(lease_id)
             if self._benchmark_record(lease)["stage"] != "PREPARED":
                 raise RuntimeError("RUNTIME_BENCHMARK_DISPATCH_ALREADY_RECORDED")
-            self._write_benchmark_record(lease, "DISPATCHED")
+            if boot_evidence is not None:
+                from .benchmark_boot_evidence import valid
+                if not valid(boot_evidence):
+                    raise RuntimeError("BENCHMARK_BOOT_EVIDENCE_INVALID")
+            self._write_benchmark_record(lease, "DISPATCHED", boot_evidence=boot_evidence,
+                                         dispatch_at=time.time())
 
     def _release_benchmark_locked(self) -> None:
         previous = self._leases.copy()
@@ -429,7 +434,7 @@ class RuntimeLeasePool:
                 raise RuntimeError("RUNTIME_BENCHMARK_TERMINAL_EVIDENCE_REQUIRED")
             self._release_benchmark_locked()
 
-    def recover_benchmark(self, lease_id: str, *, check) -> bool:
+    def recover_benchmark(self, lease_id: str, *, check, allow_full_boot: bool = False) -> bool:
         """Explicit recovery in an owner-held session; never infer idle from PID.
 
         The caller checks isolation and matching installed contract under this
@@ -444,9 +449,21 @@ class RuntimeLeasePool:
             if not _proven_stale_owner(lease.owner_pid, lease.owner_fingerprint,
                                        self._pid_alive, self._fingerprint):
                 raise RuntimeError("RUNTIME_BENCHMARK_OWNER_NOT_PROVEN_DEAD")
-            if self._benchmark_record(lease)["stage"] not in {"PREPARED", "TERMINAL"}:
-                raise RuntimeError("RUNTIME_BENCHMARK_TERMINAL_EVIDENCE_REQUIRED")
+            record = self._benchmark_record(lease)
             check()
+            if record["stage"] in {"DISPATCHED", "ABORTED_AFTER_FULL_BOOT"}:
+                from .benchmark_boot_evidence import proves_new_full_boot, snapshot
+                if allow_full_boot is not True or not record.get("boot_evidence"):
+                    raise RuntimeError("RUNTIME_BENCHMARK_TERMINAL_EVIDENCE_REQUIRED")
+                current = snapshot()
+                if not proves_new_full_boot(record["boot_evidence"], current, record.get("dispatch_at")):
+                    raise RuntimeError("RUNTIME_BENCHMARK_FULL_BOOT_UNVERIFIED")
+                check()
+                self._write_benchmark_record(lease, "ABORTED_AFTER_FULL_BOOT",
+                                             boot_evidence=record["boot_evidence"],
+                                             dispatch_at=record["dispatch_at"], recovery_boot=current)
+            elif record["stage"] not in {"PREPARED", "TERMINAL"}:
+                raise RuntimeError("RUNTIME_BENCHMARK_TERMINAL_EVIDENCE_REQUIRED")
             self._release_benchmark_locked()
             return True
 
