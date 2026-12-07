@@ -37,7 +37,7 @@ def valid(snapshot: object) -> bool:
     )
 
 
-def proves_new_full_boot(prior: object, current: object, dispatch_at: float) -> bool:
+def proves_new_full_boot(prior: object, current: object, dispatch_at: object) -> bool:
     if not valid(prior) or not valid(current):
         return False
     return (
