@@ -164,7 +164,7 @@ def _accepted_packets(lane: Path, publications: dict) -> set[str]:
         if not _safe_id(verifier) or not _sha(head):
             continue
         report = _json(lane / "reports" / f"{verifier}-verification.json", {})
-        if publication.get("lane") in {"godot", "cpp"} or verifier.startswith(("godot-", "cpp-")):
+        if publication.get("lane") in ("godot", "cpp") or verifier.startswith(("godot-", "cpp-")):
             if _native_acceptance(lane, verifier, publication, report):
                 accepted.add(verifier)
             continue
@@ -180,10 +180,39 @@ def _accepted_packets(lane: Path, publications: dict) -> set[str]:
             accepted.add(verifier)
     return accepted
 
+def _measured_cohort(measured: dict[str, dict], accepted: set[str],
+                     observed_turns: int) -> dict[str, Any]:
+    """Descriptive costs of measured turns only, including unsuccessful work.
+
+    Not a time-window delivery rate, CPU time, or a capacity qualification.
+    Never estimate missing historical durations or divide by unmeasured accepts.
+    """
+    measured_accepted = len(accepted.intersection(measured))
+    seconds = sum(t["elapsed_seconds"] for t in measured.values())
+    return {
+        "observed_turns": observed_turns,
+        "measured_turns": len(measured),
+        "unmeasured_turns": observed_turns - len(measured),
+        "coverage_fraction": len(measured) / observed_turns if observed_turns else None,
+        "verified_accepted_measured_turns": measured_accepted,
+        "measured_turns_without_verified_acceptance": len(measured) - measured_accepted,
+        "total_measured_worker_seconds": round(seconds, 3) if measured else None,
+        "worker_minutes_per_measured_accepted_slice": (
+            round(seconds / 60 / measured_accepted, 3)
+            if measured_accepted and seconds > 0 else None),
+        "accepted_measured_slices_per_worker_hour": (
+            round(measured_accepted * 3600 / seconds, 3)
+            if measured and seconds > 0 else None),
+    }
+
+
 def compute(state_root: Path, release_repo: Path) -> dict[str, Any]:
     lane = Path(state_root) / "iron-god-products"
     turns, repairs = Counter(), Counter()
     measured: dict[str, dict] = {}
+    measured_by_repo: dict[str, dict[str, dict]] = {}
+    observed_by_repo: Counter = Counter()
+    unidentified_turns = 0
     stage_totals: Counter = Counter()
     stage_calls: Counter = Counter()
     for path in sorted((lane / "handbacks").glob("*.json")):
@@ -194,12 +223,30 @@ def compute(state_root: Path, release_repo: Path) -> dict[str, Any]:
         if handback.get("repaired"):
             repairs["passed" if handback.get("status") == "PASS" else "failed"] += 1
         packet = _json(lane / "packets" / f"{path.stem}.json", {})
-        timing = _timings(handback, packet) if isinstance(packet, dict) else None
-        if timing is not None and handback.get("packet_id") == path.stem:
+        identified = (isinstance(packet, dict)
+                      and _safe_id(path.stem)
+                      and packet.get("packet_id") == handback.get("packet_id") == path.stem
+                      and isinstance(packet.get("repository"), str)
+                      and bool(packet["repository"].strip())
+                      and packet["repository"] == handback.get("repository"))
+        if identified:
+            repo = packet["repository"]
+            observed_by_repo[repo] += 1
+        else:
+            unidentified_turns += 1
+        timing = _timings(handback, packet) if identified else None
+        if timing is not None:
             measured[path.stem] = timing
+            measured_by_repo.setdefault(repo, {})[path.stem] = timing
             stage_totals.update(timing["stage_seconds"])
             stage_calls.update(timing["stage_calls"])
-    publications = _json(lane / "publications.json", {"items": {}}).get("items", {})
+    raw = _json(lane / "publications.json", None)
+    rows = raw.get("items") if isinstance(raw, dict) else None
+    publications = ({k: v for k, v in rows.items() if _safe_id(k) and isinstance(v, dict)
+                     and isinstance(v.get("state"), str)
+                     and (v.get("lane") is None or isinstance(v["lane"], str))}
+                    if isinstance(rows, dict) else {})
+    publication_evidence_complete = isinstance(rows, dict) and len(rows) == len(publications)
     states = Counter(item.get("state") for item in publications.values())
     external_merged = sum(1 for item in publications.values() if item.get("state") == "MERGED"
                           and (item.get("external_merge_revalidated") or item.get("external_merge_observed")))
@@ -214,6 +261,14 @@ def compute(state_root: Path, release_repo: Path) -> dict[str, Any]:
     total_turns = sum(turns.values())
     measured_accepted = len(accepted.intersection(measured))
     seconds = sum(row["elapsed_seconds"] for row in measured.values())
+    def cohort(rows: dict[str, dict], count: int) -> dict[str, Any]:
+        result = _measured_cohort(rows, accepted, count)
+        if not publication_evidence_complete:
+            for key in ("verified_accepted_measured_turns", "measured_turns_without_verified_acceptance",
+                        "worker_minutes_per_measured_accepted_slice", "accepted_measured_slices_per_worker_hour"):
+                result[key] = None
+        return result
+
     stage_report = {stage: {"seconds": round(stage_totals[stage], 3), "calls": stage_calls[stage]}
                     for stage in sorted(stage_totals, key=lambda key: (-stage_totals[key], key))}
     return {
@@ -238,8 +293,19 @@ def compute(state_root: Path, release_repo: Path) -> dict[str, Any]:
         # Only report this portfolio-wide ratio when every recorded turn was
         # measured, and the numerator and verified denominator share a cohort.
         "worker_minutes_per_accepted_slice": (round(seconds / 60 / measured_accepted, 1)
-                                              if measured_accepted and len(measured) == total_turns
+                                              if publication_evidence_complete and measured_accepted and len(measured) == total_turns
                                               and measured_accepted == len(accepted) else None),
+        "measured_worker_cohort": {
+            "basis": "measured_python_worker_wall_time_including_unsuccessful_turns_not_delivery_throughput",
+            **cohort(measured, total_turns),
+            "verified_accepted_without_measurement": (len(accepted - measured.keys())
+                                                       if publication_evidence_complete else None),
+            "unidentified_turns": unidentified_turns,
+            "publication_evidence_complete": publication_evidence_complete,
+            "by_repository": {repo: cohort(measured_by_repo.get(repo, {}), count)
+                              for repo, count in sorted(observed_by_repo.items())},
+            "activation_authorized": False,
+        },
         "worker_stage_measurements": {
             "basis": "historical_measured_worker_wall_time_only_not_capacity_qualification",
             "measured_turns": len(measured), "unmeasured_turns": total_turns - len(measured),
