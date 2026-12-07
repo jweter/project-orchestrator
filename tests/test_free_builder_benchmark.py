@@ -160,7 +160,7 @@ class TestBenchmark(unittest.TestCase):
         from project_orchestrator.runtime_leases import RuntimeLeasePool, BENCHMARK_WORKER_ID
         from project_orchestrator.iron_god_local_model import ModelCancelled, OllamaClient
         model, digest = "qwen2.5-coder:7b", "a"*64
-        for failure in (None, "old_release", "wrong_digest", "cancelled", "no_done", "unload_failed", "idle_unknown"):
+        for failure in (None, "old_release", "wrong_digest", "cancelled", "no_done", "unload_failed", "idle_unknown", "listener_changed"):
             with self.subTest(failure=failure):
                 pool = RuntimeLeasePool({"resource:ollama": 1},
                                         Path(self.tmp.name) / f"leases-{failure}.json")
@@ -194,6 +194,11 @@ class TestBenchmark(unittest.TestCase):
                     patch("benchmark.quiescence_verified", return_value=True),
                     patch("benchmark._pinned_lease_contract_verified", return_value=failure != "old_release"),
                     patch("benchmark._model_digest", return_value="b"*64 if failure == "wrong_digest" else digest),
+                    patch("project_orchestrator.benchmark_boot_evidence.native_ollama_listener",
+                          side_effect=[(1, "123"), (2, "456") if failure == "listener_changed" else (1, "123")]),
+                    patch("project_orchestrator.benchmark_boot_evidence.snapshot", return_value={
+                        "machine": "a"*64, "boot_id": "b"*32, "event_id": 1, "boot_type": 0,
+                        "boot_at": 10, "observed_at": 20}),
                     patch("project_orchestrator.iron_god_canon_lane.default_lease_pool", return_value=pool),
                     patch("project_orchestrator.iron_god_local_model.guarded_generate", side_effect=guarded),
                     patch.object(OllamaClient, "generate", generate),
@@ -208,8 +213,8 @@ class TestBenchmark(unittest.TestCase):
                             local_ollama_proposal(model, isolated_session_confirmed=True, model_digest=digest)
                 retained = failure in {"cancelled", "no_done", "unload_failed", "idle_unknown"}
                 self.assertEqual(pool.running("resource:ollama"), int(retained))
-                if failure in {"old_release", "wrong_digest"}:
-                    self.assertEqual(calls, [])
+                if failure in {"old_release", "wrong_digest", "listener_changed"}:
+                    self.assertNotIn("generate", calls)
                 if retained:
                     self.assertEqual(pool.snapshot()["leases"][0]["worker_id"], BENCHMARK_WORKER_ID)
 

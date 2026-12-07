@@ -61,8 +61,16 @@ response and unload preceded release. In an explicitly approved owner-held
 isolated session, use recover-reservation --lease-id EXACT_LEASE_ID
 --isolated-session-confirmed only for a proven dead client with a matching
 PREPARED or TERMINAL receipt. Missing, malformed or DISPATCHED receipts
-remain protected and require a separately approved server-termination
-reconciliation procedure. No request is replayed and recovery is not accepted
+remain protected unless a separately approved full-boot recovery is proven.
+For a DISPATCHED receipt with a recorded Windows boot identity, add
+--confirm-full-boot-recovery to recover-reservation only after a full system
+restart has independently occurred. The dispatch checks the installed native loopback listener, not a proxy. Requires the same machine, changed
+kernel boot identifier, newer full-start event (BootType 0), corroborating
+OS boot time after dispatch, and exact dead client. Sleep/hibernate, same boot,
+missing evidence or unknown API results do not suffice. No restart is initiated
+by the harness. The attempt is recorded ABORTED_AFTER_FULL_BOOT, never accepted.
+The kernel identity probe uses an internal Windows API; unsupported systems
+fail closed. Legacy receipts without boot evidence remain protected. No request is replayed and recovery is not accepted
 engineering output. Normal production recovery must not reclaim this special
 lease by PID or age alone. No execution until the matching
 release is installed and the isolated session is authorized. Do not execute
