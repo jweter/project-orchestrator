@@ -245,6 +245,19 @@ def _record_item_unlocked(lane_root: Path, item_id: str, *, packet_id: str, outc
         # handback cannot replace another result for the same packet.
         if outcome.startswith(CORE_DEPENDENCY_BLOCK) and previous != "DISPATCHED":
             return row
+    # Capture only the latest legacy outcome before changing the packet list.
+    # Once migrated, explicit evidence is authoritative even when empty.
+    if "engineering_failure_packets" not in row:
+        previous_category = engineering_failure_category(row.get("outcome"))
+        previous_packet = (row.get("packets") or [None])[-1]
+        row["engineering_failure_packets"] = (
+            {previous_packet: previous_category}
+            if previous_category and isinstance(previous_packet, str) and previous_packet else {})
+    category = engineering_failure_category(outcome)
+    if category and packet_id in row["packets"] and row["packets"][-1] != packet_id:
+        row["engineering_failure_packets"].setdefault(packet_id, category)
+        atomic_json(state_path(lane_root), state)
+        return row
     if packet_id not in row["packets"]:
         row["packets"].append(packet_id)
     # An owner takeover revoking authority is not the slice's or the model's failure, so it does not spend the retry
@@ -537,7 +550,8 @@ def engineering_recovery_required(state: dict[str, Any], item_id: str) -> tuple[
             for packet, category in records.items():
                 if packet in known and category in ("INVALID_ADMITTED_PLAN", "NATIVE_PREFLIGHT_FAILED"):
                     categories.setdefault(category, set()).add(packet)
-        category = engineering_failure_category(row.get("outcome"))
+        category = (engineering_failure_category(row.get("outcome"))
+                    if "engineering_failure_packets" not in row else None)
         if category and packets and isinstance(packets[-1], str) and packets[-1]:
             categories.setdefault(category, set()).add(packets[-1])
     for category, packets in sorted(categories.items()):

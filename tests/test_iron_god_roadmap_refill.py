@@ -1431,3 +1431,23 @@ def test_legacy_engineering_failure_only_counts_latest_distinct_packet():
     assert backlog.engineering_recovery_required(state, base) is None
     state["items"][base+"-r1"]["packets"] = ["p3"]
     assert backlog.engineering_recovery_required(state, base) == ("NATIVE_PREFLIGHT_FAILED", 2)
+
+def test_replay_of_old_engineering_failure_does_not_charge_newer_packet(tmp_path):
+    lane = tmp_path / "lane"
+    lane.mkdir()
+    base = "RM-example"
+    failure = "FAIL: canonical preflight failed"
+    backlog.record_item(lane, base, packet_id="p1", outcome=failure)
+    backlog.record_item(lane, base, packet_id="p2", outcome="DISPATCHED")
+    backlog.record_item(lane, base, packet_id="p2", outcome="ENVIRONMENT_FAILURE: timeout")
+    before = backlog.load_state(lane)
+    backlog.record_item(lane, base, packet_id="p1", outcome=failure)
+    assert backlog.load_state(lane) == before
+    assert backlog.engineering_recovery_required(before, base) is None
+
+
+def test_explicit_empty_engineering_evidence_does_not_infer_legacy_failure():
+    state = {"items": {"RM-a": {"packets": ["p1"], "outcome": "FAIL: canonical preflight failed",
+                               "engineering_failure_packets": {}},
+                       "RM-a-r1": {"packets": ["p2"], "outcome": "FAIL: canonical preflight failed"}}}
+    assert backlog.engineering_recovery_required(state, "RM-a") is None
