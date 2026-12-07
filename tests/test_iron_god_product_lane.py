@@ -3282,3 +3282,39 @@ def test_distinct_literal_whitespace_and_oversized_plan_are_not_silently_dropped
     rows += [{"call": f"add_two({n})", "expected": n, "why": "distinct"} for n in range(6)]
     with pytest.raises(WORKER.PlanRejected, match="PLAN_EXAMPLES_EXCEED_BOUND: 9 distinct"):
         WORKER.validate_plan({**GOOD_PLAN, "examples": rows}, tree, packet["base_sha"], packet)
+
+def test_review_repair_evidence_is_not_clean_merge_approval():
+    merger = readiness.load_merger(ROOT)
+    head = "a"*40
+    pr = {"headRefOid": head, "baseRefName": "main", "state": "OPEN", "mergeStateStatus": "CLEAN",
+          "author": {"login": "jweter"}, "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}]}
+    args = {"repository": REPOS[0], "verified_head": head, "verification_ok": True,
+            "settled": False, "age_seconds": 9999, "repaired_thread_ids": set(), "merger": merger}
+    assert readiness.assess(pr, [review_thread("T", head)], **args).status == readiness.WAIT
+    assert readiness.assess(pr, [review_thread("T", head)], **args, repair_ready=True).status == readiness.REPAIR
+    assert readiness.assess(pr, [], **args, repair_ready=True).status == readiness.WAIT
+    assert readiness.assess(pr, [review_thread("T", "b"*40)], **args, repair_ready=True).status == readiness.WAIT
+
+@pytest.mark.parametrize("fault", [None, "wrong_head", "no_findings", "red", "out_of_scope", "exhausted"])
+def test_false_ci_block_recovers_only_exact_scoped_review_repair(compact_env, fault):
+    env = compact_env
+    backlog_env(env, [backlog_item("RS-1", REPOS[1])])
+    runner, github = Runner(plan=never_plans, agent=build_then_repair_agent), FakeGitHub(("pass",))
+    pid, item, head = published(env, runner, github)
+    lane = pl.ProductLane(env.state)
+    github.buckets = []
+    pl.advance_publications(lane, env.release, github=github, memory_root=env.memory,
+                            now=lambda: item["published_at"] + pl.CI_APPEAR_SECONDS + 1)
+    blocked = only_item(env)
+    assert blocked["reason"] == "BLOCKED_NO_CI_REPORTED"
+    github.buckets = ["fail" if fault == "red" else "pass"]
+    github.threads = [] if fault == "no_findings" else [
+        review_thread("T1", head, path="pkg/other.py" if fault == "out_of_scope" else "pkg/extra.py")]
+    if fault == "wrong_head":
+        github.heads[item["branch"]] = "e"*40
+    if fault == "exhausted":
+        blocked["repair_attempts"] = pl.MAX_REVIEW_REPAIRS
+        pl._save_publications(lane, {pid: blocked})
+    assert pl.recover_review_observation(lane, github, pid, blocked) is (fault is None)
+    assert blocked["state"] == ("REPAIR_PENDING" if fault is None else "BLOCKED")
+    assert not github.merged and not github.resolved

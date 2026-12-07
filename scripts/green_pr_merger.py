@@ -182,6 +182,36 @@ def review_settled(repo:str, number:int, head_sha:str, created_at:str)->bool:
         latest = max(latest, *accepted_receipts)
     return (datetime.now(UTC)-latest).total_seconds() >= REVIEW_SETTLE_SECONDS
 
+def review_repair_ready(repo: str, number: int, head_sha: str, threads: list[dict[str, Any]]) -> bool:
+    """A completed exact-head blocking finding can authorize scoped repair, never merge.
+
+    The clean-review receipt required for merge cannot exist until the finding
+    is repaired. Authenticate the finding using GitHub's actual comment
+    authorship, not the text of a PR comment or a claimed reviewer identity.
+    """
+    if not re.fullmatch(r"[0-9a-f]{40}", head_sha):
+        return False
+    open_findings = {(t.get("path"), c.get("body")) for t in blocking_threads(threads, head_sha)
+                     for c in t["comments"] if c.get("commit") == head_sha
+                     and BLOCKING_RE.search(c.get("body", ""))}
+    if not open_findings:
+        return False
+    comments = gh_paginated(f"repos/{repo}/pulls/{number}/comments?per_page=100")
+    for comment in comments:
+        if (comment.get("commit_id") != head_sha
+                or (comment.get("path"), comment.get("body")) not in open_findings
+                or (comment.get("user") or {}).get("login") not in CODEX_REVIEW_BOTS
+                or "<!-- codex-code-review-finding:v1 -->" not in str(comment.get("body") or "")):
+            continue
+        try:
+            stamp = datetime.fromisoformat(str(comment.get("updated_at") or "").replace("Z", "+00:00"))
+            if stamp.tzinfo is not None and (datetime.now(UTC)-stamp).total_seconds() >= REVIEW_SETTLE_SECONDS:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def review_threads(repo:str, number:int)->list[dict[str,Any]]:
     """Every review thread as {id, resolved, path, line, comments:[{body, commit}]}; fails closed if unavailable."""
     owner,name=repo.split("/",1)

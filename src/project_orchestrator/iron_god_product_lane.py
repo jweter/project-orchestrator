@@ -679,9 +679,12 @@ class GitHub:
         if proc.returncode not in (0, 1, 8):  # gh exits 1/8 while checks fail/pend; output is still JSON
             raise RuntimeError("PR_CHECKS_UNAVAILABLE: " + proc.stderr[-200:])
         try:
-            return json.loads(proc.stdout or "[]")
-        except ValueError:
-            return []  # "no checks reported" prints text, not JSON
+            rows = json.loads(proc.stdout)
+        except ValueError as exc:
+            raise RuntimeError("PR_CHECKS_OBSERVATION_INVALID") from exc
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise RuntimeError("PR_CHECKS_OBSERVATION_INVALID")
+        return rows
 
     def merge(self, repo: str, number: int, head: str) -> str:
         merged = subprocess.run(["gh", "pr", "merge", str(number), "--repo", repo, "--squash", "--delete-branch",
@@ -737,11 +740,15 @@ def merge_readiness(lane: ProductLane, github: Any, packet_id: str, item: dict[s
     pr = github.pull_request(repo, number)
     current = str(pr.get("headRefOid") or "")
     settled = current == head and github.review_settled(repo, number, current, str(pr.get("createdAt")))
+    threads = github.review_threads(repo, number)
+    repair_ready = (current == head and not settled and isinstance(github, GitHub)
+                    and github.merger.review_repair_ready(repo, number, head, threads))
     return readiness.assess(
-        pr, github.review_threads(repo, number), repository=repo, verified_head=head,
+        pr, threads, repository=repo, verified_head=head,
         verification_ok=_verified(lane, str(item.get("verified_by") or packet_id), head), settled=settled,
         age_seconds=github.age_seconds(str(pr.get("createdAt"))),
-        repaired_thread_ids={str(t) for t in item.get("repaired_threads", [])}, merger=github.merger)
+        repaired_thread_ids={str(t) for t in item.get("repaired_threads", [])}, merger=github.merger,
+        repair_ready=repair_ready)
 
 
 def _request_review_repair(lane: ProductLane, packet_id: str, item: dict[str, Any],
@@ -1121,6 +1128,43 @@ def external_native_turn(lane: ProductLane, release_repo: Path, release_sha: str
     return None
 
 
+def recover_review_observation(lane: ProductLane, github: GitHub, packet_id: str,
+                               item: dict[str, Any]) -> bool:
+    """Revisit a false CI absence only when fresh exact-head evidence calls for repair."""
+    if (item.get("state") != "BLOCKED" or item.get("reason") != "BLOCKED_NO_CI_REPORTED"
+            or not item.get("pr") or item.get("lane") in ("godot", "cpp")):
+        return False
+    packet = lane._json(lane.packets / f"{packet_id}.json", {})
+    slice_id = (packet.get("slice") or {}).get("id")
+    if not slice_id:
+        return False
+    row = backlog.load_state(lane.root).get("items", {}).get(slice_id, {})
+    if (row.get("outcome") != "PR_BLOCKED" or (row.get("packets") or [None])[-1] != packet_id):
+        return False
+    try:
+        checks = github.checks(item["repository"], int(item["pr"]["number"]))
+        if not checks or ci_verdict(checks, published_at=0, now=0) != "PASS":
+            return False
+        gate = merge_readiness(lane, github, packet_id, item)
+        if gate.status != readiness.REPAIR:
+            return False
+    except (OSError, RuntimeError, ValueError, TypeError, subprocess.TimeoutExpired):
+        return False
+    plan = lane._json(lane.handbacks / f"{packet_id}.json", {}).get("plan") or {}
+    if (not plan.get("module_path") or not gate.findings
+            or any(f.get("path") != plan["module_path"] for f in gate.findings)
+            or int(item.get("repair_attempts", 0)) >= MAX_REVIEW_REPAIRS):
+        return False
+    previous = item.get("reason")
+    _request_review_repair(lane, packet_id, item, gate)
+    if item.get("state") != "REPAIR_PENDING":
+        return False
+    item["recovered_ci_observation"] = {"previous_reason": previous, "head_sha": item["head_sha"],
+                                        "at_utc": _now()}
+    item.pop("reason", None)
+    return True
+
+
 def advance_publications(lane: ProductLane, release_repo: Path, *, github: GitHub, memory_root: Path | None,
                          now: Callable[[], float] = time.time, merge: str = "auto",
                          release_sha: str | None = None,
@@ -1133,6 +1177,11 @@ def advance_publications(lane: ProductLane, release_repo: Path, *, github: GitHu
     events = []
     for packet_id, item in sorted(items.items()):
         if item["state"] not in PUBLICATION_OPEN:
+            if merge == "auto" and recover_review_observation(lane, github, packet_id, item):
+                _save_publications(lane, items)
+                events.append({"packet_id": packet_id, "state": item["state"],
+                               "reason": "RECOVERED_EXACT_HEAD_REVIEW_OBSERVATION"})
+                continue
             observed = reconcile_terminal_publication(lane, github, packet_id, item)
             before = item.get("external_revalidation_checked_at")
             accepted = revalidate_same_head_external_merge(lane, github, packet_id, item, now=now())
