@@ -83,3 +83,98 @@ def test_invalid_history_or_context_never_publishes_partial_batch(history, monke
     with pytest.raises((ValueError, subprocess.CalledProcessError)):
         blind.prepare(corpus, baselines, roots, destination)
     assert not destination.exists()
+
+
+@pytest.fixture
+def calibration(history):
+    from scripts.independent_review_calibration import calibrate
+    corpus, baselines, roots, destination = history
+    blind.prepare(*history)
+    key = json.loads((destination / "evaluator/answer-key.json").read_bytes())
+    digest = blind._digest(key)
+    submissions = destination.parent / "submissions"
+    submissions.mkdir()
+    rows = []
+    for item in key["packets"]:
+        pid = item["packet_id"]
+        packet = json.loads((destination / "reviewer" / f"{pid}.json").read_bytes())
+        result = {"schema_version": 1, "packet_id": pid, "packet_sha256": item["packet_sha256"],
+                  "reviewer": "fixture-reviewer", "completed": True, "summary": "synthetic only",
+                  "reviewed_paths": [x["path"] for x in packet["context"]],
+                  "findings": [{"finding_id": "a"*32, "severity": "P2", "path": "source.py",
+                                "description": "fixture finding", "evidence": "fixture evidence"}]}
+        raw = blind._canonical(result)
+        (submissions / f"{pid}.json").write_bytes(raw)
+        for obs in item["observations"]:
+            detected = obs["side"] == "before"
+            rows.append({"case_id": obs["case_id"], "side": obs["side"], "packet_id": pid,
+                         "review_output_sha256": hashlib.sha256(raw).hexdigest(),
+                         "target_detected": detected, "finding_ids": ["a"*32] if detected else [],
+                         "evidence": "synthetic adjudication"})
+    adjudication = {"schema_version": 1, "answer_key_sha256": digest, "reviewer": "fixture-reviewer",
+                    "adjudicator": "fixture-adjudicator", "observations": rows}
+    path = destination.parent / "adjudication.json"
+    def run():
+        path.write_bytes(blind._canonical(adjudication))
+        return calibrate(corpus, baselines, destination, submissions, path, expected_key_sha256=digest)
+    return run, adjudication, submissions, destination
+
+
+def test_complete_calibration_binds_all_outputs_but_never_qualifies(calibration):
+    run, _, _, _ = calibration
+    result = run()
+    assert result["review_packets_expected"] == result["review_packets_complete"] == 3
+    assert result["observed"] == 4 and result["detection_rate"] == 1
+    assert len(result["review_output_sha256"]) == 3
+    assert not result["reviewer_authenticated"] and not result["qualification_granted"]
+    assert not result["merge_authorized"]
+
+
+def test_absent_review_is_not_a_negative_observation(calibration):
+    run, adjudication, submissions, _ = calibration
+    pid = adjudication["observations"][0]["packet_id"]
+    (submissions / f"{pid}.json").unlink()
+    adjudication["observations"] = [r for r in adjudication["observations"] if r["packet_id"] != pid]
+    result = run()
+    assert result["status"] == "BENCHMARK_INCOMPLETE"
+    assert result["detection_rate"] is None and result["review_packets_received"] == 2
+
+
+@pytest.mark.parametrize("fault", ["altered_output", "altered_key", "wrong_packet", "wrong_finding",
+                                    "same_identity", "missing_output", "false_absence", "partial_coverage",
+                                    "duplicate_key"])
+def test_unbound_adjudication_is_rejected(calibration, fault):
+    run, adjudication, submissions, destination = calibration
+    row = adjudication["observations"][0]
+    path = submissions / (row["packet_id"] + ".json")
+    if fault == "altered_output":
+        path.write_bytes(path.read_bytes() + b" ")
+    elif fault == "altered_key":
+        key_path = destination / "evaluator/answer-key.json"
+        key = json.loads(key_path.read_bytes())
+        key["packets"][0]["head"] = "0"*40
+        key_path.write_bytes(blind._canonical(key))
+    elif fault == "wrong_packet":
+        row["packet_id"] = "0"*32
+    elif fault == "wrong_finding":
+        row["target_detected"] = True
+        row["finding_ids"] = ["b"*32]
+    elif fault == "same_identity":
+        adjudication["adjudicator"] = " FIXTURE-REVIEWER "
+    elif fault == "missing_output":
+        path.unlink()
+    elif fault == "false_absence":
+        row["target_detected"] = False
+        row["finding_ids"] = ["a"*32]
+    elif fault == "duplicate_key":
+        path.write_bytes(path.read_bytes().replace(b'"schema_version":1', b'"schema_version":1,"schema_version":1'))
+    else:
+        result = json.loads(path.read_bytes())
+        result["reviewed_paths"] = []
+        raw = blind._canonical(result)
+        path.write_bytes(raw)
+        for obs in adjudication["observations"]:
+            if obs["packet_id"] == row["packet_id"]:
+                obs["review_output_sha256"] = hashlib.sha256(raw).hexdigest()
+    with pytest.raises(ValueError):
+        run()

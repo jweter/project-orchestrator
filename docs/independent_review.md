@@ -84,3 +84,29 @@ Changed-file context does not prove full unchanged-caller coverage. Public
 historical code and test names can reveal defects, so this is a blinded
 historical calibration set, not a genuinely unseen holdout or qualified review.
 No change to existing acceptance or merge gates.
+
+
+### Digest-bound calibration intake
+
+Before distributing the packets, the evaluator must separately record the
+canonical answer-key SHA-256 (sorted keys, compact separators, UTF-8), keeping
+it outside the reviewer files. For each opaque packet, collect an original
+JSON output named PACKET_ID.json in a separate submissions directory. Schema 1:
+packet_id, packet_sha256, reviewer, completed (boolean), reviewed_paths,
+summary, and findings (finding_id: 32 lowercase hex, severity, path,
+description, evidence). Do not rewrite the original output after collection.
+
+A separate adjudicator supplies schema 1, answer_key_sha256, reviewer,
+adjudicator, and observations with case_id, side, packet_id,
+review_output_sha256 (SHA-256 of the original file bytes), target_detected,
+finding_ids and evidence. Positive assertions cite actual finding IDs;
+negative assertions require a completed review of every changed path and an
+explicit reason, not a missing response. Unrelated findings need not be
+classified as a target detection.
+
+Run python -m scripts.independent_review_calibration PREPARED SUBMISSIONS
+ADJUDICATION --expected-key-sha256 RECORDED_DIGEST. The result is descriptive
+and preserves hashes of the original submissions and adjudication. It cannot
+authenticate identities or prove reviewer independence, nor establish an
+acceptance threshold. Missing observations remain incomplete; any mismatched
+evidence is refused. No reviewer is invoked and no approval is posted.
