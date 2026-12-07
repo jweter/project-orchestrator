@@ -162,10 +162,14 @@ class TestBenchmark(unittest.TestCase):
         model, digest = "qwen2.5-coder:7b", "a"*64
         for failure in (None, "old_release", "wrong_digest", "cancelled", "no_done", "unload_failed", "idle_unknown"):
             with self.subTest(failure=failure):
-                pool = RuntimeLeasePool({"resource:ollama": 1})
+                pool = RuntimeLeasePool({"resource:ollama": 1},
+                                        Path(self.tmp.name) / f"leases-{failure}.json")
                 calls = []
                 def generate(client, name, prompt, **kwargs):
                     self.assertEqual(pool.running("resource:ollama"), 1)
+                    row = pool.snapshot()["leases"][0]
+                    receipt = pool.state_path.parent / "benchmark-receipts" / (row["lease_id"] + ".json")
+                    self.assertEqual(json.loads(receipt.read_text())["stage"], "DISPATCHED")
                     self.assertIsNone(kwargs["should_abort"]())
                     calls.append("generate")
                     if failure == "cancelled":
@@ -208,6 +212,15 @@ class TestBenchmark(unittest.TestCase):
                     self.assertEqual(calls, [])
                 if retained:
                     self.assertEqual(pool.snapshot()["leases"][0]["worker_id"], BENCHMARK_WORKER_ID)
+
+    def test_recovery_refuses_unconfirmed_session_and_rechecks_authority(self):
+        from benchmark import recover_benchmark_reservation
+        with patch("benchmark.quiescence_verified", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "Explicit isolated"):
+                recover_benchmark_reservation("a"*32)
+            with patch("benchmark._pinned_lease_contract_verified", return_value=True):
+                with self.assertRaisesRegex(RuntimeError, "RECOVERY_AUTHORITY_UNVERIFIED"):
+                    recover_benchmark_reservation("a"*32, isolated_session_confirmed=True)
 
     @patch("benchmark.local_ollama_proposal", return_value='{"files":{"src/tempo.py":"untrusted"}}')
     @patch("benchmark.verify")

@@ -533,5 +533,104 @@ def test_benchmark_lease_survives_dead_client_and_all_recovery_paths(tmp_path):
     assert pool.reconcile_owned_workers(set(), owner_pid=10) == []
     assert pool.running("resource:ollama") == 1
     assert not pool.release(BENCHMARK_WORKER_ID, "wrong-fence")
-    assert pool.release(BENCHMARK_WORKER_ID, benchmark.lease_id)
-    assert pool.acquire("resource:ollama", "production", owner_pid=20)
+    assert not pool.release(BENCHMARK_WORKER_ID, benchmark.lease_id)
+    with pytest.raises(RuntimeError, match="RECEIPT_UNVERIFIED"):
+        pool.recover_benchmark(benchmark.lease_id, check=lambda: None)
+    assert pool.running("resource:ollama") == 1
+
+@pytest.mark.parametrize("stage", ["PREPARED", "DISPATCHED", "TERMINAL", "missing", "wrong_identity", "malformed"])
+def test_benchmark_recovery_only_on_exact_safe_receipt_and_dead_owner(tmp_path, monkeypatch, stage):
+    from project_orchestrator.runtime_leases import BENCHMARK_WORKER_ID
+    caps = {"resource:ollama": 1}
+    live = {os.getpid(), 20}
+    state = tmp_path / "leases.json"
+    pool = RuntimeLeasePool(caps, state, lambda pid: f"fp:{pid}", lambda pid: pid in live)
+    lease = pool.acquire("resource:ollama", BENCHMARK_WORKER_ID)
+    path = pool._benchmark_record_path(lease)
+    if stage != "missing":
+        pool.prepare_benchmark(lease.lease_id)
+    if stage in {"DISPATCHED", "TERMINAL"}:
+        pool.dispatch_benchmark(lease.lease_id)
+    if stage == "TERMINAL":
+        with monkeypatch.context() as m:
+            def fail():
+                raise OSError("lease store write failed after terminal receipt")
+            m.setattr(pool, "_persist", fail)
+            with pytest.raises(OSError):
+                pool.complete_benchmark(lease.lease_id, terminal_verified=True)
+        assert pool.running("resource:ollama") == 1
+    if stage == "wrong_identity":
+        record = json.loads(path.read_text())
+        record["lease"]["lease_id"] = "0"*32
+        path.write_text(json.dumps(record))
+    elif stage == "malformed":
+        path.write_text("not json")
+    before = state.read_bytes()
+    with pytest.raises(RuntimeError, match="OWNER_NOT_PROVEN_DEAD"):
+        pool.recover_benchmark(lease.lease_id, check=lambda: None)
+    live.remove(os.getpid())
+    pool = RuntimeLeasePool(caps, state, lambda pid: f"fp:{pid}", lambda pid: pid in live)
+    assert pool.recover_benchmark("0"*32, check=lambda: None) is False
+    assert not pool.release(BENCHMARK_WORKER_ID)
+    assert not pool.release(BENCHMARK_WORKER_ID, lease.lease_id)
+    if stage in {"PREPARED", "TERMINAL"}:
+        def revoked():
+            raise RuntimeError("OWNER_REVOKED")
+        with pytest.raises(RuntimeError, match="OWNER_REVOKED"):
+            pool.recover_benchmark(lease.lease_id, check=revoked)
+        assert state.read_bytes() == before
+        assert pool.recover_benchmark(lease.lease_id, check=lambda: None)
+        assert pool.running("resource:ollama") == 0
+        assert path.exists()  # durable evidence retained
+        assert pool.acquire("resource:ollama", "production", owner_pid=20)
+        assert not pool.recover_benchmark(lease.lease_id, check=lambda: None)
+    else:
+        with pytest.raises(RuntimeError, match="TERMINAL_EVIDENCE_REQUIRED|RECEIPT_UNVERIFIED"):
+            pool.recover_benchmark(lease.lease_id, check=lambda: None)
+        assert state.read_bytes() == before
+
+
+def test_benchmark_dispatch_is_durable_and_cannot_be_replayed(tmp_path):
+    from project_orchestrator.runtime_leases import BENCHMARK_WORKER_ID
+    pool = RuntimeLeasePool({"resource:ollama": 1}, tmp_path / "leases.json")
+    lease = pool.acquire("resource:ollama", BENCHMARK_WORKER_ID)
+    pool.prepare_benchmark(lease.lease_id)
+    pool.dispatch_benchmark(lease.lease_id)
+    assert pool._benchmark_record(lease)["stage"] == "DISPATCHED"
+    with pytest.raises(RuntimeError, match="ALREADY_RECORDED"):
+        pool.dispatch_benchmark(lease.lease_id)
+    with pytest.raises(RuntimeError, match="TERMINAL_EVIDENCE_REQUIRED"):
+        pool.complete_benchmark(lease.lease_id)
+    pool.complete_benchmark(lease.lease_id, terminal_verified=True)
+    assert pool._benchmark_record(lease)["stage"] == "TERMINAL"
+    assert pool.running("resource:ollama") == 0
+
+@pytest.mark.parametrize("dispatched", [False, True])
+def test_real_client_exit_preserves_lease_until_proven_safe(tmp_path, dispatched):
+    from pathlib import Path
+    from project_orchestrator.runtime_leases import BENCHMARK_WORKER_ID
+    state = tmp_path / "leases.json"
+    code = (
+        "import os, sys; from pathlib import Path; "
+        "from project_orchestrator.runtime_leases import RuntimeLeasePool, BENCHMARK_WORKER_ID; "
+        "p=RuntimeLeasePool({'resource:ollama':1},Path(sys.argv[1])); "
+        "lease=p.acquire('resource:ollama',BENCHMARK_WORKER_ID); "
+        "p.prepare_benchmark(lease.lease_id); "
+        + ("p.dispatch_benchmark(lease.lease_id); " if dispatched else "")
+        + "os._exit(7)"
+    )
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(Path(__file__).resolve().parents[1] / "src"), env.get("PYTHONPATH", "")])
+    result = subprocess.run([sys.executable, "-c", code, str(state)], env=env, timeout=20, capture_output=True)
+    assert result.returncode == 7, result.stderr
+    pool = RuntimeLeasePool({"resource:ollama": 1}, state)
+    row = pool.snapshot()["leases"][0]
+    assert row["worker_id"] == BENCHMARK_WORKER_ID
+    assert pool.recover_stale() == []
+    if dispatched:
+        with pytest.raises(RuntimeError, match="TERMINAL_EVIDENCE_REQUIRED"):
+            pool.recover_benchmark(row["lease_id"], check=lambda: None)
+        assert pool.running("resource:ollama") == 1
+    else:
+        assert pool.recover_benchmark(row["lease_id"], check=lambda: None)
+        assert pool.running("resource:ollama") == 0

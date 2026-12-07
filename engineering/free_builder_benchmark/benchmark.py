@@ -135,7 +135,7 @@ def live_supervisor() -> bool:
         return True  # missing, malformed, inaccessible or unknown is not stopped
 
 
-def quiescence_verified(lease_id: str | None = None) -> bool:
+def quiescence_verified(lease_id: str | None = None, *, recovering: bool = False) -> bool:
     """Read the existing authority and lease records; never issue grants."""
     if live_supervisor():
         return False
@@ -154,7 +154,8 @@ def quiescence_verified(lease_id: str | None = None) -> bool:
         owned = (isinstance(leases, list) and len(leases) == 1
                  and isinstance(leases[0], dict) and leases[0].get("worker_id") == BENCHMARK_WORKER_ID
                  and leases[0].get("runtime_id") == "resource:ollama"
-                 and leases[0].get("lease_id") == lease_id and leases[0].get("owner_pid") == os.getpid())
+                 and leases[0].get("lease_id") == lease_id
+                 and (recovering or leases[0].get("owner_pid") == os.getpid()))
         return (pool.get("schema_version") == 2 and (leases == [] if lease_id is None else owned)
                 and isinstance(running, dict) and isinstance(capacities, dict)
                 and {"resource:ollama", "native-windows", "laptop-actor", "resource:unreal"} <= set(capacities)
@@ -358,6 +359,7 @@ def local_ollama_proposal(model: str, *, isolated_session_confirmed: bool = Fals
             check()
             if name != model or _model_digest(self, model) != model_digest:
                 raise RuntimeError("BENCHMARK_MODEL_IDENTITY_CHANGED")
+            pool.dispatch_benchmark(lease.lease_id)
             dispatched = True
             reply = super().generate(name, prompt, **kwargs)
             terminal = reply.get("done") is True and reply.get("model") == model
@@ -371,6 +373,7 @@ def local_ollama_proposal(model: str, *, isolated_session_confirmed: bool = Fals
             return unloaded
 
     try:
+        pool.prepare_benchmark(lease.lease_id)
         check()
         client = Client(host="127.0.0.1", port=11434)
         if client.loaded() != [] or _model_digest(client, model) != model_digest:
@@ -388,11 +391,24 @@ def local_ollama_proposal(model: str, *, isolated_session_confirmed: bool = Fals
         # A cancelled or lost HTTP response is not server completion proof.
         # The durable protected lease survives client exit in the new release.
         if not dispatched or safe_to_release:
-            if not pool.release(BENCHMARK_WORKER_ID, lease.lease_id):
-                raise RuntimeError("BENCHMARK_LEASE_RELEASE_UNCONFIRMED")
+            pool.complete_benchmark(lease.lease_id, terminal_verified=safe_to_release)
         else:
             print("BENCHMARK_RECONCILIATION_REQUIRED: retained exact resource lease", file=sys.stderr)
 
+
+
+def recover_benchmark_reservation(lease_id: str, *, isolated_session_confirmed: bool = False) -> bool:
+    """Never contact, stop or restart Ollama during lease reconciliation."""
+    if not isolated_session_confirmed or not re.fullmatch(r"[0-9a-f]{32}", lease_id):
+        raise RuntimeError("Explicit isolated session and exact benchmark lease ID required")
+    from project_orchestrator.iron_god_canon_lane import default_lease_pool
+
+    def check() -> None:
+        if not _pinned_lease_contract_verified() or not quiescence_verified(lease_id, recovering=True):
+            raise RuntimeError("BENCHMARK_RECOVERY_AUTHORITY_UNVERIFIED")
+
+    check()
+    return default_lease_pool().recover_benchmark(lease_id, check=check)
 
 
 def candidate_executable(name: str, command: str) -> str | None:
@@ -417,9 +433,10 @@ def candidate_executable(name: str, command: str) -> str | None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "command", choices=["inventory", "prepare", "verify", "apply", "local-patch"]
+        "command", choices=["inventory", "prepare", "verify", "apply", "local-patch", "recover-reservation"]
     )
     parser.add_argument("--workspace", type=Path)
+    parser.add_argument("--lease-id", help="Exact protected benchmark reservation generation")
     parser.add_argument("--proposal", type=Path)
     parser.add_argument("--model", default="qwen2.5-coder:7b")
     parser.add_argument("--model-digest", help="Exact installed model SHA-256 digest")
@@ -447,6 +464,13 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 0
+    if args.command == "recover-reservation":
+        if not args.lease_id:
+            parser.error("--lease-id is required")
+        recovered = recover_benchmark_reservation(args.lease_id,
+                                                  isolated_session_confirmed=args.isolated_session_confirmed)
+        print("RESERVATION_RECOVERED" if recovered else "RESERVATION_GENERATION_NOT_FOUND")
+        return 0 if recovered else 2
     if args.workspace is None:
         parser.error("--workspace is required")
     if args.command == "prepare":

@@ -1,7 +1,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
-import json, os, time, uuid
+import json, os, re, time, uuid
 from contextlib import contextmanager
 
 # An HTTP client dying does not prove its server-side inference ended.
@@ -257,6 +257,8 @@ class RuntimeLeasePool:
             if self.state_path:
                 self._reload()
             self._recover_stale_locked()
+            if worker_id == BENCHMARK_WORKER_ID and runtime_id != "resource:ollama":
+                raise RuntimeError("RUNTIME_BENCHMARK_RESOURCE_INVALID")
             if runtime_id not in self._capacities:
                 raise RuntimeError(f"RUNTIME_CAPACITY_UNKNOWN:{runtime_id}")
             if worker_id in self._leases:
@@ -281,7 +283,7 @@ class RuntimeLeasePool:
         generation are committed together; a rejected admission preserves
         the durable lease state. This grants capacity, not execution scope.
         """
-        if not worker_id or ":resource:" in worker_id or runtime_id.startswith("resource:"):
+        if not worker_id or worker_id == BENCHMARK_WORKER_ID or ":resource:" in worker_id or runtime_id.startswith("resource:"):
             raise RuntimeError("RUNTIME_WORKER_IDENTITY_INVALID")
         if len(set(resources)) != len(resources):
             raise RuntimeError("RUNTIME_RESOURCE_DUPLICATE")
@@ -349,6 +351,105 @@ class RuntimeLeasePool:
             self._leases[worker_id]=renewed; self._persist()
             return renewed
 
+    def _benchmark_record_path(self, lease: RuntimeLease) -> Path:
+        if (self.state_path is None or lease.worker_id != BENCHMARK_WORKER_ID
+                or lease.runtime_id != "resource:ollama"
+                or not re.fullmatch(r"[0-9a-f]{32}", lease.lease_id)):
+            raise RuntimeError("RUNTIME_BENCHMARK_DURABLE_FENCE_REQUIRED")
+        return self.state_path.parent / "benchmark-receipts" / f"{lease.lease_id}.json"
+
+    def _benchmark_record(self, lease: RuntimeLease) -> dict:
+        try:
+            record = json.loads(self._benchmark_record_path(lease).read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError) as exc:
+            raise RuntimeError("RUNTIME_BENCHMARK_RECEIPT_UNVERIFIED") from exc
+        if (not isinstance(record, dict) or record.get("schema_version") != 1
+                or record.get("lease") != lease.__dict__
+                or not isinstance(record.get("stage"), str)
+                or record["stage"] not in {"PREPARED", "DISPATCHED", "TERMINAL"}):
+            raise RuntimeError("RUNTIME_BENCHMARK_RECEIPT_UNVERIFIED")
+        return record
+
+    def _benchmark_live(self, lease_id: str) -> RuntimeLease:
+        lease = self._leases.get(BENCHMARK_WORKER_ID)
+        if (lease is None or lease.lease_id != lease_id or lease.owner_pid != os.getpid()
+                or self._pid_alive(lease.owner_pid) is not True
+                or self._fingerprint(lease.owner_pid) != lease.owner_fingerprint):
+            raise RuntimeError("RUNTIME_BENCHMARK_FENCE_REJECTED")
+        self._benchmark_record_path(lease)
+        return lease
+
+    def _write_benchmark_record(self, lease: RuntimeLease, stage: str) -> None:
+        from .state_io import atomic_json
+
+        atomic_json(self._benchmark_record_path(lease), {
+            "schema_version": 1, "lease": lease.__dict__, "stage": stage,
+        })
+
+    def prepare_benchmark(self, lease_id: str) -> None:
+        """Record no dispatch before any network request can be issued."""
+        with self._locked():
+            self._reload()
+            lease = self._benchmark_live(lease_id)
+            if self._benchmark_record_path(lease).exists():
+                raise RuntimeError("RUNTIME_BENCHMARK_RECEIPT_ALREADY_EXISTS")
+            self._write_benchmark_record(lease, "PREPARED")
+
+    def dispatch_benchmark(self, lease_id: str) -> None:
+        """Durably mark the point beyond which a response may be lost."""
+        with self._locked():
+            self._reload()
+            lease = self._benchmark_live(lease_id)
+            if self._benchmark_record(lease)["stage"] != "PREPARED":
+                raise RuntimeError("RUNTIME_BENCHMARK_DISPATCH_ALREADY_RECORDED")
+            self._write_benchmark_record(lease, "DISPATCHED")
+
+    def _release_benchmark_locked(self) -> None:
+        previous = self._leases.copy()
+        del self._leases[BENCHMARK_WORKER_ID]
+        try:
+            self._persist()
+        except Exception:
+            self._leases = previous
+            raise
+
+    def complete_benchmark(self, lease_id: str, *, terminal_verified: bool = False) -> None:
+        """Only the live owner can settle its dispatch, after caller verifies server termination.
+
+        Write the terminal receipt before releasing; a crash between writes
+        can then be recovered without replaying a request or guessing from PID.
+        """
+        with self._locked():
+            self._reload()
+            lease = self._benchmark_live(lease_id)
+            stage = self._benchmark_record(lease)["stage"]
+            if stage == "DISPATCHED" and terminal_verified is True:
+                self._write_benchmark_record(lease, "TERMINAL")
+            elif stage != "PREPARED":
+                raise RuntimeError("RUNTIME_BENCHMARK_TERMINAL_EVIDENCE_REQUIRED")
+            self._release_benchmark_locked()
+
+    def recover_benchmark(self, lease_id: str, *, check) -> bool:
+        """Explicit recovery in an owner-held session; never infer idle from PID.
+
+        The caller checks isolation and matching installed contract under this
+        same transaction lock. Only a durable pre-dispatch or terminal receipt
+        plus positive death evidence for the exact client permits release.
+        """
+        with self._locked():
+            self._reload()
+            lease = self._leases.get(BENCHMARK_WORKER_ID)
+            if lease is None or lease.lease_id != lease_id:
+                return False
+            if not _proven_stale_owner(lease.owner_pid, lease.owner_fingerprint,
+                                       self._pid_alive, self._fingerprint):
+                raise RuntimeError("RUNTIME_BENCHMARK_OWNER_NOT_PROVEN_DEAD")
+            if self._benchmark_record(lease)["stage"] not in {"PREPARED", "TERMINAL"}:
+                raise RuntimeError("RUNTIME_BENCHMARK_TERMINAL_EVIDENCE_REQUIRED")
+            check()
+            self._release_benchmark_locked()
+            return True
+
     def release(self,worker_id:str,lease_id:str|None=None)->bool:
         """Release only the generation the caller actually owns.
 
@@ -360,6 +461,8 @@ class RuntimeLeasePool:
             if self.state_path:
                 self._reload()
             current=self._leases.get(worker_id)
+            if worker_id == BENCHMARK_WORKER_ID:
+                return False  # only the explicit evidence-bound methods may release it
             if current is None or (lease_id is not None and current.lease_id!=lease_id):
                 return False
             del self._leases[worker_id]
