@@ -474,3 +474,36 @@ def test_environment_exhausted_child_is_named_without_releasing_parent():
     assert row["status"] == "WAITING"
     assert row["blocker"]["code"] == "DECOMPOSITION_ENVIRONMENT_EXHAUSTED"
     assert row["evidence"]["environment_exhausted_children"] == ["RM-a-t1-r2"]
+
+@pytest.mark.parametrize("category,outcome", [
+    ("INVALID_ADMITTED_PLAN", "FAIL: BACKLOG_SLICE_INVALID: PLAN_EXAMPLES_INSUFFICIENT: 9 usable"),
+    ("NATIVE_PREFLIGHT_FAILED", "FAIL: canonical preflight failed"),
+])
+def test_trace_uses_scheduler_engineering_verdict_and_exact_packets_across_revisions(category, outcome):
+    req = request("RM-local-r1", level=1, builder="LOCAL", acceptance_examples=EXAMPLES_OK)
+    rows = {"RM-local": {"packets": ["old", "p1"], "outcome": outcome},
+            "RM-local-r1": {"packets": ["p2"], "attempts": 1, "outcome": outcome}}
+    row = run(req, context=ctx(backlog=rows))
+    assert row["blocker"]["code"] == "ENGINEERING_RECOVERY_REQUIRED"
+    assert row["evidence"] == {"failure_class": category, "distinct_failed_packets": 2,
+                               "lineage": "RM-local", "evidence_packets": ["p1", "p2"],
+                               "retry_authorized": False}
+    rows["RM-local-r1"]["outcome"] = "DISPATCHED"
+    assert run(req, context=ctx(backlog=rows, active_local=req["id"]))["status"] == "PROGRESSING"
+    rows["RM-local-r1"]["outcome"] = outcome
+    rows["RM-local-r1"]["packets"] = ["p1"]
+    assert run(req, context=ctx(backlog=rows))["blocker"]["code"] != "ENGINEERING_RECOVERY_REQUIRED"
+
+
+def test_engineering_held_child_keeps_parent_and_independent_sibling_visible():
+    parent = request()
+    evidence = [{"id": "RM-a-t1", "failure_class": "NATIVE_PREFLIGHT_FAILED",
+                 "distinct_failed_packets": 2, "evidence_packets": ["p1", "p2"]}]
+    row = run(parent, context=ctx(plans={"RM-a": "ACTIVE"}, engineering_children={"RM-a": evidence}))
+    assert row["blocker"]["code"] == "DECOMPOSITION_ENGINEERING_RECOVERY_REQUIRED"
+    assert row["evidence"]["engineering_recovery_children"] == evidence
+    assert row["evidence"]["retry_authorized"] is False
+    sibling = request("RM-a-t2", level=1, builder="LOCAL", parent="RM-a")
+    row = run(parent, context=ctx(plans={"RM-a": "ACTIVE"}, engineering_children={"RM-a": evidence},
+                                 requests=[parent, sibling]))
+    assert row["status"] == "PROGRESSING" and row["evidence"]["children"] == 1

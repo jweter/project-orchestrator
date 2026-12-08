@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from . import iron_god_backlog as backlog
 from . import iron_god_roadmap_refill as refill
 from . import iron_god_task_decomposer as decomposer
 from . import iron_god_local_drafter as drafter
@@ -65,6 +66,8 @@ BLOCKERS = {
     "LOCAL_BUILD_QUEUED": "This slice has an admitted draft but no verified live product worker.",
     "DECOMPOSITION_CHILDREN_UNOBSERVED": "The plan is recorded as active, but no current child requests are visible. Reconcile the plan before claiming progress.",
     "LOCAL_BUILD_EXHAUSTED": "The local builder spent every allowed attempt on this slice.",
+    "ENGINEERING_RECOVERY_REQUIRED": "Repeated failures of an engineering category hold this slice across revisions. Diagnose the cited packets and verify changed evidence before re-admission; no retry or paid offload is authorized.",
+    "DECOMPOSITION_ENGINEERING_RECOVERY_REQUIRED": "An active decomposition owns a child held for engineering recovery. Preserve the parent, diagnose the cited child, and do not retry or offload it automatically.",
     "LOCAL_NEEDS_DRAFT": "Routed to the local builder, but it cannot start: a Level 1 slice needs at least two independently authored acceptance examples and a Level 2 slice needs a complete directed edit. Until a stronger agent supplies them in the graph or as a draft, no builder will take it.",
     "REPOSITORY_HEAD_MOVED": "The repository moved on since this request was derived; it is being re-derived.",
     "UNEXPLAINED_NO_PROGRESS": "Nothing has moved for a long time and no known rule explains it. The evidence is attached so it can be diagnosed.",
@@ -194,10 +197,12 @@ def gather(lane_root: Path, *, now: float | None = None) -> dict[str, Any]:
     # exhausted environmental attempts. Reuse the same child status predicate
     # that settlement uses, not a second interpretation of retry counts.
     environment_children = {}
+    engineering_children = {}
     for plan in decomposer.load_plans(root):
         if plan.get("status") != "ACTIVE":
             continue
         exhausted = []
+        engineering = []
         for sub in plan["subtasks"]:
             if not isinstance(sub, dict) or not isinstance(sub.get("key"), str):
                 continue
@@ -205,13 +210,24 @@ def gather(lane_root: Path, *, now: float | None = None) -> dict[str, Any]:
                 f"{plan['parent_id']}-{sub['key']}", items, backlog_state)
             if status == "ENVIRONMENT_EXHAUSTED":
                 exhausted.append(ident)
+            elif status == "ENGINEERING_RECOVERY_REQUIRED":
+                verdict = backlog.engineering_recovery_required(backlog_state, ident)
+                if verdict:
+                    category, count = verdict
+                    engineering.append({"id": ident, "failure_class": category,
+                                        "distinct_failed_packets": count,
+                                        "evidence_packets": list(backlog.engineering_failure_evidence(
+                                            backlog_state, ident)[category])})
         if exhausted:
             environment_children[plan["parent_id"]] = exhausted
+        if engineering:
+            engineering_children[plan["parent_id"]] = engineering
     return {"requests": requests, "superseded": superseded, "jobs": jobs, "plans": plans, "events": events,
             "dispatched": dispatched, "capable_spent": capable_builder.spent_request_ids(root),
             "unverified_dispatches": unverified_dispatches, "pending_prs": pending_prs, "merged_prs": merged_prs,
             "draft_jobs": draft_jobs, "draft_spent": draft_spent, "draft_kinds": draft_kinds,
-            "environment_children": environment_children, "active_local": active_local,
+            "environment_children": environment_children, "engineering_children": engineering_children,
+            "active_local": active_local,
             "godot_jobs": godot_jobs, "godot_live": godot_live, "godot_merged": godot_lane.merged_request_ids(root),
             "backlog": backlog_state.get("items", {}) if isinstance(backlog_state, dict) else {}}
 
@@ -345,6 +361,18 @@ def classify(request: dict[str, Any], ctx: dict[str, Any], *, now: float, free_g
         if ctx.get("active_local") == rid:
             row.update(status="PROGRESSING", evidence={"worker_liveness": "ALIVE"})
             return row
+        canonical_state = {"items": ctx["backlog"]}
+        if (state.get("outcome") not in backlog.IN_FLIGHT
+                and state.get("outcome") != "MERGED"
+                and not str(state.get("outcome") or "").startswith(backlog.EXTERNAL)):
+            engineering = backlog.engineering_recovery_required(canonical_state, rid)
+            if engineering:
+                category, count = engineering
+                return block("ENGINEERING_RECOVERY_REQUIRED", "LOCAL_BUILD",
+                             failure_class=category, distinct_failed_packets=count,
+                             lineage=backlog.lineage_base(rid),
+                             evidence_packets=list(backlog.engineering_failure_evidence(
+                                 canonical_state, rid)[category]), retry_authorized=False)
         if int(state.get("attempts", 0) or 0) >= 3 or last_kind == "EXHAUSTED":
             return block("LOCAL_BUILD_EXHAUSTED", "LOCAL_BUILD", attempts=state.get("attempts"), outcome=str(state.get("outcome"))[:200])
         if rid in ctx["backlog"] or any(e.get("kind") == "ADMITTED" for e in events):
@@ -386,6 +414,11 @@ def classify(request: dict[str, Any], ctx: dict[str, Any], *, now: float, free_g
             children = [c for c in ctx["requests"] if str(c.get("parent") or c.get("parent_id") or "") == rid]
             row["evidence"] = {"children": len(children)}
             if plan_status != "DONE" and not children:
+                engineering = ctx.get("engineering_children", {}).get(rid, [])
+                if engineering:
+                    return block("DECOMPOSITION_ENGINEERING_RECOVERY_REQUIRED", "DECOMPOSED", "WAITING",
+                                 children=0, engineering_recovery_children=engineering,
+                                 retry_authorized=False)
                 exhausted = ctx.get("environment_children", {}).get(rid, [])
                 if exhausted:
                     return block("DECOMPOSITION_ENVIRONMENT_EXHAUSTED", "DECOMPOSED", "WAITING",
