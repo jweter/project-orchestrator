@@ -528,7 +528,7 @@ def engineering_failure_category(outcome: object) -> str | None:
     return None
 
 
-def engineering_recovery_required(state: dict[str, Any], item_id: str) -> tuple[str, int] | None:
+def engineering_failure_evidence(state: dict[str, Any], item_id: str) -> dict[str, tuple[str, ...]]:
     """Bound repeated engineering failures across reauthorings, not just one item.
 
     Count unique packet identities. Legacy rows prove only their latest recorded
@@ -554,7 +554,12 @@ def engineering_recovery_required(state: dict[str, Any], item_id: str) -> tuple[
                     if "engineering_failure_packets" not in row else None)
         if category and packets and isinstance(packets[-1], str) and packets[-1]:
             categories.setdefault(category, set()).add(packets[-1])
-    for category, packets in sorted(categories.items()):
+    return {category: tuple(sorted(packets)) for category, packets in sorted(categories.items())}
+
+
+def engineering_recovery_required(state: dict[str, Any], item_id: str) -> tuple[str, int] | None:
+    """The single scheduler verdict, derived from the same packet evidence as diagnostics."""
+    for category, packets in engineering_failure_evidence(state, item_id).items():
         if len(packets) >= ENGINEERING_FAILURE_CAP:
             return category, len(packets)
     return None

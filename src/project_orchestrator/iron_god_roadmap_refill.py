@@ -360,7 +360,9 @@ def derive(repository: str, head: str, payload: dict[str, Any], source: str, *, 
             result["direction_required"].append({
                 "capability": capability_id, "slice": chosen["slice_id"], "id": expected,
                 "reason": "ENGINEERING_RECOVERY_REQUIRED",
-                "evidence": {"failure_class": category, "distinct_failed_packets": count},
+                "evidence": {"failure_class": category, "distinct_failed_packets": count,
+                             "evidence_packets": list(backlog.engineering_failure_evidence(
+                                 state, expected)[category])},
                 "question": f"Diagnose {category} for {chosen['slice_id']} and verify corrected evidence before re-admission. "
                             "Do not reset attempts or offload this failure automatically.",
             })
