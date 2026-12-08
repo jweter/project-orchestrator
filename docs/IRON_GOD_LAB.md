@@ -1,0 +1,51 @@
+# Iron God Lab: Windows qualification environment
+
+Lab 0.1 uses the existing engine and tests, not a competing scheduler.
+Requires VirtualBox 7.2, verified official Windows 11 ISO and a
+destination with 120 GiB free (100 GiB dynamic disk plus reserve).
+External SSD recommended. Verify compatibility with the active Windows
+hypervisor. Never disable host security or reboot unattended.
+
+Host commands, from an authorized clean checkout:
+
+    python scripts/iron_god_lab.py plan --folder E:/Lab --iso E:/Windows11.iso
+    python scripts/iron_god_lab.py create --folder E:/Lab --iso E:/Windows11.iso --iso-sha256 <official-sha256> --vbox "C:/Program Files/Oracle/VirtualBox/VBoxManage.exe"
+
+Plan is read-only. Create provisions a powered-off VM, refuses existing names
+and paths, and does not automatically delete partial creations. Inspect all
+isolation settings before boot, including secure boot, network, clipboard,
+USB and shared folders. Install Windows using licensed or evaluation media
+and supported setup. If connectivity is required, stop and plan restricted
+setup before enabling it. Never attach production disks or profiles.
+
+    python scripts/iron_god_lab.py export --revision <40-char-commit> --output E:/Lab/engine.zip
+
+Review tracked archive contents for secrets before transfer. Verify digest.
+Transfer source, verified offline Python 3.12 and dev wheels via read-only
+media. In guest extract into fresh directory, create a guest-local venv and
+install offline from wheelhouse. Run targeted engine tests then full suite
+with isolated temp directory. No production install scripts, credentials,
+state databases, release pins, runtime leases or scheduled tasks. Record
+guest OS, source commit, dependencies and tests. Take powered-off clean
+snapshot after verified installation. Monitor host free space. Never run
+production and lab inference simultaneously on the 16 GB host.
+
+Lab 0.1 is complete only after actual guest boot and isolation checks,
+engine installation and tests inside guest. Host mocked provisioning tests
+are not guest verification. Lab 0.2 uses deterministic tests and disposable
+local Git repositories. Later phases qualify local Ollama and authorized
+test repository delivery, then deliberate failures. No production credit.
+
+The guest bootstrap is available as scripts/iron_god_lab_guest.py. Copy it
+from reviewed source onto read-only media. After installing Python and Git,
+prepare a reviewed hash-locked dependency file and its offline wheelhouse
+(including build tools and dev requirements). Run the bootstrap inside the
+offline VirtualBox guest only, with absolute paths:
+
+    python iron_god_lab_guest.py --source D:/engine.zip --source-sha256 <archive-sha> --wheelhouse D:/wheels --requirements D:/requirements.lock --requirements-sha256 <lock-sha> --dest C:/IronGodLab
+
+It refuses non-Windows or non-VirtualBox guests and active network adapters,
+requires verified input hashes and a new destination, installs into a local
+venv and runs selected smoke tests. It does not start a supervisor or
+perform a full-suite or actual-delivery qualification. Guest detection is
+a guardrail, not a security boundary; inspect hypervisor isolation first.
