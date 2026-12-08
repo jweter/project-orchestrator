@@ -3339,3 +3339,80 @@ def test_false_ci_block_recovers_only_exact_scoped_review_repair(compact_env, fa
     assert pl.recover_review_observation(lane, github, pid, blocked) is (fault is None)
     assert blocked["state"] == ("REPAIR_PENDING" if fault is None else "BLOCKED")
     assert not github.merged and not github.resolved
+
+def mve_env(env):
+    target = backlog_item("MVE-1", REPOS[1])
+    backlog_env(env, [backlog_item("OTHER", REPOS[0]), target,
+                      backlog_item("OTHER-SAME-REPO", REPOS[1])])
+    config = env.policy["portfolio_rotation"]
+    config["merge"] = "auto"
+    config["roadmap_refill"] = True
+    config["mve_target"] = {"repository": REPOS[1], "item_id": "MVE-1",
+                            "base_sha": git(env.remotes[REPOS[1]], "rev-parse", "main")}
+    return config["mve_target"]
+
+
+@pytest.mark.parametrize("preflight_ok", [True, False])
+def test_mve_one_exact_task_and_no_retry_or_fallback(env, monkeypatch, preflight_ok):
+    target = mve_env(env)
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("MVE must not start roadmap planning")
+    monkeypatch.setattr(pl, "refill_from_roadmaps", forbidden)
+    runner = Runner(plan=never_plans, preflight_ok=preflight_ok)
+    github = FakeGitHub(("pass",))
+    first = step(env, runner, github)
+    assert first["status"] == "DISPATCHED", first
+    assert first["backlog_item"] == target["item_id"]
+    assert first["repository"] == target["repository"]
+    second = step(env, runner, github)
+    if preflight_ok:
+        assert second["status"] == "ACCEPTED_LOCAL", second
+        step(env, runner, github)
+        step(env, runner, github)
+        assert len(github.merged) == 1
+    else:
+        assert not github.merged
+    for _ in range(2):
+        assert step(env, runner, github)["status"] == "MVE_ATTEMPT_ALREADY_RECORDED"
+    assert runner.spawned == 1
+    state = backlog_mod.load_state(pl.ProductLane(env.state).root)["items"]
+    assert "OTHER" not in state and "OTHER-SAME-REPO" not in state
+
+
+def test_mve_exact_base_change_never_launches(env):
+    target = mve_env(env)
+    target["base_sha"] = "b"*40
+    runner = Runner(plan=never_plans)
+    result = step(env, runner)
+    assert result["status"] == "MVE_TARGET_BASE_CHANGED", result
+    assert runner.spawned == 0
+    assert not env.pool.snapshot()["leases"]
+
+
+def test_mve_unapproved_or_missing_target_never_falls_back(env):
+    target = mve_env(env)
+    target["item_id"] = "MISSING"
+    runner = Runner()
+    assert step(env, runner)["status"] == "MVE_APPROVED_LEVEL_ONE_TARGET_UNAVAILABLE"
+    assert runner.spawned == 0
+
+
+def test_mve_invalid_configuration_fails_closed(env):
+    mve_env(env)
+    env.policy["portfolio_rotation"]["mve_target"] = None
+    runner = Runner()
+    assert step(env, runner)["status"] == "MVE_TARGET_OR_HISTORY_UNVERIFIED"
+    assert runner.spawned == 0
+
+def test_mve_transport_history_prevents_retry_even_if_backlog_row_missing(env):
+    target = mve_env(env)
+    runner = Runner(plan=never_plans, preflight_ok=False)
+    first = step(env, runner)
+    assert first["status"] == "DISPATCHED"
+    step(env, runner)
+    lane = pl.ProductLane(env.state)
+    state = backlog_mod.load_state(lane.root)
+    state["items"].pop(target["item_id"])
+    pl.atomic_json(backlog_mod.state_path(lane.root), state)
+    assert step(env, runner)["status"] == "MVE_ATTEMPT_ALREADY_RECORDED"
+    assert runner.spawned == 1
