@@ -44,7 +44,10 @@ from typing import Any, Callable
 from .iron_god_local_model import OllamaClient, bare_name, installed_ollama, is_memory_wait, require_installed_model
 from . import iron_god_roadmap_refill as refill
 from .state_io import atomic_json
-from .iron_god_example_literals import validate_example_argument
+from .iron_god_example_literals import (
+    MAX_DISTINCT_BUILD_EXAMPLES, MIN_DISTINCT_BUILD_EXAMPLES, literal_identity,
+    parse_example_call, validate_call_binding,
+)
 
 JOBS = "draft-jobs"
 RESULTS = "draft-results"
@@ -276,40 +279,45 @@ def _parsed_roadmap_examples(request: dict[str, Any]) -> tuple[list[dict[str, An
     usable: list[dict[str, Any]] = []
     actual_names: set[str] = set()
     has_template = False
+    seen: dict[str, str] = {}
     for example in examples:
         if not isinstance(example, dict) or "expected" not in example or not str(example.get("why", "")).strip():
-            continue
+            return [], None
         call = str(example.get("call", "")).strip()
         templated = call.startswith("{fn}(")
         expression = "planned_function" + call[4:] if templated else call
         try:
-            tree = ast.parse(expression, mode="eval").body
-            if not (isinstance(tree, ast.Call) and isinstance(tree.func, ast.Name)):
-                continue
+            tree = parse_example_call(expression)
             name = tree.func.id
-            if not templated and name.startswith("_"):
-                continue  # the worker rejects private function names
-            if any(k.arg is None for k in tree.keywords):
-                continue
-            for arg in [*tree.args, *(k.value for k in tree.keywords)]:
-                validate_example_argument(arg, function_name=name)
-            ast.literal_eval(repr(example["expected"]))
-        except (SyntaxError, ValueError):
-            continue
+            expected = repr(example["expected"])
+            ast.literal_eval(expected)
+            key = literal_identity(expression)
+            oracle = literal_identity(expected)
+        except (SyntaxError, ValueError, AttributeError):
+            return [], None
         has_template |= templated
         if not templated:
             actual_names.add(name)
+        if key in seen:
+            if seen[key] != oracle:
+                return [], None
+            # Named contracts already require every row to be distinct.
+            if not templated:
+                return [], None
+            continue
+        seen[key] = oracle
         normalized = call if templated else "{fn}" + call[len(name):]
         usable.append({
             "call": normalized, "expected": example["expected"],
             "why": " ".join(str(example["why"]).split()),
         })
+    if len(usable) > MAX_DISTINCT_BUILD_EXAMPLES:
+        return [], None
     if actual_names:
         decomposition = request.get("decomposition") or {}
         self_authored = isinstance(decomposition, dict) and decomposition.get("oracle") == "SELF_AUTHORED"
         if (len(actual_names) != 1 or has_template or len(usable) != len(examples)
-                or len(usable) < 3 or len({row["call"] for row in usable}) != len(usable)
-                or self_authored):
+                or len(usable) < MIN_DISTINCT_BUILD_EXAMPLES or self_authored):
             return [], None
         return usable, next(iter(actual_names))
     return usable, None
@@ -424,20 +432,20 @@ def plan_to_draft(request: dict[str, Any], raw: dict[str, Any], validated: dict[
     pinned_name = owner_function_name(request)
     if pinned_name is not None and name != pinned_name:
         raise ContradictsRoadmap(f"OWNER_FUNCTION_NAME_MISMATCH: expected {pinned_name}, got {name}")
-    def identity(call: str) -> str:
-        return ast.dump(ast.parse(call.strip(), mode="eval").body, include_attributes=False)
-
     def oracle(value: Any) -> str:
-        return ast.dump(ast.parse(repr(value), mode="eval").body, include_attributes=False)
+        return literal_identity(repr(value))
 
+    owner_examples = roadmap_examples(request)
+    if not owner_examples:
+        raise ContradictsRoadmap("OWNER_EXAMPLES_INVALID_OR_CONTRADICTORY")
     given = {}
-    for example in roadmap_examples(request):
+    for example in owner_examples:
         call = example["call"].replace("{fn}", name, 1)
-        key = identity(call)
+        key = literal_identity(call)
         if key in given and oracle(given[key]["expected"]) != oracle(example["expected"]):
             raise ContradictsRoadmap("OWNER_EXAMPLES_CONTRADICTORY")
         given.setdefault(key, {**example, "call": call})
-    usable = {identity(str(e["call"])) for e in validated["examples"]}
+    usable = {literal_identity(str(e["call"])) for e in validated["examples"]}
     own = []
     seen = set(given)
     misread = False
@@ -446,7 +454,7 @@ def plan_to_draft(request: dict[str, Any], raw: dict[str, Any], validated: dict[
             continue
         call = str(e["call"]).strip()
         try:
-            key = identity(call)
+            key = literal_identity(call)
         except (SyntaxError, ValueError):
             continue
         if key not in usable:
@@ -469,8 +477,15 @@ def plan_to_draft(request: dict[str, Any], raw: dict[str, Any], validated: dict[
     # Never truncate owner acceptance. A genuinely oversized combined
     # contract is rejected at drafting, not after worker dispatch.
     examples = [*injected, *own]
-    if len(examples) > 8:
+    if len(examples) > MAX_DISTINCT_BUILD_EXAMPLES:
         raise ContradictsRoadmap(f"PLAN_EXAMPLES_EXCEED_BOUND: {len(examples)} distinct")
+    # Owner cases injected after initial model validation must bind too.
+    try:
+        declared = ast.parse(validated["signature"].rstrip(":") + ": ...").body[0].args
+        for example in examples:
+            validate_call_binding(parse_example_call(example["call"], function_name=name), declared)
+    except (AttributeError, IndexError, SyntaxError, ValueError):
+        raise ContradictsRoadmap("PLAN_EXAMPLE_DOES_NOT_MATCH_SIGNATURE") from None
     # When the planner misreads an authoritative example, its criteria are no
     # more trustworthy than its objective or examples. Keep only roadmap-owned
     # acceptance criteria; otherwise a discarded interpretation can still

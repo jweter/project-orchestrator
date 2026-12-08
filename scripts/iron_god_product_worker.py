@@ -46,7 +46,10 @@ from project_orchestrator.iron_god_calibration import remove_tree  # noqa: E402
 from project_orchestrator import iron_god_execution_status as execution_status  # noqa: E402
 from project_orchestrator.iron_god_local_model import ModelCancelled, default_ollama_model  # noqa: E402
 from project_orchestrator.iron_god_temp import temp_dir  # noqa: E402
-from project_orchestrator.iron_god_example_literals import validate_example_argument  # noqa: E402
+from project_orchestrator.iron_god_example_literals import (  # noqa: E402
+    MAX_DISTINCT_BUILD_EXAMPLES, MIN_DISTINCT_BUILD_EXAMPLES, literal_pair,
+    parse_example_call, validate_call_binding,
+)
 from scripts.iron_god_canon_worker import (  # noqa: E402
     _git,
     _now,
@@ -299,8 +302,6 @@ def validate_plan(plan: Any, worktree: Path, base: str, packet: dict[str, Any]) 
         declared = ast.parse(signature.rstrip(":") + ": ...").body[0].args
     except (SyntaxError, IndexError, AttributeError):
         raise PlanRejected("PLAN_SIGNATURE_INVALID") from None
-    params = [a.arg for a in [*declared.posonlyargs, *declared.args, *declared.kwonlyargs]]
-    required = len(declared.posonlyargs) + len(declared.args) - len(declared.defaults)
     objective = " ".join(str(plan.get("objective") or "").split())
     if not 20 <= len(objective) <= 600:
         raise PlanRejected("PLAN_SPEC_INCOMPLETE")
@@ -309,11 +310,7 @@ def validate_plan(plan: Any, worktree: Path, base: str, packet: dict[str, Any]) 
     for item in plan.get("examples") or []:
         try:
             call = str(item["call"]).strip()
-            tree = ast.parse(call, mode="eval").body
-            if not (isinstance(tree, ast.Call) and isinstance(tree.func, ast.Name) and tree.func.id == name):
-                raise ValueError("not a call of the planned function")
-            for arg in [*tree.args, *(k.value for k in tree.keywords)]:
-                validate_example_argument(arg, function_name=name)
+            tree = parse_example_call(call, function_name=name)
             expected = repr(item["expected"])
             ast.literal_eval(expected)
             if not str(item.get("why") or "").strip():
@@ -325,25 +322,20 @@ def validate_plan(plan: Any, worktree: Path, base: str, packet: dict[str, Any]) 
                 raise ValueError("bytes cannot be expressed as JSON plan values")
         except (KeyError, TypeError, ValueError, SyntaxError):
             continue
-        keywords = [k.arg for k in tree.keywords]
-        positional = len(tree.args)
-        bound = set(params[:positional]) | set(keywords)
-        if (any(k not in params for k in keywords) or positional > len(declared.posonlyargs) + len(declared.args)
-                or not set(params[:required]) <= bound):
-            raise PlanRejected(f"PLAN_EXAMPLE_DOES_NOT_MATCH_SIGNATURE: {call[:120]}")
-        # Quote style and insignificant whitespace do not define another
-        # acceptance case. Preserve literal contents and dict insertion order.
-        identity = ast.dump(tree, include_attributes=False)
-        oracle = ast.dump(ast.parse(expected, mode="eval").body, include_attributes=False)
+        try:
+            validate_call_binding(tree, declared)
+        except ValueError:
+            raise PlanRejected(f"PLAN_EXAMPLE_DOES_NOT_MATCH_SIGNATURE: {call[:120]}") from None
+        identity, oracle = literal_pair(call, expected)
         if identity in seen_calls:
             if seen_calls[identity] != oracle:
                 raise PlanRejected(f"PLAN_EXAMPLE_CONTRADICTORY: {call[:120]}")
             continue
         seen_calls[identity] = oracle
         examples.append({"call": call, "expected": expected})
-    if len(examples) < 3:
+    if len(examples) < MIN_DISTINCT_BUILD_EXAMPLES:
         raise PlanRejected(f"PLAN_EXAMPLES_INSUFFICIENT: {len(examples)} usable")
-    if len(examples) > 8:
+    if len(examples) > MAX_DISTINCT_BUILD_EXAMPLES:
         raise PlanRejected(f"PLAN_EXAMPLES_EXCEED_BOUND: {len(examples)} distinct")
     criteria = [f"{e['call']} returns {e['expected']}" for e in examples]
     criteria.append("the module imports only the Python standard library")

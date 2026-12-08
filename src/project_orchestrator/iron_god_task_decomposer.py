@@ -280,39 +280,25 @@ def _example_problems(sub: dict[str, Any]) -> list[str]:
         problems.append(
             f"{key}: at least {MIN_EXAMPLES} usable acceptance examples are required"
         )
-    seen: dict[str, Any] = {}
+    from .iron_god_example_literals import contradictory_example_calls, parse_example_call, validate_call_binding
+
+    problems.extend(f"{key}: contradictory expected values for {call}" for call in contradictory_example_calls(raw))
     for example in usable:
-        if example["call"] in seen and seen[example["call"]] != example["expected"]:
-            problems.append(
-                f"{key}: contradictory expected values for {example['call']}"
-            )
         if drafter._unresolved_placeholder(example["expected"]):
             problems.append(f"{key}: SELF_AUTHORED_ACCEPTANCE_PLACEHOLDER: "
                             "model-proposed exact output contains unresolved placeholder values")
-        seen[example["call"]] = example["expected"]
     try:
         stub = ast.parse(sub["signature"].rstrip() + "\n    ...").body[0]
         arguments = stub.args
     except (SyntaxError, IndexError, AttributeError, KeyError):
         return [*problems, f"{key}: signature is not a valid def line"]
-    positional = [a.arg for a in [*arguments.posonlyargs, *arguments.args]]
-    required = len(positional) - len(arguments.defaults)
-    accepted = {*positional, *(a.arg for a in arguments.kwonlyargs)}
     problems.extend(_io_problems(key, stub, usable))
     for example in usable:
-        call = ast.parse(example["call"].replace("{fn}", "fn", 1), mode="eval").body
-        names = [k.arg for k in call.keywords]
-        if (
-            (len(call.args) > len(positional) and not arguments.vararg)
-            or any(name not in accepted for name in names if name)
-            or (
-                len(call.args) + len([n for n in names if n in positional]) < required
-                and not any(k.arg is None for k in call.keywords)
-            )
-        ):
-            problems.append(
-                f"{key}: {example['call']} does not bind to {sub['signature']}"
-            )
+        try:
+            call = parse_example_call(example["call"].replace("{fn}", "fn", 1))
+            validate_call_binding(call, arguments)
+        except (SyntaxError, ValueError):
+            problems.append(f"{key}: {example['call']} does not bind to {sub['signature']}")
     return problems
 
 
