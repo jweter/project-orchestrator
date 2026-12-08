@@ -72,7 +72,9 @@ BUILDABLE_LEVELS = {1, 2}  # the levels the local product worker can build (meas
 DIRECT_ATTEMPTS = 1  # measured: a repeated directed edit re-emits the same answer; a failure goes back to planning
 AGENT_ID = "iron-god"  # the assignee this engine builds; every other assignee owns its own items
 EXTERNAL_MERGE_REVALIDATION_REQUIRED = "EXTERNAL_MERGE_REVALIDATION_REQUIRED"
-IN_FLIGHT = {"DISPATCHED", "ACCEPTED_LOCAL", "PR_BLOCKED", EXTERNAL_MERGE_REVALIDATION_REQUIRED}
+ENGINEERING_RECOVERY_RESERVED = "ENGINEERING_RECOVERY_RESERVED"
+IN_FLIGHT = {"DISPATCHED", "ACCEPTED_LOCAL", "PR_BLOCKED", EXTERNAL_MERGE_REVALIDATION_REQUIRED,
+             ENGINEERING_RECOVERY_RESERVED}
 EXTERNAL = "COMPLETED_EXTERNALLY"  # verified on main by the worker: approved tests pass and the module changed
 
 
@@ -223,6 +225,12 @@ def _record_item_unlocked(lane_root: Path, item_id: str, *, packet_id: str, outc
     """One attempt's outcome; MERGED marks the item done for dependency and dispatch purposes."""
     state = load_state(lane_root)
     row = state.setdefault("items", {}).setdefault(item_id, {"attempts": 0, "packets": []})
+    recovery = row.get("engineering_recovery_reservation")
+    if isinstance(recovery, dict):
+        if packet_id != recovery.get("packet_id"):
+            return row  # historical outcomes cannot rewrite the reserved recovery turn
+        if outcome == "DISPATCHED" and row.get("outcome") not in {ENGINEERING_RECOVERY_RESERVED, "DISPATCHED"}:
+            return row  # a late launch report cannot replace a terminal handback
     # Accepted outcomes are terminal: late worker reports or scheduling blocks
     # cannot undo a completed item, consume a fresh attempt, or contaminate
     # failed-source evidence. A conflicting late report is flagged once.
@@ -302,6 +310,9 @@ def _record_item_unlocked(lane_root: Path, item_id: str, *, packet_id: str, outc
         if packet_id not in failed:  # replaying one packet is not a second failure
             failed.append(packet_id)
     row.update(outcome=outcome, updated_at_utc=_now())
+    if isinstance(recovery, dict):
+        recovery["stage"] = "DISPATCH_RECORDED" if outcome == "DISPATCHED" else "OUTCOME_RECORDED"
+        recovery["latest_outcome"] = outcome
     if outcome == "MERGED":
         row["merged_at_utc"] = _now()
     atomic_json(state_path(lane_root), state)
@@ -375,6 +386,8 @@ def _record_block_unlocked(lane_root: Path, item_id: str, *, outcome: str) -> di
     """A turn that did not start (e.g. its files are under another developer's open PR): no attempt is used."""
     state = load_state(lane_root)
     row = state.setdefault("items", {}).setdefault(item_id, {"attempts": 0, "packets": []})
+    if "engineering_recovery_reservation" in row:
+        return row  # a scheduling note cannot erase an exact recovery reservation
     # Accepted outcomes are terminal: late worker reports or scheduling blocks
     # cannot undo a completed item or consume a fresh attempt.
     if row.get("outcome") == "MERGED" or str(row.get("outcome", "")).startswith(EXTERNAL):
@@ -578,7 +591,7 @@ def repeated_failed_source(row: dict[str, Any]) -> bool:
 
 
 def exclusion(item: dict[str, Any], state: dict[str, Any], *, items: list[dict[str, Any]], done: set[str],
-              max_level: int) -> tuple[str, str] | None:
+              max_level: int, _plan_recovery: bool = False) -> tuple[str, str] | None:
     """Why ``item`` may not be dispatched now, as (reason code, detail), or None when it may.
 
     This is the single statement of dispatch eligibility: ``next_item`` dispatches exactly the items for which this
@@ -600,12 +613,12 @@ def exclusion(item: dict[str, Any], state: dict[str, Any], *, items: list[dict[s
         return "LEVEL_ABOVE_MEASURED_CAPABILITY", f"level {item['level']} > {max_level}"
     if item["level"] not in BUILDABLE_LEVELS:
         return "LEVEL_NOT_BUILDABLE_LOCALLY", f"level {item['level']}"
-    if outcome not in IN_FLIGHT:
+    if not _plan_recovery and outcome not in IN_FLIGHT:
         engineering = engineering_recovery_required(state, item["id"])
         if engineering:
             category, count = engineering
             return "ENGINEERING_RECOVERY_REQUIRED", f"{category}: {count} distinct failed packets across {lineage_base(item['id'])}"
-    if attempts >= MAX_ITEM_ATTEMPTS:
+    if not _plan_recovery and attempts >= MAX_ITEM_ATTEMPTS:
         # Keep the same hard cap. Environmental exhaustion is not evidence
         # that a stronger model would succeed, and must not feed offload.
         if outcome.startswith("ENVIRONMENT_FAILURE"):
@@ -644,6 +657,30 @@ def exclusion(item: dict[str, Any], state: dict[str, Any], *, items: list[dict[s
     if waiting:
         return "WAITING_ON_DEPENDENCY", ",".join(waiting)
     return None
+
+
+def plan_recovery_exclusion(item: dict[str, Any], state: dict[str, Any], *,
+                            items: list[dict[str, Any]], max_level: int) -> tuple[str, str] | None:
+    """Potential one-shot plan recovery, never normal eligibility or a grant.
+
+    Only the invalid-plan and ordinary attempt caps may be bypassed by the
+    separate, verified reservation transaction. All other gates still apply.
+    """
+    ident = item["id"]
+    lineage = lineage_base(ident)
+    rows = {key: row for key, row in state.get("items", {}).items() if lineage_base(key) == lineage}
+    row = rows.get(ident, {})
+    engineering = engineering_recovery_required(state, ident)
+    if (item.get("level") != 1 or item.get("origin") != "roadmap-derived"
+            or item.get("direct") or not isinstance(item.get("build"), dict)
+            or not engineering or engineering[0] != "INVALID_ADMITTED_PLAN"
+            or engineering_failure_category(row.get("outcome")) != "INVALID_ADMITTED_PLAN"
+            or any("engineering_recovery_reservation" in other for other in rows.values())
+            or any(engineering_failure_category(other.get("outcome")) != "INVALID_ADMITTED_PLAN"
+                   for other in rows.values())):
+        return "ENGINEERING_PLAN_RECOVERY_UNAVAILABLE", "Requires an unspent, entirely pre-build invalid-plan lineage"
+    done = {candidate["id"] for candidate in items if is_done(candidate, state)}
+    return exclusion(item, state, items=items, done=done, max_level=max_level, _plan_recovery=True)
 
 
 def next_item(items: list[dict[str, Any]], state: dict[str, Any], repo: str, *,

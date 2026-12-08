@@ -218,7 +218,8 @@ def verify(lane_root: Path, tree: Path, ident: str) -> dict:
             "attempt_count": len(proofs), "packet_proofs": proofs,
             "original_distinct_examples": len(prior), "restored_graph_examples": added,
             "candidate_distinct_examples": len(actual), "candidate_plan_sha256": _digest(validated),
-            "candidate_plan": validated, "current_remote_head_verified": True,
+            "candidate_plan": validated, "candidate_build": plan,
+            "current_remote_head_verified": True,
             "dispatch_authorized": False, "attempt_budget_reset": False,
             "full_native_preflight_passed": False,
             "next_action": "FRESH_OWNER_LEASE_SCOPE_AND_ONE_SHOT_RESERVATION_REQUIRED"}
