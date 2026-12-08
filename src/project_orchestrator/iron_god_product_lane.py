@@ -128,6 +128,43 @@ def rotation_config(policy: dict[str, Any] | None) -> dict[str, Any] | None:
     return config if isinstance(config, dict) and config.get("enabled") is True else None
 
 
+def minimum_delivery_target(config: dict[str, Any]) -> dict[str, str] | None:
+    """Optional exact one-task commissioning selector. Absent means normal rotation."""
+    if "mve_target" not in config:
+        return None
+    target = config["mve_target"]
+    if (config.get("planning") != "backlog" or config.get("merge") != "auto"
+            or not isinstance(target, dict) or set(target) != {"repository", "item_id", "base_sha"}
+            or not all(isinstance(v, str) for v in target.values())
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", target["repository"])
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", target["item_id"])
+            or not re.fullmatch(r"[0-9a-f]{40}", target["base_sha"])
+            or target["base_sha"] == "0"*40):
+        raise ValueError("MVE_TARGET_INVALID")
+    return target
+
+
+def minimum_delivery_prior_attempt(lane: ProductLane, target: dict[str, str],
+                                   state: dict[str, Any], ledger: dict[str, Any]) -> bool:
+    """A cancelled/refunded or interrupted launch still consumes this qualification turn."""
+    lineage = backlog.lineage_base(target["item_id"])
+    for ident, row in state["items"].items():
+        if backlog.lineage_base(ident) == lineage and (
+                row.get("packets") or row.get("attempts") or row.get("outcome") == "MERGED"):
+            return True
+    for pid in ledger["packets"]:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", pid):
+            raise ValueError("MVE_PACKET_ID_INVALID")
+        packet = lane._json(lane.packets / f"{pid}.json", None)
+        if not isinstance(packet, dict) or packet.get("packet_id") != pid:
+            raise ValueError("MVE_PACKET_HISTORY_UNVERIFIED")
+        spec = packet.get("slice")
+        if (isinstance(spec, dict) and isinstance(spec.get("id"), str)
+                and backlog.lineage_base(spec["id"]) == lineage):
+            return True
+    return False
+
+
 def product_repositories(release_repo: Path, config: dict[str, Any]) -> list[str]:
     portfolio = json.loads((Path(release_repo) / "engineering" / "portfolio.json").read_text(encoding="utf-8"))
     excluded = set(config.get("exclude", []))
@@ -1568,6 +1605,23 @@ def advance_product_lane(
                               "packet_ids": orphaned[:20],
                               "next_action": "RECONCILE_LEDGER_PACKET_LEASE_AND_WORKTREE_BEFORE_DISPATCH",
                               "publications": published})
+    try:
+        mve = minimum_delivery_target(config)
+        if mve is not None:
+            # Harvest previously launched jobs even when the target has
+            # already spent its attempt. No new planner or capable dispatch.
+            harvest_existing_planning_jobs(lane, release=(release_repo, release_sha),
+                                           lease_pool=pool, draft_locally=True,
+                                           reconcile_capable=True)
+            if not allow_dispatch:
+                return _report(lane, {"status": "WAITING_FOR_COMMISSIONING_LANE", "publications": published})
+            mve_state = backlog.load_state(lane.root)
+            if minimum_delivery_prior_attempt(lane, mve, mve_state, ledger):
+                return _report(lane, {"status": "MVE_ATTEMPT_ALREADY_RECORDED",
+                                      "repository": mve["repository"], "backlog_item": mve["item_id"],
+                                      "next_action": "INSPECT_EXISTING_DELIVERY_OR_FAILURE_EVIDENCE"})
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return _report(lane, {"status": "MVE_TARGET_OR_HISTORY_UNVERIFIED"})
     if not allow_dispatch:
         return _report(lane, {"status": "WAITING_FOR_COMMISSIONING_LANE", "publications": published})
     use_routing = capability is None
@@ -1603,7 +1657,7 @@ def advance_product_lane(
         _save_publications(lane, publications)
     pending_repair = next(((pid, item) for pid, item in sorted(publications.items())
                            if item["state"] == "REPAIR_PENDING"), None)
-    if pending_repair is not None:  # finishing an open pull request comes before starting new work
+    if pending_repair is not None and mve is None:  # no automatic repair in one-attempt qualification
         pid, item = pending_repair
         admission = resources()
         if not admission.get("admitted"):
@@ -1624,6 +1678,10 @@ def advance_product_lane(
             pool.release(WORKER_LEASE_ID, lease.lease_id)
         return result
     repos = product_repositories(release_repo, config)
+    if mve is not None:
+        if mve["repository"] not in repos:
+            return _report(lane, {"status": "MVE_REPOSITORY_NOT_AUTHORIZED"})
+        repos = [mve["repository"]]
     busy = {item["repository"] for item in publications.values()
             if item["state"] in PUBLICATION_OPEN | REPAIR_STATES}
     # A repository whose own preflight fails on unchanged main cannot judge a slice; it waits
@@ -1638,7 +1696,12 @@ def advance_product_lane(
         approved = backlog.promote_by_roadmap(approved, verified_owner_roadmaps(lane, repos))  # the owner's roadmap IS the approval
         state = backlog.load_state(lane.root)
         level = int(config.get("development_level", 1))
-        if config.get("roadmap_refill", True):
+        if mve is not None:
+            # Consume only an already admitted exact task. No planning,
+            # reauthoring, decomposition, progress jobs, or capable offload.
+            approved = [*approved, *roadmap_refill.admitted_items(lane.root, approved)]
+            level = min(level, 1)
+        elif config.get("roadmap_refill", True):
             approved = refill_from_roadmaps(
                 lane, repos, busy, approved, state, level, sync, owned_paths,
                 capable={"enabled": config.get("capable_builder") is True,
@@ -1656,10 +1719,22 @@ def advance_product_lane(
         )
         repo_blocked = set(busy)  # repository-level blockers only, before the memory-derived exclusions below
         select_level = min(level, ceiling)  # a momentary memory dip must never reclassify work as "beyond the local builder"
-        for name in repos:
-            chosen = backlog.next_item(approved, state, name, max_level=select_level)
-            if chosen is not None:
-                items[name] = chosen
+        if mve is not None:
+            matches = [x for x in approved if x["id"] == mve["item_id"] and x["repository"] == mve["repository"]]
+            if (len(matches) != 1 or type(matches[0].get("level")) is not int or matches[0]["level"] != 1
+                    or not isinstance(matches[0].get("build"), dict)):
+                return _report(lane, {"status": "MVE_APPROVED_LEVEL_ONE_TARGET_UNAVAILABLE"})
+            chosen = matches[0]
+            reason = final_backlog_exclusion(chosen, approved, state, max_level=select_level)
+            if reason is not None or mve["repository"] in busy:
+                return _report(lane, {"status": "MVE_TARGET_BLOCKED",
+                                      "reason": reason[0] if reason else "REPOSITORY_BUSY_OR_UNREADY"})
+            items[mve["repository"]] = chosen
+        else:
+            for name in repos:
+                chosen = backlog.next_item(approved, state, name, max_level=select_level)
+                if chosen is not None:
+                    items[name] = chosen
         busy |= {name for name in repos if name not in items}
         explained = backlog.explain_candidates(approved, state, max_level=select_level)
         if use_routing and select_level < level and not items:
@@ -1679,6 +1754,8 @@ def advance_product_lane(
     if repo is not None and local_drafter.drafting_in_progress(lane.root):
         # the single local model is planning a roadmap slice; start no builder beside it
         return _report(lane, {"status": "WAITING_FOR_LOCAL_DRAFT", "repository": repo})
+    if repo is None and mve is not None:
+        return _report(lane, {"status": "MVE_TARGET_NOT_DISPATCHABLE"})
     if repo is None:
         recovery = external_native_turn(
             lane, release_repo, release_sha, pool,
@@ -1701,7 +1778,7 @@ def advance_product_lane(
             "IDLE_ALL_REPOSITORIES_AWAITING_CI")
         return _report(lane, {"status": idle, "publications": published, **idle_diagnostics(lane, explained, rejected)})
     recovery_context = None
-    if config.get("planning") == "backlog" and repo in items:
+    if mve is None and config.get("planning") == "backlog" and repo in items:
         previous = items[repo]
         alternative = choose_failed_worker_alternative(
             repo, repos, busy, items, approved, state, max_level=select_level,
@@ -1721,6 +1798,8 @@ def advance_product_lane(
         task_level = chosen_item.get("level") if chosen_item is not None else int(config.get("capability_level", 3))
         decision = model_routing.route(task_level, measured or {}, (free_gib or available_gib)(),
                                        after_pressure=bool(pressure))
+        if decision.model is None and mve is not None:
+            return _report(lane, {"status": "MVE_TARGET_MODEL_UNAVAILABLE", "reason": decision.reason})
         if decision.model is None:  # no downgrade: try another already approved repository first
             alternative = next_routable_local_repository(
                 repos, busy, items, measured or {}, (free_gib or available_gib)(),
@@ -1777,6 +1856,12 @@ def advance_product_lane(
                 "repository": repo, "backlog_item": items[repo]["id"],
                 "next_action": "RECONCILE_CANONICAL_BACKLOG_AND_IMMUTABLE_CHECKPOINT_BEFORE_DISPATCH",
             })
+        if mve is not None:
+            try:
+                if minimum_delivery_prior_attempt(lane, mve, current_state, lane.ledger()):
+                    return _report(lane, {"status": "MVE_ATTEMPT_ALREADY_RECORDED"})
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                return _report(lane, {"status": "MVE_TARGET_OR_HISTORY_UNVERIFIED"})
         reason = final_backlog_exclusion(items[repo], approved, current_state, max_level=select_level)
         if reason is not None:
             return _report(lane, {
@@ -1796,7 +1881,8 @@ def advance_product_lane(
         result = dispatch(lane, release_repo, ledger, repo, release_sha=release_sha, spawn=spawn, sync=sync,
                           owned_paths=owned_paths, lease_id=lease.lease_id, item=items.get(repo),
                           model=decision.model if decision is not None else None,
-                          route=decision.as_dict() if decision is not None else None)
+                          route=decision.as_dict() if decision is not None else None,
+                          **({"expected_base": mve["base_sha"]} if mve is not None else {}))
     except BaseException:
         # A worker can have started immediately before its PID handback
         # failed. Preserve the model lease while launch certainty is unknown.
@@ -2551,21 +2637,10 @@ def record_roadmap_progress(lane: ProductLane, name: str, clone: Path, head: str
                               outcome=None if result["status"] == "OPENED" else "BLOCKED")
 
 
-def refill_from_roadmaps(lane: ProductLane, repos: list[str], busy: set[str], static: list[dict[str, Any]],
-                         state: dict[str, Any], level: int, sync: Callable[[ProductLane, str], tuple[Path, str]],
-                         owned_paths: Callable[[str], list[str]],
-                         capable: dict[str, Any] | None = None, record_progress: bool = False,
-                         release: tuple[Path, str] | None = None, draft_locally: bool = False,
-                         lease_pool: Any = None) -> list[dict[str, Any]]:
-    """Backlog plus runtime-admitted roadmap items; a repository with no dispatchable item gets one planning pass.
-
-    Owner delegation 2026-11-01 (issue #594): the owner-approved roadmap authorizes development, so an
-    exhausted backlog is refilled from it instead of idling. A failure here never stops the rotation.
-    """
-    approved = [*static, *roadmap_refill.admitted_items(lane.root, static)]
-    capable = {**(capable or {"enabled": False, "daily_limit": capable_builder.DEFAULT_DAILY_LIMIT}),
-               "release": release, "lease_pool": lease_pool}  # what an in-engine capable build is bound to
-    clean_finished_worktrees(lane)
+def harvest_existing_planning_jobs(lane: ProductLane, *, release: tuple[Path, str] | None,
+                                   lease_pool: Any, draft_locally: bool,
+                                   reconcile_capable: bool) -> None:
+    """Observe existing jobs and settle their exact leases without starting new work."""
     if release is not None:
         harvest_godot_jobs(lane, lease_pool)
     for failure in roadmap_progress.harvest(lane.workspaces / "progress", release=runtime_lease(lease_pool)[1]
@@ -2582,13 +2657,32 @@ def refill_from_roadmaps(lane: ProductLane, repos: list[str], busy: set[str], st
         log_draft_outcomes(lane, None, local_drafter.harvest(
             lane.root, release=(lambda lease_id: lease_pool.release(WORKER_LEASE_ID, lease_id))
             if lease_pool is not None else None))
-    if capable["enabled"]:
+    if reconcile_capable:
         try:
             capable_builder.reconcile(lane.root, release=(
                 lambda lease_id: lease_pool.release(WORKER_LEASE_ID, lease_id)) if lease_pool is not None else None)
         except Exception as exc:  # observing GitHub is best-effort; the attempt cap still bounds retries
             working_memory.record(lane.state_root, "<portfolio>", "CAPABLE_RECONCILE_FAILED", outcome="SKIPPED",
                                   blocker=f"{type(exc).__name__}: {str(exc)[:200]}")
+
+
+def refill_from_roadmaps(lane: ProductLane, repos: list[str], busy: set[str], static: list[dict[str, Any]],
+                         state: dict[str, Any], level: int, sync: Callable[[ProductLane, str], tuple[Path, str]],
+                         owned_paths: Callable[[str], list[str]],
+                         capable: dict[str, Any] | None = None, record_progress: bool = False,
+                         release: tuple[Path, str] | None = None, draft_locally: bool = False,
+                         lease_pool: Any = None) -> list[dict[str, Any]]:
+    """Backlog plus runtime-admitted roadmap items; a repository with no dispatchable item gets one planning pass.
+
+    Owner delegation 2026-11-01 (issue #594): the owner-approved roadmap authorizes development, so an
+    exhausted backlog is refilled from it instead of idling. A failure here never stops the rotation.
+    """
+    approved = [*static, *roadmap_refill.admitted_items(lane.root, static)]
+    capable = {**(capable or {"enabled": False, "daily_limit": capable_builder.DEFAULT_DAILY_LIMIT}),
+               "release": release, "lease_pool": lease_pool}  # what an in-engine capable build is bound to
+    clean_finished_worktrees(lane)
+    harvest_existing_planning_jobs(lane, release=release, lease_pool=lease_pool,
+                                   draft_locally=draft_locally, reconcile_capable=capable["enabled"])
     planning_later: list[tuple[str, dict[str, Any], Path, str]] = []
     capable_queue: list[dict[str, Any]] = []
     for name in repos:
@@ -2658,7 +2752,7 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
              spawn: Callable[..., dict[str, Any]], sync: Callable[[ProductLane, str], tuple[Path, str]],
              owned_paths: Callable[[str], list[str]], lease_id: str,
              item: dict[str, Any] | None = None, model: str | None = None,
-             route: dict[str, Any] | None = None) -> dict[str, Any]:
+             route: dict[str, Any] | None = None, expected_base: str | None = None) -> dict[str, Any]:
     name = repo.split("/", 1)[-1]
     packet_id = f"PRODUCT-{name.upper()}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
     try:
@@ -2670,6 +2764,9 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
                               blocker=f"{type(exc).__name__}: {str(exc)[:200]}")
         return _report(lane, {"status": "REPOSITORY_SYNC_FAILED", "repository": repo,
                               "detail": f"{type(exc).__name__}: {str(exc)[:300]}"})
+    if expected_base is not None and base != expected_base:
+        return _report(lane, {"status": "MVE_TARGET_BASE_CHANGED", "repository": repo,
+                              "expected_base": expected_base, "observed_base": base})
     held = sorted(backlog.edit_files(item) & set(avoid)) if item is not None else []
     if held:
         # 2026-10-28: KEC-6's one attempt was spent refusing a file under another developer's open pull
