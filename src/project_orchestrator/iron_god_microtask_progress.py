@@ -240,7 +240,7 @@ def repair_candidates(
     for sub in plan["subtasks"]:
         key = sub["key"]
         row = by_key.get(key, {})
-        if row.get("status") not in {"EXHAUSTED", "ENVIRONMENT_EXHAUSTED"}:
+        if row.get("status") not in {"EXHAUSTED", "ENVIRONMENT_EXHAUSTED", "ENGINEERING_RECOVERY_REQUIRED"}:
             continue
 
         impacted = {key}
@@ -263,7 +263,9 @@ def repair_candidates(
         candidates.append(
             {
                 "kind": ("ENVIRONMENT_EXHAUSTED_LOCAL_MICROTASK"
-                         if row["status"] == "ENVIRONMENT_EXHAUSTED" else "EXHAUSTED_LOCAL_MICROTASK"),
+                         if row["status"] == "ENVIRONMENT_EXHAUSTED"
+                         else "ENGINEERING_RECOVERY_LOCAL_MICROTASK"
+                         if row["status"] == "ENGINEERING_RECOVERY_REQUIRED" else "EXHAUSTED_LOCAL_MICROTASK"),
                 "failed_key": key,
                 "observed_attempt_id": row.get("attempt_id"),
                 "blocked_keys": [
@@ -277,6 +279,8 @@ def repair_candidates(
                 "packet_ids": list(row.get("packet_ids") or []),
                 "proposed_action": ("INVESTIGATE_ENVIRONMENT_AND_REVALIDATE_EXISTING_CONTRACT"
                                     if row["status"] == "ENVIRONMENT_EXHAUSTED"
+                                    else "DIAGNOSE_ENGINEERING_FAILURE_AND_REVALIDATE_EXISTING_CONTRACT"
+                                    if row["status"] == "ENGINEERING_RECOVERY_REQUIRED"
                                     else "PROPOSE_SMALLER_ROADMAP_REPAIR_FOR_OWNER_APPROVAL"),
                 "requires_new_authorization": True,
                 "dispatchable": False,

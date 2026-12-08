@@ -1598,3 +1598,33 @@ def test_environment_failure_with_attempt_remaining_is_not_terminal():
     items = [{"id": ident, "status": "approved", "direct": {"module": "example"}}]
     state = {"items": {ident: {"outcome": "ENVIRONMENT_FAILURE: connection refused", "attempts": 1}}}
     assert td.child_slice_status(ident, items, state) == ("PENDING", ident)
+
+def test_engineering_recovery_preserves_parent_and_independent_sibling(tmp_path):
+    from project_orchestrator import iron_god_microtask_progress as progress
+
+    lane = tmp_path / "lane"
+    independent = mutated(lambda p: p["subtasks"][1].update(depends_on=[]))
+    normalized, problems = td.validate_plan(independent, PARENT, exists=lambda _p: False)
+    assert normalized is not None and problems == []
+    td.write_plan(lane, PARENT, normalized, planner="qwen2.5-coder:7b")
+    t1, t2 = PARENT["id"] + "-t1", PARENT["id"] + "-t2"
+    items = [{"id": t1, "repository": REPO, "status": "approved", "level": 1}]
+    state = {"items": {t1: {"outcome": "FAIL: canonical preflight failed", "attempts": 2,
+                            "packets": ["p1", "p2"], "engineering_failure_packets":
+                            {"p1": "NATIVE_PREFLIGHT_FAILED", "p2": "NATIVE_PREFLIGHT_FAILED"}}}}
+    assert td.child_slice_status(t1, items, state) == ("ENGINEERING_RECOVERY_REQUIRED", t1)
+    assert [r["id"] for r in td.child_requests(lane, REPO, "b"*40, items, state)] == [t2]
+    assert td.settle(lane, items, state) == []
+    items.append({"id": t2, "repository": REPO, "status": "approved"})
+    state["items"][t2] = {"outcome": "MERGED", "attempts": 1}
+    change, = td.settle(lane, items, state)
+    assert change["status"] == "ACTIVE"
+    assert change["blocker"].startswith("SUBTASK_ENGINEERING_RECOVERY_REQUIRED: t1")
+    assert td.active_parent_ids(lane) == {PARENT["id"]}
+    assert td.child_requests(lane, REPO, "b"*40, items, state) == []
+    assert td.settle(lane, items, state) == []
+    plan = td.load_plans(lane)[0]
+    repair, = progress.repair_candidates(plan, progress._current_subtasks(lane, plan, items, state))
+    assert repair["kind"] == "ENGINEERING_RECOVERY_LOCAL_MICROTASK"
+    assert not repair["dispatchable"] and not repair["attempt_budget_reset"]
+    assert state["items"][t1]["attempts"] == 2

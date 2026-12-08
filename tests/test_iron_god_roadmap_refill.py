@@ -1396,3 +1396,58 @@ def test_draft_attempt_exhaustion_does_not_starve_independent_lookahead(tmp_path
     report = run_refill(tmp_path, repository, clone, head)
     assert [r["slice"] for r in report["local_requests"]] == (["first"] if outage else ["first", "second"])
     assert len(report["local_lookahead"]) == (0 if outage else 1)
+
+@pytest.mark.parametrize("outcome,category", [
+    ("FAIL: BACKLOG_SLICE_INVALID: PLAN_EXAMPLES_INSUFFICIENT: 9 usable", "INVALID_ADMITTED_PLAN"),
+    ("FAIL: canonical preflight failed", "NATIVE_PREFLIGHT_FAILED"),
+])
+def test_repeated_engineering_failures_hold_lineage_without_offload(tmp_path, outcome, category):
+    repository = PORTFOLIO[0]
+    req = request_for()
+    base = req["id"]
+    items = [seeded_item(req)]
+    lane = tmp_path / "lane"
+    lane.mkdir()
+    backlog.record_item(lane, base, packet_id="p1", outcome=outcome)
+    backlog.record_item(lane, base, packet_id="p1", outcome=outcome)
+    assert backlog.engineering_recovery_required(backlog.load_state(lane), base) is None
+    backlog.record_item(lane, base, packet_id="p2", outcome=outcome)
+    state = backlog.load_state(lane)
+    assert backlog.engineering_recovery_required(state, base+"-r1") == (category, 2)
+    assert refill._slice_status(base, items, state)[0] == "ENGINEERING_RECOVERY_REQUIRED"
+    assert backlog.exclusion(items[0], state, items=items, done=set(), max_level=2)[0] == "ENGINEERING_RECOVERY_REQUIRED"
+    clone, head = product(tmp_path, repository, graph(repository))
+    report = run_refill(tmp_path, repository, clone, head, items=items, state=state)
+    assert not report["requests"]
+    assert report["direction_required"][0]["reason"] == "ENGINEERING_RECOVERY_REQUIRED"
+    assert report["direction_required"][0]["evidence"]["distinct_failed_packets"] == 2
+
+
+def test_legacy_engineering_failure_only_counts_latest_distinct_packet():
+    base = "RM-example"
+    outcome = "FAIL: canonical preflight failed"
+    state = {"items": {base: {"packets": ["p1", "p2"], "outcome": outcome},
+                       base+"-r1": {"packets": ["p2"], "outcome": outcome}}}
+    assert backlog.engineering_recovery_required(state, base) is None
+    state["items"][base+"-r1"]["packets"] = ["p3"]
+    assert backlog.engineering_recovery_required(state, base) == ("NATIVE_PREFLIGHT_FAILED", 2)
+
+def test_replay_of_old_engineering_failure_does_not_charge_newer_packet(tmp_path):
+    lane = tmp_path / "lane"
+    lane.mkdir()
+    base = "RM-example"
+    failure = "FAIL: canonical preflight failed"
+    backlog.record_item(lane, base, packet_id="p1", outcome=failure)
+    backlog.record_item(lane, base, packet_id="p2", outcome="DISPATCHED")
+    backlog.record_item(lane, base, packet_id="p2", outcome="ENVIRONMENT_FAILURE: timeout")
+    before = backlog.load_state(lane)
+    backlog.record_item(lane, base, packet_id="p1", outcome=failure)
+    assert backlog.load_state(lane) == before
+    assert backlog.engineering_recovery_required(before, base) is None
+
+
+def test_explicit_empty_engineering_evidence_does_not_infer_legacy_failure():
+    state = {"items": {"RM-a": {"packets": ["p1"], "outcome": "FAIL: canonical preflight failed",
+                               "engineering_failure_packets": {}},
+                       "RM-a-r1": {"packets": ["p2"], "outcome": "FAIL: canonical preflight failed"}}}
+    assert backlog.engineering_recovery_required(state, "RM-a") is None

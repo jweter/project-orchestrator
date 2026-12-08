@@ -245,6 +245,19 @@ def _record_item_unlocked(lane_root: Path, item_id: str, *, packet_id: str, outc
         # handback cannot replace another result for the same packet.
         if outcome.startswith(CORE_DEPENDENCY_BLOCK) and previous != "DISPATCHED":
             return row
+    # Capture only the latest legacy outcome before changing the packet list.
+    # Once migrated, explicit evidence is authoritative even when empty.
+    if "engineering_failure_packets" not in row:
+        previous_category = engineering_failure_category(row.get("outcome"))
+        previous_packet = (row.get("packets") or [None])[-1]
+        row["engineering_failure_packets"] = (
+            {previous_packet: previous_category}
+            if previous_category and isinstance(previous_packet, str) and previous_packet else {})
+    category = engineering_failure_category(outcome)
+    if category and packet_id in row["packets"] and row["packets"][-1] != packet_id:
+        row["engineering_failure_packets"].setdefault(packet_id, category)
+        atomic_json(state_path(lane_root), state)
+        return row
     if packet_id not in row["packets"]:
         row["packets"].append(packet_id)
     # An owner takeover revoking authority is not the slice's or the model's failure, so it does not spend the retry
@@ -279,6 +292,11 @@ def _record_item_unlocked(lane_root: Path, item_id: str, *, packet_id: str, outc
         ):
             unique.append(failed_source_fingerprint)
         row["repeated_failed_source"] = repeated_failed_source(row)
+    category = engineering_failure_category(outcome)
+    if category:
+        evidence = row.setdefault("engineering_failure_packets", {})
+        # A replay cannot create a second failure or replace its first class.
+        evidence.setdefault(packet_id, category)
     if outcome.startswith(LINEAGE_FAILURE_OUTCOME):
         failed = row.setdefault("test_failed_packets", [])
         if packet_id not in failed:  # replaying one packet is not a second failure
@@ -497,6 +515,51 @@ def lineage_capped(state: dict[str, Any], item_id: str) -> bool:
     return lineage_test_failures(state, item_id) >= LINEAGE_FAILURE_CAP
 
 
+ENGINEERING_FAILURE_CAP = 2
+
+
+def engineering_failure_category(outcome: object) -> str | None:
+    if not isinstance(outcome, str):
+        return None
+    if outcome.startswith("FAIL: BACKLOG_SLICE_INVALID:"):
+        return "INVALID_ADMITTED_PLAN"
+    if outcome == "FAIL: canonical preflight failed":
+        return "NATIVE_PREFLIGHT_FAILED"
+    return None
+
+
+def engineering_recovery_required(state: dict[str, Any], item_id: str) -> tuple[str, int] | None:
+    """Bound repeated engineering failures across reauthorings, not just one item.
+
+    Count unique packet identities. Legacy rows prove only their latest recorded
+    outcome, not the outcomes of all earlier attempts. Do not infer that different
+    preflight failures have identical causes; two failures require diagnosis.
+    Never reset history, escalate to paid builders, or authorize recovery here.
+    """
+    categories: dict[str, set[str]] = {}
+    base = lineage_base(item_id)
+    for key, row in state.get("items", {}).items():
+        if not isinstance(key, str) or lineage_base(key) != base or not isinstance(row, dict):
+            continue
+        packets = row.get("packets")
+        if not isinstance(packets, list):
+            continue
+        known = {p for p in packets if isinstance(p, str) and p}
+        records = row.get("engineering_failure_packets", {})
+        if isinstance(records, dict):
+            for packet, category in records.items():
+                if packet in known and category in ("INVALID_ADMITTED_PLAN", "NATIVE_PREFLIGHT_FAILED"):
+                    categories.setdefault(category, set()).add(packet)
+        category = (engineering_failure_category(row.get("outcome"))
+                    if "engineering_failure_packets" not in row else None)
+        if category and packets and isinstance(packets[-1], str) and packets[-1]:
+            categories.setdefault(category, set()).add(packets[-1])
+    for category, packets in sorted(categories.items()):
+        if len(packets) >= ENGINEERING_FAILURE_CAP:
+            return category, len(packets)
+    return None
+
+
 def repeated_failed_source(row: dict[str, Any]) -> bool:
     """Two distinct packets failed on byte-identical source. Derived from the packet evidence, never the cached flag."""
     packet_fingerprints = row.get("failed_source_by_packet", {})
@@ -532,6 +595,11 @@ def exclusion(item: dict[str, Any], state: dict[str, Any], *, items: list[dict[s
         return "LEVEL_ABOVE_MEASURED_CAPABILITY", f"level {item['level']} > {max_level}"
     if item["level"] not in BUILDABLE_LEVELS:
         return "LEVEL_NOT_BUILDABLE_LOCALLY", f"level {item['level']}"
+    if outcome not in IN_FLIGHT:
+        engineering = engineering_recovery_required(state, item["id"])
+        if engineering:
+            category, count = engineering
+            return "ENGINEERING_RECOVERY_REQUIRED", f"{category}: {count} distinct failed packets across {lineage_base(item['id'])}"
     if attempts >= MAX_ITEM_ATTEMPTS:
         # Keep the same hard cap. Environmental exhaustion is not evidence
         # that a stronger model would succeed, and must not feed offload.

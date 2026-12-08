@@ -946,7 +946,7 @@ def child_requests(
         for sub in plan["subtasks"]:
             base, status, ident = status_of[sub["key"]]
             if (
-                status in {"DONE", "PENDING", "EXHAUSTED", "ENVIRONMENT_EXHAUSTED"}
+                status in {"DONE", "PENDING", "EXHAUSTED", "ENVIRONMENT_EXHAUSTED", "ENGINEERING_RECOVERY_REQUIRED"}
                 or drafting_exhausted(lane_root, ident, directed=sub.get("kind") == "edit")
                 or any(status_of[d][1] != "DONE" for d in sub["depends_on"])
             ):
@@ -1073,11 +1073,12 @@ def settle(
             )
         elif all(v == "DONE" for v in statuses.values()):
             plan.update(status="DONE", completed_at=_now())
-        elif "ENVIRONMENT_EXHAUSTED" in statuses.values():
+        elif "ENGINEERING_RECOVERY_REQUIRED" in statuses.values() or "ENVIRONMENT_EXHAUSTED" in statuses.values():
             if remaining_independent_work(plan, statuses):
                 continue
-            key = next(k for k, v in statuses.items() if v == "ENVIRONMENT_EXHAUSTED")
-            blocker = f"SUBTASK_ENVIRONMENT_EXHAUSTED: {key} requires engineering recovery; no retry or offload authorized"
+            key = next(k for k, v in statuses.items()
+                       if v in {"ENGINEERING_RECOVERY_REQUIRED", "ENVIRONMENT_EXHAUSTED"})
+            blocker = f"SUBTASK_{statuses[key]}: {key} requires engineering recovery; no retry or offload authorized"
             if plan.get("blocker") == blocker:
                 continue
             # Keep ACTIVE as the existing parent ownership fence. A separate

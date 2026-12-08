@@ -1072,22 +1072,43 @@ def test_backlog_mode_builds_only_approved_items_exactly_as_written_and_links_th
 def test_a_backlog_item_waits_for_its_dependencies_and_stops_after_its_attempts(env):
     backlog_env(env, [backlog_item("A", REPOS[2], status="proposed"),
                       backlog_item("B", REPOS[2], depends_on=["A"]), backlog_item("C", REPOS[1])])
-    # Distinct failed implementations must still consume the original bounded
-    # retry budget; identical failures are covered by the separate early-stop
-    # regression in test_iron_god_failed_source.py.
-    attempts = iter(range(backlog_mod.MAX_ITEM_ATTEMPTS))
+    # Even distinct implementations must stop after the new engineering cap
+    # when native preflight fails repeatedly. Keep dependency and no-publish
+    # assertions, and check that neither the original budget nor history resets.
+    attempts = iter(range(backlog_mod.ENGINEERING_FAILURE_CAP))
 
     def distinct_failed_agent(worktree, message, files, check):
         good_agent(worktree, message, files, check,
                    source=GOOD_MODULE + f"\n# failed-variant-{next(attempts)}\n")
 
     runner = Runner(agent=distinct_failed_agent, plan=never_plans, preflight_ok=False)
-    for _ in range(backlog_mod.MAX_ITEM_ATTEMPTS):
-        assert step(env, runner)["backlog_item"] == "C"  # B waits for A, which is not approved
-        step(env, runner)  # harvest the failed attempt
+    for _ in range(backlog_mod.ENGINEERING_FAILURE_CAP):
+        assert step(env, runner)["backlog_item"] == "C"
+        step(env, runner)
     assert step(env, runner)["status"] == "IDLE_NO_APPROVED_BACKLOG_ITEM"
-    state = backlog_mod.load_state(pl.ProductLane(env.state).root)["items"]["C"]
-    assert state["attempts"] == backlog_mod.MAX_ITEM_ATTEMPTS and state["outcome"].startswith("FAIL")
+    lane = pl.ProductLane(env.state)
+    state = backlog_mod.load_state(lane.root)
+    row = state["items"]["C"]
+    assert row["attempts"] == backlog_mod.ENGINEERING_FAILURE_CAP
+    assert len(row["packets"]) == backlog_mod.ENGINEERING_FAILURE_CAP
+    assert row["outcome"] == "FAIL: canonical preflight failed"
+    assert backlog_mod.engineering_recovery_required(state, "C") == (
+        "NATIVE_PREFLIGHT_FAILED", backlog_mod.ENGINEERING_FAILURE_CAP)
+    assert "B" not in state["items"]
+    assert runner.spawned == backlog_mod.ENGINEERING_FAILURE_CAP
+
+
+def test_other_failures_still_obey_original_hard_attempt_ceiling(env):
+    lane = pl.ProductLane(env.state)
+    lane.root.mkdir(parents=True, exist_ok=True)
+    item = backlog_item("C", REPOS[1])
+    for index in range(backlog_mod.MAX_ITEM_ATTEMPTS):
+        state = backlog_mod.load_state(lane.root)
+        assert backlog_mod.exclusion(item, state, items=[item], done=set(), max_level=2) is None
+        backlog_mod.record_item(lane.root, "C", packet_id=f"p{index}", outcome="FAIL: other build gate")
+    state = backlog_mod.load_state(lane.root)
+    assert backlog_mod.engineering_recovery_required(state, "C") is None
+    assert backlog_mod.exclusion(item, state, items=[item], done=set(), max_level=2)[0] == "ATTEMPTS_EXHAUSTED"
 
 
 @pytest.mark.parametrize(("change", "problem"), [
