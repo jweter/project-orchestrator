@@ -1605,11 +1605,16 @@ def advance_product_lane(
                               "packet_ids": orphaned[:20],
                               "next_action": "RECONCILE_LEDGER_PACKET_LEASE_AND_WORKTREE_BEFORE_DISPATCH",
                               "publications": published})
-    if not allow_dispatch:
-        return _report(lane, {"status": "WAITING_FOR_COMMISSIONING_LANE", "publications": published})
     try:
         mve = minimum_delivery_target(config)
         if mve is not None:
+            # Harvest previously launched jobs even when the target has
+            # already spent its attempt. No new planner or capable dispatch.
+            harvest_existing_planning_jobs(lane, release=(release_repo, release_sha),
+                                           lease_pool=pool, draft_locally=True,
+                                           reconcile_capable=True)
+            if not allow_dispatch:
+                return _report(lane, {"status": "WAITING_FOR_COMMISSIONING_LANE", "publications": published})
             mve_state = backlog.load_state(lane.root)
             if minimum_delivery_prior_attempt(lane, mve, mve_state, ledger):
                 return _report(lane, {"status": "MVE_ATTEMPT_ALREADY_RECORDED",
@@ -1617,6 +1622,8 @@ def advance_product_lane(
                                       "next_action": "INSPECT_EXISTING_DELIVERY_OR_FAILURE_EVIDENCE"})
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return _report(lane, {"status": "MVE_TARGET_OR_HISTORY_UNVERIFIED"})
+    if not allow_dispatch:
+        return _report(lane, {"status": "WAITING_FOR_COMMISSIONING_LANE", "publications": published})
     use_routing = capability is None
     ceiling = 9
     measured = free = None
@@ -2630,21 +2637,10 @@ def record_roadmap_progress(lane: ProductLane, name: str, clone: Path, head: str
                               outcome=None if result["status"] == "OPENED" else "BLOCKED")
 
 
-def refill_from_roadmaps(lane: ProductLane, repos: list[str], busy: set[str], static: list[dict[str, Any]],
-                         state: dict[str, Any], level: int, sync: Callable[[ProductLane, str], tuple[Path, str]],
-                         owned_paths: Callable[[str], list[str]],
-                         capable: dict[str, Any] | None = None, record_progress: bool = False,
-                         release: tuple[Path, str] | None = None, draft_locally: bool = False,
-                         lease_pool: Any = None) -> list[dict[str, Any]]:
-    """Backlog plus runtime-admitted roadmap items; a repository with no dispatchable item gets one planning pass.
-
-    Owner delegation 2026-11-01 (issue #594): the owner-approved roadmap authorizes development, so an
-    exhausted backlog is refilled from it instead of idling. A failure here never stops the rotation.
-    """
-    approved = [*static, *roadmap_refill.admitted_items(lane.root, static)]
-    capable = {**(capable or {"enabled": False, "daily_limit": capable_builder.DEFAULT_DAILY_LIMIT}),
-               "release": release, "lease_pool": lease_pool}  # what an in-engine capable build is bound to
-    clean_finished_worktrees(lane)
+def harvest_existing_planning_jobs(lane: ProductLane, *, release: tuple[Path, str] | None,
+                                   lease_pool: Any, draft_locally: bool,
+                                   reconcile_capable: bool) -> None:
+    """Observe existing jobs and settle their exact leases without starting new work."""
     if release is not None:
         harvest_godot_jobs(lane, lease_pool)
     for failure in roadmap_progress.harvest(lane.workspaces / "progress", release=runtime_lease(lease_pool)[1]
@@ -2661,13 +2657,32 @@ def refill_from_roadmaps(lane: ProductLane, repos: list[str], busy: set[str], st
         log_draft_outcomes(lane, None, local_drafter.harvest(
             lane.root, release=(lambda lease_id: lease_pool.release(WORKER_LEASE_ID, lease_id))
             if lease_pool is not None else None))
-    if capable["enabled"]:
+    if reconcile_capable:
         try:
             capable_builder.reconcile(lane.root, release=(
                 lambda lease_id: lease_pool.release(WORKER_LEASE_ID, lease_id)) if lease_pool is not None else None)
         except Exception as exc:  # observing GitHub is best-effort; the attempt cap still bounds retries
             working_memory.record(lane.state_root, "<portfolio>", "CAPABLE_RECONCILE_FAILED", outcome="SKIPPED",
                                   blocker=f"{type(exc).__name__}: {str(exc)[:200]}")
+
+
+def refill_from_roadmaps(lane: ProductLane, repos: list[str], busy: set[str], static: list[dict[str, Any]],
+                         state: dict[str, Any], level: int, sync: Callable[[ProductLane, str], tuple[Path, str]],
+                         owned_paths: Callable[[str], list[str]],
+                         capable: dict[str, Any] | None = None, record_progress: bool = False,
+                         release: tuple[Path, str] | None = None, draft_locally: bool = False,
+                         lease_pool: Any = None) -> list[dict[str, Any]]:
+    """Backlog plus runtime-admitted roadmap items; a repository with no dispatchable item gets one planning pass.
+
+    Owner delegation 2026-11-01 (issue #594): the owner-approved roadmap authorizes development, so an
+    exhausted backlog is refilled from it instead of idling. A failure here never stops the rotation.
+    """
+    approved = [*static, *roadmap_refill.admitted_items(lane.root, static)]
+    capable = {**(capable or {"enabled": False, "daily_limit": capable_builder.DEFAULT_DAILY_LIMIT}),
+               "release": release, "lease_pool": lease_pool}  # what an in-engine capable build is bound to
+    clean_finished_worktrees(lane)
+    harvest_existing_planning_jobs(lane, release=release, lease_pool=lease_pool,
+                                   draft_locally=draft_locally, reconcile_capable=capable["enabled"])
     planning_later: list[tuple[str, dict[str, Any], Path, str]] = []
     capable_queue: list[dict[str, Any]] = []
     for name in repos:

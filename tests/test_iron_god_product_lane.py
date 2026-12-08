@@ -3416,3 +3416,52 @@ def test_mve_transport_history_prevents_retry_even_if_backlog_row_missing(env):
     pl.atomic_json(backlog_mod.state_path(lane.root), state)
     assert step(env, runner)["status"] == "MVE_ATTEMPT_ALREADY_RECORDED"
     assert runner.spawned == 1
+
+@pytest.mark.parametrize("allow", [True, False])
+def test_mve_harvests_previous_draft_before_new_dispatch(env, monkeypatch, allow):
+    from project_orchestrator import iron_god_local_drafter as drafter_mod
+
+    mve_env(env)
+    lane = pl.ProductLane(env.state)
+    request = {"id": "RM-x", "repository": REPOS[1], "slice": "s1", "capability": "c",
+               "roadmap_ref": "g#c/s", "objective": "Keep newest entries.",
+               "allowed_paths": ["pkg/**"], "forbidden_paths": [], "slice_acceptance": [],
+               "capability_level": 1, "route": {"builder": "LOCAL"}, "exact_head": "a"*40,
+               "acceptance_examples": [
+                   {"call": "{fn}([1, 2], 1)", "expected": [2], "why": "last"},
+                   {"call": "{fn}([1], 0)", "expected": [], "why": "none"}]}
+    monkeypatch.setattr(pl, "spawn_draft_author", lambda *a: 4242)
+    pl.draft_with_local_builder(lane, REPOS[1], {"local_requests": [request]}, env.tmp, "a"*40,
+                                (env.release, "b"*40), env.pool)
+    assert drafter_mod.drafting_in_progress(lane.root)
+    job, = drafter_mod._jobs(lane.root)
+    runner = Runner(plan=never_plans)
+    first = step(env, runner, allow=allow)
+    assert first["status"] in {"WAITING_FOR_LOCAL_DRAFT", "WAITING_FOR_RUNTIME_LEASE",
+                               "WAITING_FOR_COMMISSIONING_LANE"}
+    assert runner.spawned == 0 and len(env.pool.snapshot()["leases"]) == 1
+    Path(job["result"]).parent.mkdir(parents=True, exist_ok=True)
+    Path(job["result"]).write_text(json.dumps({"ok": False, "reason": "PlanRejected: PLAN_PATH_INVALID"}),
+                                   encoding="utf-8")
+    result = step(env, runner, allow=allow)
+    assert not drafter_mod.drafting_in_progress(lane.root)
+    assert result["status"] == ("DISPATCHED" if allow else "WAITING_FOR_COMMISSIONING_LANE"), result
+    assert runner.spawned == int(allow)
+    if not allow:
+        assert not env.pool.snapshot()["leases"]
+
+
+def test_mve_spent_target_still_harvests_prior_planning_jobs(env, monkeypatch):
+    target = mve_env(env)
+    lane = pl.ProductLane(env.state)
+    lane.root.mkdir(parents=True, exist_ok=True)
+    backlog_mod.record_item(lane.root, target["item_id"], packet_id="old", outcome="FAIL: old")
+    calls = []
+    monkeypatch.setattr(pl.task_decomposer, "harvest", lambda *_a, **_k: calls.append("decompose") or [])
+    monkeypatch.setattr(pl.local_drafter, "harvest", lambda *_a, **_k: calls.append("draft") or [])
+    monkeypatch.setattr(pl.roadmap_progress, "harvest", lambda *_a, **_k: calls.append("progress") or [])
+    monkeypatch.setattr(pl.capable_builder, "reconcile", lambda *_a, **_k: calls.append("capable") or [])
+    runner = Runner()
+    assert step(env, runner)["status"] == "MVE_ATTEMPT_ALREADY_RECORDED"
+    assert calls == ["progress", "decompose", "draft", "capable"]
+    assert runner.spawned == 0
