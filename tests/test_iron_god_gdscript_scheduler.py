@@ -188,7 +188,9 @@ def test_product_rotation_calls_godot_scheduler_and_harvest(monkeypatch):
     # no independent PR creation or auto-merge path exists here.
     import inspect
     src = inspect.getsource(product.refill_from_roadmaps)
-    assert "harvest_godot_jobs(lane, lease_pool)" in src
+    assert "harvest_existing_planning_jobs(lane" in src
+    harvest = inspect.getsource(product.harvest_existing_planning_jobs)
+    assert "harvest_godot_jobs(lane, lease_pool)" in harvest
     assert "build_godot_requests(lane, name, report, clone, head, release, lease_pool)" in src
     assert "build_native_requests(lane, name, report, clone, head, release)" in src
 

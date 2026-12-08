@@ -3465,3 +3465,17 @@ def test_mve_spent_target_still_harvests_prior_planning_jobs(env, monkeypatch):
     assert step(env, runner)["status"] == "MVE_ATTEMPT_ALREADY_RECORDED"
     assert calls == ["progress", "decompose", "draft", "capable"]
     assert runner.spawned == 0
+
+def test_mve_harvests_godot_even_when_target_spent_and_dispatch_disabled(env, monkeypatch):
+    target = mve_env(env)
+    lane = pl.ProductLane(env.state)
+    lane.root.mkdir(parents=True, exist_ok=True)
+    backlog_mod.record_item(lane.root, target["item_id"], packet_id="old", outcome="FAIL: old")
+    calls = []
+    monkeypatch.setattr(pl, "harvest_godot_jobs", lambda current, pool: calls.append((current.root, pool)))
+    runner = Runner()
+    result = step(env, runner, allow=False)
+    assert result["status"] == "WAITING_FOR_COMMISSIONING_LANE"
+    assert len(calls) == 1 and calls[0][0] == lane.root
+    assert calls[0][1] is env.pool
+    assert runner.spawned == 0
