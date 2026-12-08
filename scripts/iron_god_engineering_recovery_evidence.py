@@ -11,9 +11,16 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
-from scripts import iron_god_product_worker as worker
+ROOT = Path(__file__).resolve().parents[1]
+for _path in (str(ROOT / "src"), str(ROOT)):
+    if _path in sys.path:
+        sys.path.remove(_path)
+    sys.path.insert(0, _path)
+
+from scripts import iron_god_product_worker as worker  # noqa: E402
 
 SHA = re.compile(r"[0-9a-f]{40}")
 PACKET = re.compile(r"PRODUCT-[A-Z0-9-]+-\d{8}T\d{6}Z")

@@ -1,5 +1,7 @@
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -82,3 +84,13 @@ def test_refuse_changed_or_incomplete_evidence(records, monkeypatch, fault):
 def test_git_reads_real_local_commit(tmp_path):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     assert evidence._git(Path(tmp_path), "rev-parse", "--is-inside-work-tree") == "true"
+
+def test_direct_cli_bootstraps_imports_without_pythonpath(tmp_path):
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    script = Path(evidence.__file__).resolve()
+    result = subprocess.run([sys.executable, "-I", str(script), "--help"],
+                            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert "packet" in result.stdout and "handback" in result.stdout and "tree" in result.stdout
