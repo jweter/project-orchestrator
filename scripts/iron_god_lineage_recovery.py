@@ -153,16 +153,31 @@ def verify(lane_root: Path, tree: Path, ident: str) -> dict:
     if len(proofs) < backlog.ENGINEERING_FAILURE_CAP or latest_packet is None:
         raise ValueError("RECOVERY_INSUFFICIENT_HISTORY")
     plan = copy.deepcopy(item["build"])
-    prior = _pairs(plan["examples"])
     name = plan["function_name"]
+    calls = dict(_pairs(plan["examples"]))
+    if len(calls) != len(_pairs(plan["examples"])):
+        raise ValueError("RECOVERY_ORIGINAL_CONTRADICTION")
+    # Every verified historical revision contributes its distinct literal
+    # cases. Different APIs or targets are not a compatible retry contract.
+    for revision in chain:
+        earlier = revision["build"]
+        if (earlier["function_name"] != name or earlier["module_path"] != plan["module_path"]
+                or set(revision["interfaces"]) != set(item["interfaces"])
+                or set(revision["tests"]) != set(item["tests"])):
+            raise ValueError("RECOVERY_HISTORICAL_TARGET_CHANGED")
+        for example in earlier["examples"]:
+            key, value = _pair(example["call"], repr(example["expected"]))
+            if key in calls and calls[key] != value:
+                raise ValueError("RECOVERY_HISTORICAL_ORACLE_CONTRADICTION")
+            if key not in calls:
+                calls[key] = value
+                plan["examples"].append(copy.deepcopy(example))
+    prior = set(calls.items())
     owner = drafter.roadmap_examples({"acceptance_examples": declared.get("acceptance_examples")})
     owner_name = drafter.owner_function_name({"acceptance_examples": declared.get("acceptance_examples")})
     if (len(owner) < 3 or owner_name not in (None, name)
             or len(owner) != len(declared["acceptance_examples"])):
         raise ValueError("RECOVERY_GRAPH_ORACLE_UNVERIFIED")
-    calls = dict(prior)
-    if len(calls) != len(prior):
-        raise ValueError("RECOVERY_ORIGINAL_CONTRADICTION")
     added = 0
     for row in owner:
         restored = {**row, "call": row["call"].replace("{fn}", name, 1)}

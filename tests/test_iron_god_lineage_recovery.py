@@ -124,3 +124,37 @@ def test_changed_ledger_during_verification_fails_closed(scenario, monkeypatch):
     monkeypatch.setattr(recovery, "_remote_main", changed)
     with pytest.raises(ValueError, match="RECOVERY_CONTEXT_CHANGED"):
         recovery.verify(root, tree, IDENT)
+
+@pytest.mark.parametrize("fault", [None, "contradiction", "target"])
+def test_earlier_revision_cases_cannot_be_erased(scenario, monkeypatch, fault):
+    root, tree, state, item, _, _ = scenario
+    earlier = copy.deepcopy(item)
+    latest = copy.deepcopy(item)
+    latest["id"] = IDENT+"-r1"
+    # A distinct original case appears only in the first revision.
+    earlier["build"]["examples"].append({"call": "f('historical')", "expected": "historical", "why": "earlier"})
+    if fault == "contradiction":
+        earlier["build"]["examples"][1]["expected"] = "different"
+    if fault == "target":
+        earlier["build"]["module_path"] = "pkg/other.py"
+    state["items"][IDENT]["packets"] = [PIDS[0]]
+    state["items"][IDENT]["attempts"] = 1
+    state["items"][IDENT+"-r1"] = {"packets": [PIDS[1]], "attempts": 1, "outcome": "FAIL: "+SUMMARY,
+                                 "engineering_failure_packets": {PIDS[1]: "INVALID_ADMITTED_PLAN"}}
+    for pid, revision in zip(PIDS, (earlier, latest), strict=True):
+        p = root / "packets" / (pid+".json")
+        data = json.loads(p.read_text(encoding="utf-8"))
+        data["slice"] = revision
+        p.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(recovery.refill, "admitted_items", lambda *_: copy.deepcopy([earlier, latest]))
+    monkeypatch.setattr(recovery, "_attempt", lambda _root, pid: {
+        "item_id": IDENT if pid == PIDS[0] else IDENT+"-r1", "repository": REPO,
+        "base_sha": BASE, "outcome": "FAIL: "+SUMMARY})
+    if fault:
+        with pytest.raises(ValueError, match="RECOVERY_HISTORICAL_"):
+            recovery.verify(root, tree, latest["id"])
+    else:
+        result = recovery.verify(root, tree, latest["id"])
+        assert result["original_distinct_examples"] == 6
+        assert result["candidate_distinct_examples"] == 7
+        assert any(row["expected"] == "'historical'" for row in result["candidate_plan"]["examples"])
