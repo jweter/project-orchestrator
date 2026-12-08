@@ -100,7 +100,7 @@ def reserve_verified_plan(
             row["engineering_failure_packets"] = {row["packets"][-1]: "INVALID_ADMITTED_PLAN"}
         receipt = {
             "schema_version": 1, "packet_id": packet_id, "lineage": lineage,
-            "item_id": ident, "release_sha": release_sha, "lease_id": lease_id,
+            "item_id": ident, "repository": item["repository"], "release_sha": release_sha, "lease_id": lease_id,
             "base_sha": proof["base_sha"], "history_sha256": proof["history_sha256"],
             "candidate_plan_sha256": proof["candidate_plan_sha256"],
             "candidate_build_sha256": recovery._digest(proof["candidate_build"]),
