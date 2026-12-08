@@ -40,7 +40,23 @@ MVE_TESTS = tuple(
         "test_mve_harvests_godot_even_when_target_spent_and_dispatch_disabled",
     )
 )
-PROFILES = {"regression": (TESTS, None), "mve": (MVE_TESTS, 10)}
+FAULT_TESTS = tuple(
+    "tests/test_iron_god_product_lane.py::" + name for name in (
+        "test_spawn_uncertainty_survives_supervisor_restart_without_duplicate_worker",
+        "test_orphaned_ledger_packet_blocks_replacement_when_active_record_missing",
+        "test_worker_without_authenticated_process_fingerprint_remains_uncertain",
+        "test_failed_ci_blocks_the_turn_and_never_merges",
+        "test_code_still_failing_its_generated_tests_after_one_repair_fails_fast",
+        "test_failing_preflight_or_change_gates_never_publish",
+        "test_a_malformed_model_reply_is_a_failed_plan_not_a_crash",
+        "test_a_merge_failure_is_recorded_without_corrupting_the_backlog",
+        "test_owner_revocation_and_commissioning_stop_dispatch_of_an_eligible_item_until_authority_returns",
+        "test_unavailable_ci_observation_keeps_reservation_and_recovers",
+        "test_unavailable_ci_observation_expires_without_extending_deadline",
+    )
+)
+PROFILES = {"regression": (TESTS, None), "mve": (MVE_TESTS, 10),
+            "faults": (FAULT_TESTS, 13)}
 HOST_ENV = frozenset({"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC",
                       "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "OS",
                       "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432"})
@@ -82,7 +98,7 @@ def result_counts(path: Path) -> dict[str, int]:
 def validate_candidate(profile: str, expected: str | None, revision: str) -> None:
     if profile not in PROFILES:
         raise ValueError("LAB_REPLAY_UNKNOWN_PROFILE")
-    if profile == "mve" and expected is None:
+    if PROFILES[profile][1] is not None and expected is None:
         raise ValueError("LAB_REPLAY_EXPECTED_REVISION_REQUIRED")
     if expected is not None and (not re.fullmatch(r"[0-9a-f]{40}", expected)
                                  or expected != revision):
