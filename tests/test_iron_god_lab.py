@@ -76,3 +76,34 @@ def test_export_only_tracked_source(tmp_path):
         assert z.namelist() == ["engine.py"]
     with pytest.raises(ValueError):
         lab.export_source(repo, revision, archive)
+
+def test_guest_refuses_physical_host_before_writing(tmp_path, monkeypatch):
+    from scripts import iron_god_lab_guest as guest
+    monkeypatch.setattr(guest.sys, "platform", "linux")
+    dest = tmp_path / "new"
+    with pytest.raises(ValueError, match="WINDOWS_GUEST"):
+        guest.install(tmp_path/"source", "", tmp_path, tmp_path/"lock", "", dest)
+    assert not dest.exists()
+
+
+@pytest.mark.parametrize("entry", ["../outside", "C:/outside", "/absolute"])
+def test_guest_rejects_unsafe_archive(tmp_path, entry):
+    from scripts import iron_god_lab_guest as guest
+    archive = tmp_path/"bad.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr(entry, "fixture")
+    dest = tmp_path/"source"
+    with pytest.raises(ValueError, match="UNSAFE_PATH"):
+        guest.checked_extract(archive, dest)
+    assert not dest.exists()
+
+
+def test_guest_install_requires_exact_input_hashes(tmp_path, monkeypatch):
+    from scripts import iron_god_lab_guest as guest
+    monkeypatch.setattr(guest, "guest_check", lambda: None)
+    archive = tmp_path/"source.zip"
+    archive.write_bytes(b"fixture")
+    dest = tmp_path/"new"
+    with pytest.raises(ValueError, match="INPUT_DIGEST"):
+        guest.install(archive, "0"*64, tmp_path, tmp_path/"lock", "", dest)
+    assert not dest.exists()

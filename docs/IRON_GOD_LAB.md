@@ -35,3 +35,17 @@ engine installation and tests inside guest. Host mocked provisioning tests
 are not guest verification. Lab 0.2 uses deterministic tests and disposable
 local Git repositories. Later phases qualify local Ollama and authorized
 test repository delivery, then deliberate failures. No production credit.
+
+The guest bootstrap is available as scripts/iron_god_lab_guest.py. Copy it
+from reviewed source onto read-only media. After installing Python and Git,
+prepare a reviewed hash-locked dependency file and its offline wheelhouse
+(including build tools and dev requirements). Run the bootstrap inside the
+offline VirtualBox guest only, with absolute paths:
+
+    python iron_god_lab_guest.py --source D:/engine.zip --source-sha256 <archive-sha> --wheelhouse D:/wheels --requirements D:/requirements.lock --requirements-sha256 <lock-sha> --dest C:/IronGodLab
+
+It refuses non-Windows or non-VirtualBox guests and active network adapters,
+requires verified input hashes and a new destination, installs into a local
+venv and runs selected smoke tests. It does not start a supervisor or
+perform a full-suite or actual-delivery qualification. Guest detection is
+a guardrail, not a security boundary; inspect hypervisor isolation first.
