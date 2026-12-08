@@ -82,11 +82,10 @@ def check_slice(graph: dict[str, Any], slice_id: str, repository: str, *, profil
                                 "is a Python literal, and a non-empty 'why'")
             if len(usable) < drafter.MIN_ROADMAP_EXAMPLES:
                 problems.append(f"at least {drafter.MIN_ROADMAP_EXAMPLES} usable acceptance examples are required (found {len(usable)})")
-            seen: dict[str, Any] = {}
+            from project_orchestrator.iron_god_example_literals import contradictory_example_calls
+
+            problems.extend(f"contradictory expected values for {call}" for call in contradictory_example_calls(raw))
             for example in usable:
-                if example["call"] in seen and seen[example["call"]] != example["expected"]:
-                    problems.append(f"contradictory expected values for {example['call']}")
-                seen[example["call"]] = example["expected"]
                 if decomposer.PLACEHOLDER_PATH.search(example["call"]):
                     problems.append(f"{example['call']} uses a 'path/to/' placeholder: a pure function cannot be specified against a file that does not exist")
         request_like = {"allowed_paths": allowed, "forbidden_paths": forbidden}

@@ -76,3 +76,27 @@ def validate_call_binding(call: ast.Call, declared: ast.arguments) -> None:
                    or k in bound_positional for k in keywords)
             or not required <= bound_positional | set(keywords)):
         raise ValueError("literal call does not bind to signature")
+
+def contradictory_example_calls(rows: list) -> list[str]:
+    """Diagnose conflicting literal oracles even when the contract is rejected.
+
+    This reports the original call spelling; no partial contract is admitted.
+    """
+    seen: dict[str, str] = {}
+    conflicts: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("call"), str) or "expected" not in row:
+            continue
+        call = row["call"].strip()
+        expression = "planned_function" + call[4:] if call.startswith("{fn}(") else call
+        try:
+            parse_example_call(expression)
+            expected = repr(row["expected"])
+            ast.literal_eval(expected)
+            key, oracle = literal_pair(expression, expected)
+        except (SyntaxError, ValueError, TypeError):
+            continue
+        if key in seen and seen[key] != oracle and call not in conflicts:
+            conflicts.append(call)
+        seen.setdefault(key, oracle)
+    return conflicts

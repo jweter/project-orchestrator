@@ -46,3 +46,10 @@ def test_bad_owner_contract_never_reaches_model(fault):
         examples += [{"call": f"{{fn}}({i})", "why": "additional", "expected": i} for i in range(3, 10)]
     request = {"capability_level": 1, "route": {"builder": "LOCAL"}, "acceptance_examples": examples}
     assert not drafter.eligible(request)
+
+def test_conflict_diagnostics_preserve_original_spelling_after_fail_closed_rejection():
+    rows = [{"call": "{fn}(' x ')", "expected": 1, "why": "first"},
+            {"call": '{fn}(" x ")', "expected": 2, "why": "conflict"},
+            {"call": "{fn}('  x  ')", "expected": 3, "why": "distinct"}]
+    assert literal.contradictory_example_calls(rows) == ['{fn}(" x ")']
+    assert drafter.roadmap_examples({"acceptance_examples": rows}) == []
