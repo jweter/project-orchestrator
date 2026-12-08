@@ -143,3 +143,56 @@ def test_environment_refund_does_not_restore_one_shot_permission(world):
     assert state["items"][IDENT]["packets"] == OLD + [NEW]
     assert state["items"][IDENT]["engineering_recovery_reservation"]["stage"] == "OUTCOME_RECORDED"
     assert backlog.plan_recovery_exclusion(item, state, items=items, max_level=1)
+
+def test_packet_binding_and_live_worker_gate(world):
+    from project_orchestrator import iron_god_recovery_launch as launch
+    root, _, item, _, _, _, claim = world
+    result = claim()
+    packet = {"packet_id": NEW, "repository": item["repository"], "base_sha": BASE,
+              "branch": "iron-god/test/turn", "worktree": str(root / "worktree"),
+              "slice": {"id": IDENT, "build": item["build"]}}
+    bound = launch.bind(packet, result, generation=17, supervisor_id="supervisor")
+    assert bound["slice"]["build"] == result["candidate_build"]
+    assert packet["slice"]["build"] == item["build"]
+    assert launch.pending(backlog.load_state(root)) == {IDENT: NEW}
+    active = {"packet_id": NEW, "task_id": IDENT, "repository": item["repository"],
+              "base_sha": BASE, "branch": packet["branch"], "worktree": packet["worktree"],
+              "lease_id": LEASE, "launch_state": "SPAWN_UNCONFIRMED",
+              "recovery_packet_sha256": launch.digest(bound)}
+    (root/"active.json").write_text(json.dumps(active), encoding="utf-8")
+    assert launch.verify(root, bound, release_sha=RELEASE) == bound["engineering_recovery"]
+    backlog.record_item(root, IDENT, packet_id=NEW, outcome="DISPATCHED")
+    active["launch_state"] = "SPAWN_CONFIRMED"
+    (root/"active.json").write_text(json.dumps(active), encoding="utf-8")
+    assert launch.verify(root, bound, release_sha=RELEASE) == bound["engineering_recovery"]
+    for field in ("base_sha", "repository", "branch", "worktree"):
+        bad = {**bound, field: "changed"}
+        with pytest.raises(ValueError):
+            launch.verify(root, bad, release_sha=RELEASE)
+    with pytest.raises(ValueError):
+        launch.verify(root, bound, release_sha="d"*40)
+    stripped = {k: v for k, v in bound.items() if k != "engineering_recovery"}
+    with pytest.raises(ValueError):
+        launch.verify(root, stripped, release_sha=RELEASE)
+    bad = copy.deepcopy(bound)
+    bad["slice"]["build"]["examples"] = ["other"]
+    with pytest.raises(ValueError):
+        launch.verify(root, bad, release_sha=RELEASE)
+    (root/"active.json").unlink()
+    with pytest.raises(OSError):
+        launch.verify(root, bound, release_sha=RELEASE)
+    assert launch.pending(backlog.load_state(root)) == {IDENT: NEW}
+    backlog.record_item(root, IDENT, packet_id=NEW, outcome="FAIL: SLICE_TESTS_FAILED")
+    assert launch.pending(backlog.load_state(root)) == {}
+    with pytest.raises(ValueError):
+        launch.verify(root, bound, release_sha=RELEASE)
+
+
+def test_corrupt_recovery_record_cannot_disappear_from_pending(world):
+    from project_orchestrator import iron_god_recovery_launch as launch
+    root, _, _, _, _, _, claim = world
+    claim()
+    state = backlog.load_state(root)
+    state["items"][IDENT].pop("engineering_recovery_reservation")
+    with pytest.raises(ValueError):
+        launch.pending(state)

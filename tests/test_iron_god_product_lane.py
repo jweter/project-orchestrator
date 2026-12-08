@@ -3339,3 +3339,19 @@ def test_false_ci_block_recovers_only_exact_scoped_review_repair(compact_env, fa
     assert pl.recover_review_observation(lane, github, pid, blocked) is (fault is None)
     assert blocked["state"] == ("REPAIR_PENDING" if fault is None else "BLOCKED")
     assert not github.merged and not github.resolved
+
+def test_recovery_cas_before_packet_or_active_file_blocks_other_worker(env):
+    lane = pl.ProductLane(env.state)
+    lane.root.mkdir(parents=True, exist_ok=True)
+    pid = "PRODUCT-TEST-20261207T130000Z"
+    pl.atomic_json(backlog_mod.state_path(lane.root), {"schema_version": 1, "items": {
+        "RM-held": {"outcome": backlog_mod.ENGINEERING_RECOVERY_RESERVED,
+                    "packets": [pid], "attempts": 1, "engineering_recovery_reservation": {
+                        "item_id": "RM-held", "packet_id": pid, "stage": "RESERVED_BEFORE_LAUNCH"}}}})
+    runner = Runner()
+    result = step(env, runner)
+    assert result["status"] == "ORPHANED_ENGINEERING_RECOVERY_RESERVATION"
+    assert result["packet_ids"] == [pid]
+    assert runner.spawned == 0
+    assert not lane.active_path.exists()
+    assert not lane.ledger()["packets"]
