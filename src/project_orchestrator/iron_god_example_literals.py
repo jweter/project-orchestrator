@@ -25,3 +25,54 @@ def validate_example_argument(node: ast.AST, *, function_name: str) -> None:
     ):
         return
     ast.literal_eval(node)
+
+# Single syntax-identity contract for planning, worker validation and recovery.
+# Mapping order and the contents of string literals are deliberately preserved.
+MIN_DISTINCT_BUILD_EXAMPLES = 3
+MAX_DISTINCT_BUILD_EXAMPLES = 8
+
+
+def literal_identity(expression: str) -> str:
+    return ast.dump(ast.parse(expression.strip(), mode="eval").body, include_attributes=False)
+
+
+def literal_pair(call: str, expected_expression: str) -> tuple[str, str]:
+    return literal_identity(call), literal_identity(expected_expression)
+
+
+def parse_example_call(expression: str, *, function_name: str | None = None) -> ast.Call:
+    """Parse a direct literal call without evaluating code or expanding arguments."""
+    tree = ast.parse(expression.strip(), mode="eval").body
+    if not isinstance(tree, ast.Call) or not isinstance(tree.func, ast.Name):
+        raise ValueError("not a direct function call")
+    name = tree.func.id
+    if name.startswith("_") or (function_name is not None and name != function_name):
+        raise ValueError("not the planned public function")
+    keywords = [kw.arg for kw in tree.keywords]
+    if None in keywords or len(keywords) != len(set(keywords)):
+        raise ValueError("expanded or repeated keyword")
+    for arg in [*tree.args, *(kw.value for kw in tree.keywords)]:
+        validate_example_argument(arg, function_name=name)
+    return tree
+
+
+def validate_call_binding(call: ast.Call, declared: ast.arguments) -> None:
+    """Check required arguments and binding, without evaluating annotations/defaults.
+
+    Preserve the existing bounded fixed-argument policy: no expansion, extra
+    positional arguments or arbitrary kwargs, even for variadic signatures.
+    """
+    positional = [a.arg for a in [*declared.posonlyargs, *declared.args]]
+    positional_only = {a.arg for a in declared.posonlyargs}
+    keyword_only = {a.arg for a in declared.kwonlyargs}
+    required = set(positional[:len(positional) - len(declared.defaults)])
+    required.update(a.arg for a, default in zip(declared.kwonlyargs, declared.kw_defaults, strict=True)
+                    if default is None)
+    keywords = [kw.arg for kw in call.keywords]
+    bound_positional = set(positional[:len(call.args)])
+    if (len(call.args) > len(positional) or None in keywords
+            or len(keywords) != len(set(keywords))
+            or any(k in positional_only or k not in set(positional) | keyword_only
+                   or k in bound_positional for k in keywords)
+            or not required <= bound_positional | set(keywords)):
+        raise ValueError("literal call does not bind to signature")

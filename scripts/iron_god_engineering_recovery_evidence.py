@@ -6,7 +6,6 @@ Does not execute the product code or contact a model or GitHub.
 from __future__ import annotations
 
 import argparse
-import ast
 import hashlib
 import json
 import re
@@ -21,6 +20,9 @@ for _path in (str(ROOT / "src"), str(ROOT)):
     sys.path.insert(0, _path)
 
 from scripts import iron_god_product_worker as worker  # noqa: E402
+from project_orchestrator.iron_god_example_literals import (  # noqa: E402
+    MAX_DISTINCT_BUILD_EXAMPLES, MIN_DISTINCT_BUILD_EXAMPLES, literal_pair,
+)
 
 SHA = re.compile(r"[0-9a-f]{40}")
 PACKET = re.compile(r"PRODUCT-[A-Z0-9-]+-\d{8}T\d{6}Z")
@@ -44,11 +46,6 @@ def _read(path: Path) -> tuple[dict, str]:
 def _git(root: Path, *args: str) -> str:
     return subprocess.check_output(["git", "--no-replace-objects", "-C", str(root), *args],
                                    text=True, timeout=30).strip()
-
-
-def _identity(call: str, expected: str) -> tuple[str, str]:
-    return (ast.dump(ast.parse(call.strip(), mode="eval").body, include_attributes=False),
-            ast.dump(ast.parse(expected, mode="eval").body, include_attributes=False))
 
 
 def audit(packet_path: Path, handback_path: Path, tree: Path) -> dict:
@@ -88,11 +85,11 @@ def audit(packet_path: Path, handback_path: Path, tree: Path) -> dict:
     for example in originals:
         if not isinstance(example, dict) or not isinstance(example.get("call"), str) or "expected" not in example:
             raise ValueError("RECOVERY_EXAMPLE_INVALID")
-        pairs.add(_identity(example["call"], repr(example["expected"])))
-    if not 3 <= len(pairs) <= 8 or len({p[0] for p in pairs}) != len(pairs):
+        pairs.add(literal_pair(example["call"], repr(example["expected"])))
+    if not MIN_DISTINCT_BUILD_EXAMPLES <= len(pairs) <= MAX_DISTINCT_BUILD_EXAMPLES or len({p[0] for p in pairs}) != len(pairs):
         raise ValueError("RECOVERY_NOT_EQUIVALENT_DUPLICATES")
     validated = worker.validate_plan(plan, tree, base, packet)
-    actual = {_identity(e["call"], e["expected"]) for e in validated["examples"]}
+    actual = {literal_pair(e["call"], e["expected"]) for e in validated["examples"]}
     if actual != pairs or len(validated["examples"]) != len(pairs):
         raise ValueError("RECOVERY_VALIDATION_DROPPED_OR_CHANGED_CASE")
     if validated["module_path"] != plan["module_path"]:
