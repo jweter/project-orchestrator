@@ -20,6 +20,7 @@ from . import iron_god_microtask_progress as microtask_progress
 from . import iron_god_learning_feedback as learning_feedback
 from . import iron_god_model_routing as model_routing
 from . import iron_god_development_memory as memory
+from . import iron_god_failure_context as failure_context
 from . import iron_god_observability as observability
 
 SCHEMA_VERSION = 1
@@ -171,6 +172,7 @@ def attempt_memory(state_root: Path, *, repository: str = "", limit: int = 8) ->
                 "worker_outcome": "OBSERVED_WORKER_RESULT",
                 "outcome_class": "PASS" if row["failure_class"] == "PASSED" else "NOT_VERIFIED_PASS",
                 "recorded_at_utc": row["recorded_at_utc"],
+                "failure_context": failure_context.observe(Path(state_root) / "iron-god-products", dict(row)),
             })
         return {
             "source": "development-memory.sqlite3", "status": "OK",
