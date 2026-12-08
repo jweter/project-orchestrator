@@ -1,5 +1,28 @@
 # Iron God Lab: Windows qualification environment
 
+## No-extra-storage path (preferred on Azathoth)
+
+Use the existing public-repository Windows CI VMs for full collection,
+and a small local fixture replay for fast debugging. Neither requires
+a dedicated guest disk. The ordinary CI workflow and required status
+contexts are unchanged; no new runner, schedule or paid service.
+
+In a clean disposable checkout with the existing development dependencies:
+
+    python scripts/iron_god_lab_replay.py --scratch-parent C:/IronGod/TestTemp
+
+The replay uses separate scratch profile, temp, Git configuration and
+Ollama lock paths, an allowlisted environment, local-only Git protocol,
+and selected existing deterministic test fixtures. It retains JUnit and
+a receipt outside the checkout. It is not a security sandbox: use only
+reviewed source and fixtures, never untrusted generated code. It does
+not launch production, perform actual inference or replace full preflight.
+No skipped tests or missing receipts count as a pass. Existing Windows CI
+proves fresh-VM integration, not Windows 11 guest installation, live
+Ollama, host power loss, or actual autonomous delivery.
+
+## Optional persistent VM
+
 Lab 0.1 uses the existing engine and tests, not a competing scheduler.
 Requires VirtualBox 7.2, verified official Windows 11 ISO and a
 destination with 120 GiB free (100 GiB dynamic disk plus reserve).
