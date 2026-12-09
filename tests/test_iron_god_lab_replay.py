@@ -1,3 +1,5 @@
+import pytest
+
 from scripts import iron_god_lab_replay as lab
 
 
@@ -26,3 +28,49 @@ def test_replay_counts_failures_and_skips(tmp_path):
 
 def test_all_curated_modules_exist():
     assert all((lab.ROOT / test.split("::")[0]).is_file() for test in lab.TESTS)
+
+def test_mve_candidate_must_match_exact_revision():
+    sha = "a" * 40
+    lab.validate_candidate("mve", sha, sha)
+    lab.validate_candidate("regression", None, sha)
+    with pytest.raises(ValueError, match="EXPECTED_REVISION_REQUIRED"):
+        lab.validate_candidate("mve", None, sha)
+    for invalid in ("a" * 7, "b" * 40, "HEAD"):
+        with pytest.raises(ValueError, match="REVISION_MISMATCH"):
+            lab.validate_candidate("mve", invalid, sha)
+    with pytest.raises(ValueError, match="UNKNOWN_PROFILE"):
+        lab.validate_candidate("unknown", sha, sha)
+
+
+@pytest.mark.parametrize("counts,passed", [
+    ({"tests": 10, "failures": 0, "errors": 0, "skipped": 0}, True),
+    ({"tests": 9, "failures": 0, "errors": 0, "skipped": 0}, False),
+    ({"tests": 11, "failures": 0, "errors": 0, "skipped": 0}, False),
+    ({"tests": 10, "failures": 1, "errors": 0, "skipped": 0}, False),
+    ({"tests": 10, "failures": 0, "errors": 1, "skipped": 0}, False),
+    ({"tests": 10, "failures": 0, "errors": 0, "skipped": 1}, False),
+    ({"tests": 10}, False),
+])
+def test_mve_requires_complete_evidence(counts, passed):
+    assert lab.evidence_passed(counts, 10) is passed
+
+
+def test_mve_profile_selects_exact_existing_scenarios():
+    selectors, count = lab.PROFILES["mve"]
+    assert len(selectors) == len(set(selectors)) == 8
+    assert count == 10
+    for selector in selectors:
+        file, name = selector.split("::")
+        assert "def " + name + "(" in (lab.ROOT / file).read_text(encoding="utf-8")
+
+@pytest.mark.parametrize("xml", [
+    '<testsuites/>',
+    '<testsuite tests="10" failures="0" errors="0"/>',
+    '<testsuite tests="10" failures="-1" errors="0" skipped="0"/>',
+    '<testsuite tests="10" failures="11" errors="0" skipped="0"/>',
+])
+def test_incomplete_or_invalid_junit_cannot_pass(tmp_path, xml):
+    report = tmp_path / "report.xml"
+    report.write_text(xml)
+    with pytest.raises(ValueError):
+        lab.result_counts(report)

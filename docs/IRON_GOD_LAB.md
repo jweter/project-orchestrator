@@ -21,6 +21,23 @@ No skipped tests or missing receipts count as a pass. Existing Windows CI
 proves fresh-VM integration, not Windows 11 guest installation, live
 Ollama, host power loss, or actual autonomous delivery.
 
+## Exact-candidate minimum viable engine (MVE) replay
+
+Run the dedicated ten-case MVE profile from a clean disposable checkout:
+
+    python scripts/iron_god_lab_replay.py --scratch-parent C:/IronGod/TestTemp --profile mve --expected-revision <40-char-commit>
+
+It refuses a different candidate revision before creating scratch state.
+The selected scenarios exercise the existing product lane with fake workers
+and GitHub, including exact target selection, successful simulated merge,
+failed preflight, no retries or fallback, changed base, invalid or missing
+target, historical attempts, and harvest of existing planning and Godot
+jobs. Exactly ten tests with zero failures, errors or skips are required.
+The receipt records the profile, selectors, expected and observed revision,
+expected case count and observed JUnit totals. This is simulated delivery
+qualification only; it grants no permission to change a live engine or
+claim real autonomous delivery. No additional storage device is required.
+
 ## Optional persistent VM
 
 Lab 0.1 uses the existing engine and tests, not a competing scheduler.
