@@ -1560,9 +1560,10 @@ def test_only_items_assigned_to_iron_god_are_dispatched_and_other_claims_reserve
     assert rejected == {} and backlog_mod.conflicts(items[1], items) == ["RS-1"]
     rows = {row["id"]: row for row in backlog_mod.ownership(items, {})}
     assert rows["RS-1"]["reservation"] == {"by": "chatgpt-dowork", "outcome": "ASSIGNED"}
-    assert rows["RS-2"]["conflicts"] == ["RS-1"] and rows["RS-2"]["files"] == ["pkg/core.py", "pkg/extra.py"]
+    assert rows["RS-2"]["conflicts"] == ["RS-1"] and rows["RS-2"]["files"] == ["pkg/core.py", "pkg/extra.py", "tests/test_extra.py"]
     elsewhere = backlog_item("RS-1", REPOS[1], assignee="chatgpt-dowork")
     elsewhere["interfaces"], elsewhere["build"]["module_path"] = ["pkg/other.py"], "pkg/other.py"
+    elsewhere["tests"] = ["tests/test_other.py"]
     backlog_env(env, [elsewhere, backlog_item("RS-2", REPOS[1])])
     assert step(env, Runner(plan=never_plans))["backlog_item"] == "RS-2"  # disjoint files: not blocked
     row = next(r for r in backlog_mod.ownership(*_live(env)) if r["id"] == "RS-2")

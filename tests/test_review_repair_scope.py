@@ -83,3 +83,34 @@ def test_repair_can_append_test_and_use_normal_verification_gate(tmp_path, monke
     assert outcome["status"] == "PASS"
     assert commits == [(["pkg/helper.py", "tests/test_helper.py"],
                         ["pkg/helper.py", "tests/test_helper.py"])]
+
+def test_review_repair_preserves_nonstandard_admitted_test(tmp_path, monkeypatch):
+    module, test, packet, repair = setup(tmp_path)
+    target = tmp_path / "tools/test_helper.py"
+    target.parent.mkdir()
+    test.rename(target)
+    packet["paths"].append("tools")
+    repair["test_path"] = "tools/test_helper.py"
+    repair["slice"] = {"build": {"module_path": "pkg/helper.py"}, "tests": [repair["test_path"]]}
+    monkeypatch.setattr(worker, "transcript_tail", lambda *args: "")
+    monkeypatch.setattr(worker, "changed_paths", lambda *args: ["pkg/helper.py", repair["test_path"]])
+    monkeypatch.setattr(worker, "slice_checks", lambda *args: {"ok": True})
+    monkeypatch.setattr(worker, "commit_and_verify", lambda *a, **kw: {"status": "PASS"})
+    calls = []
+    def agent(worktree, message, paths, check):
+        calls.append(paths)
+        module.write_text("def f(x):\n    return str(x)\n")
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write("\ndef test_new():\n    assert f(2) == '2'\n")
+    def execute():
+        return worker.execute_review_repair(
+            packet, repair, tmp_path, "a"*40, {}, lambda status, detail: {"status": status, "detail": detail},
+            authority=lambda: True, check=lambda: None, run_agent=agent, gates=lambda *a: None,
+            preflight=lambda *a: {"ok": True}, format_files=lambda *a: "")
+    assert execute()["status"] == "PASS"
+    assert calls == [["pkg/helper.py", "tools/test_helper.py"]]
+    repair["slice"]["tests"] = ["tests/test_helper.py"]
+    assert execute()["detail"] == "REVIEW_REPAIR_APPROVED_PATH_MISMATCH"
+    repair.pop("slice")
+    assert execute()["detail"] == "REVIEW_REPAIR_APPROVED_PATH_UNVERIFIABLE"
+    assert len(calls) == 1

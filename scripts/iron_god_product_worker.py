@@ -1571,9 +1571,25 @@ def execute_review_repair(packet: dict[str, Any], repair: dict[str, Any], worktr
     appended, then ordinary change gates and exact-head preflight still apply.
     The lane's original repair budget remains binding."""
     module, test = str(repair.get("module_path") or ""), str(repair.get("test_path") or "")
-    if (not module.endswith(".py") or module.startswith("tests/") or not _under(module, packet["paths"])
-            or _under(module, packet["planning"]["forbidden_paths"]) or not test.startswith("tests/")):
+    if (not re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*/)*[A-Za-z_][A-Za-z0-9_]*[.]py", module)
+            or module.startswith("tests/") or not _under(module, packet["paths"])
+            or _under(module, packet["planning"]["forbidden_paths"])):
         return finish("FAIL", f"REVIEW_REPAIR_MODULE_INVALID: {module[:120]}")
+    if not re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*/)*test_[A-Za-z0-9_]+[.]py", test) or test == module:
+        return finish("REVIEW_REQUIRED", "REVIEW_REPAIR_TEST_PATH_INVALID")
+    original = repair.get("slice") or {}
+    approved = original.get("build")
+    if approved and original.get("tests") is not None:
+        if approved.get("module_path") != module or original["tests"] != [test]:
+            return finish("REVIEW_REQUIRED", "REVIEW_REPAIR_APPROVED_PATH_MISMATCH")
+        try:
+            approved_roadmap_paths(worktree, base, {**packet, "slice": original}, module, test)
+        except PlanRejected as exc:
+            return finish("REVIEW_REQUIRED", str(exc))
+    elif not test.startswith("tests/"):
+        # Old packets without the admitted test snapshot cannot authorize a
+        # nonstandard test path retroactively.
+        return finish("REVIEW_REQUIRED", "REVIEW_REPAIR_APPROVED_PATH_UNVERIFIABLE")
     if not (worktree / module).is_file() or not (worktree / test).is_file():
         return finish("FAIL", "REVIEW_REPAIR_FILES_MISSING")
     if not repair.get("findings"):
@@ -1581,7 +1597,8 @@ def execute_review_repair(packet: dict[str, Any], repair: dict[str, Any], worktr
     # The ordinary source-change gate requires regression coverage. Do not burn
     # another Ollama attempt with a module-only prompt that must fail that gate.
     # A review comment never expands the owner-approved scope.
-    if not _under(test, packet["paths"]) or _under(test, packet["planning"]["forbidden_paths"]):
+    forbidden = [*packet["planning"]["forbidden_paths"], *(packet.get("avoid_paths") or [])]
+    if _under(module, forbidden) or not _under(test, packet["paths"]) or _under(test, forbidden):
         return finish("REVIEW_REQUIRED", "REVIEW_REPAIR_TEST_OUT_OF_APPROVED_SCOPE: " + test[:180])
     test_bytes = (worktree / test).read_bytes()
     handback["plan"] = {"mode": "review_repair", "module_path": module, "test_path": test,
