@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,35 @@ TESTS = (
     "tests/test_iron_god_product_lane.py::test_orphaned_ledger_packet_blocks_replacement_when_active_record_missing",
     "tests/test_iron_god_product_lane.py::test_failed_ci_blocks_the_turn_and_never_merges",
 )
+MVE_TESTS = tuple(
+    "tests/test_iron_god_product_lane.py::" + name for name in (
+        "test_mve_one_exact_task_and_no_retry_or_fallback",
+        "test_mve_exact_base_change_never_launches",
+        "test_mve_unapproved_or_missing_target_never_falls_back",
+        "test_mve_invalid_configuration_fails_closed",
+        "test_mve_transport_history_prevents_retry_even_if_backlog_row_missing",
+        "test_mve_harvests_previous_draft_before_new_dispatch",
+        "test_mve_spent_target_still_harvests_prior_planning_jobs",
+        "test_mve_harvests_godot_even_when_target_spent_and_dispatch_disabled",
+    )
+)
+FAULT_TESTS = tuple(
+    "tests/test_iron_god_product_lane.py::" + name for name in (
+        "test_spawn_uncertainty_survives_supervisor_restart_without_duplicate_worker",
+        "test_orphaned_ledger_packet_blocks_replacement_when_active_record_missing",
+        "test_worker_without_authenticated_process_fingerprint_remains_uncertain",
+        "test_failed_ci_blocks_the_turn_and_never_merges",
+        "test_code_still_failing_its_generated_tests_after_one_repair_fails_fast",
+        "test_failing_preflight_or_change_gates_never_publish",
+        "test_a_malformed_model_reply_is_a_failed_plan_not_a_crash",
+        "test_a_merge_failure_is_recorded_without_corrupting_the_backlog",
+        "test_owner_revocation_and_commissioning_stop_dispatch_of_an_eligible_item_until_authority_returns",
+        "test_unavailable_ci_observation_keeps_reservation_and_recovers",
+        "test_unavailable_ci_observation_expires_without_extending_deadline",
+    )
+)
+PROFILES = {"regression": (TESTS, None), "mve": (MVE_TESTS, 10),
+            "faults": (FAULT_TESTS, 13)}
 HOST_ENV = frozenset({"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC",
                       "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "OS",
                       "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432"})
@@ -49,11 +79,40 @@ def lab_environment(root: Path, scratch: Path, inherited: dict[str, str]) -> dic
 def result_counts(path: Path) -> dict[str, int]:
     root = ET.parse(path).getroot()
     suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
-    return {key: sum(int(s.attrib.get(key, "0")) for s in suites)
-            for key in ("tests", "failures", "errors", "skipped")}
+    keys = ("tests", "failures", "errors", "skipped")
+    if root.tag not in ("testsuite", "testsuites") or not suites:
+        raise ValueError("LAB_REPLAY_INVALID_JUNIT")
+    rows = []
+    for suite in suites:
+        if any(key not in suite.attrib for key in keys):
+            raise ValueError("LAB_REPLAY_INCOMPLETE_JUNIT")
+        row = {key: int(suite.attrib[key]) for key in keys}
+        if any(value < 0 for value in row.values()) or (
+            row["failures"] + row["errors"] + row["skipped"] > row["tests"]
+        ):
+            raise ValueError("LAB_REPLAY_INVALID_JUNIT")
+        rows.append(row)
+    return {key: sum(row[key] for row in rows) for key in keys}
 
 
-def replay(parent: Path) -> tuple[dict, int]:
+def validate_candidate(profile: str, expected: str | None, revision: str) -> None:
+    if profile not in PROFILES:
+        raise ValueError("LAB_REPLAY_UNKNOWN_PROFILE")
+    if PROFILES[profile][1] is not None and expected is None:
+        raise ValueError("LAB_REPLAY_EXPECTED_REVISION_REQUIRED")
+    if expected is not None and (not re.fullmatch(r"[0-9a-f]{40}", expected)
+                                 or expected != revision):
+        raise ValueError("LAB_REPLAY_REVISION_MISMATCH")
+
+
+def evidence_passed(counts: dict[str, int], expected_count: int | None) -> bool:
+    tests = counts.get("tests", 0)
+    return (tests > 0 and (expected_count is None or tests == expected_count)
+            and all(counts.get(k) == 0 for k in ("errors", "failures", "skipped")))
+
+
+def replay(parent: Path, *, profile: str = "regression",
+           expected_revision: str | None = None) -> tuple[dict, int]:
     if sys.platform != "win32":
         raise ValueError("LAB_REPLAY_WINDOWS_REQUIRED")
     parent = parent.resolve(strict=True)
@@ -67,6 +126,8 @@ def replay(parent: Path) -> tuple[dict, int]:
     if git("status", "--porcelain", "--untracked-files=all"):
         raise ValueError("LAB_REPLAY_CLEAN_DISPOSABLE_CHECKOUT_REQUIRED")
     revision = git("rev-parse", "HEAD")
+    validate_candidate(profile, expected_revision, revision)
+    tests, expected_count = PROFILES[profile]
     scratch = Path(tempfile.mkdtemp(prefix="iron-god-lab-", dir=parent))
     env = lab_environment(ROOT, scratch, dict(os.environ))
     report = scratch / "junit.xml"
@@ -74,20 +135,21 @@ def replay(parent: Path) -> tuple[dict, int]:
     counts = {}
     code = 1
     try:
-        run = subprocess.run([sys.executable, "-m", "pytest", "-q", *TESTS,
+        run = subprocess.run([sys.executable, "-m", "pytest", "-q", *tests,
                               "--basetemp", str(scratch / "pytest"),
                               "--junitxml", str(report)],
                              cwd=ROOT, env=env, timeout=300)
         if report.is_file():
             counts = result_counts(report)
-        if (run.returncode == 0 and counts.get("tests", 0) > 0
-                and all(counts.get(k) == 0 for k in ("errors", "failures", "skipped"))
+        if (run.returncode == 0 and evidence_passed(counts, expected_count)
                 and git("rev-parse", "HEAD") == revision
                 and not git("status", "--porcelain", "--untracked-files=all")):
             status, code = "FIXTURE_REPLAY_PASSED", 0
     except (OSError, ValueError, ET.ParseError, subprocess.SubprocessError):
         pass
     receipt = {"status": status, "revision": revision, "counts": counts,
+               "profile": profile, "expected_revision": expected_revision,
+               "expected_test_count": expected_count, "test_selectors": list(tests),
                "scratch": str(scratch), "virtual_machine": False,
                "full_preflight_passed": False, "actual_delivery_verified": False}
     (scratch / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
@@ -97,9 +159,12 @@ def replay(parent: Path) -> tuple[dict, int]:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scratch-parent", type=Path, required=True)
+    parser.add_argument("--profile", choices=PROFILES, default="regression")
+    parser.add_argument("--expected-revision")
     args = parser.parse_args()
     try:
-        receipt, code = replay(args.scratch_parent)
+        receipt, code = replay(args.scratch_parent, profile=args.profile,
+                               expected_revision=args.expected_revision)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"LAB_REPLAY_REFUSED: {exc}\n")
     print(json.dumps(receipt, indent=2))
