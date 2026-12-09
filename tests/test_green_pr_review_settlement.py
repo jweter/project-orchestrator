@@ -105,12 +105,12 @@ def test_authenticated_exact_head_finding_can_start_repair_without_clean_approva
                "updated_at": _iso(600), "user": {"login": "chatgpt-codex-connector[bot]"}}
     monkeypatch.setattr(merger, "gh_paginated", lambda endpoint: [comment] if "/comments" in endpoint else [])
     assert merger.review_repair_ready("o/r", 1, head, threads)
-    for changes in ({"commit_id": "b"*40}, {"updated_at": _iso(10)},
+    for changes in ({"commit_id": "b"*40},
                     {"user": {"login": "untrusted"}}, {"body": "P2 other"}, {"path": "pkg/b.py"}):
         monkeypatch.setattr(merger, "gh_paginated", lambda endpoint, changes=changes: [{**comment, **changes}] if "/comments" in endpoint else [])
         assert not merger.review_repair_ready("o/r", 1, head, threads)
 
-def test_repair_waits_for_latest_exact_head_activity_and_authenticates_all_findings(monkeypatch):
+def test_repair_does_not_wait_on_clock_but_authenticates_all_findings(monkeypatch):
     head = "a"*40
     body = "P2 regression <!-- codex-code-review-finding:v1 -->"
     first = {"commit_id": head, "path": "pkg/a.py", "body": body,
@@ -122,11 +122,11 @@ def test_repair_waits_for_latest_exact_head_activity_and_authenticates_all_findi
     monkeypatch.setattr(merger, "gh_paginated", lambda endpoint: comments if "/comments" in endpoint else reviews)
     assert merger.review_repair_ready("o/r", 1, head, threads)
     comments.append({**first, "body": "follow-up", "updated_at": _iso(10)})
-    assert not merger.review_repair_ready("o/r", 1, head, threads)
+    assert merger.review_repair_ready("o/r", 1, head, threads)
     comments[-1]["commit_id"] = "b"*40
     assert merger.review_repair_ready("o/r", 1, head, threads)
     reviews.append({"commit_id": head, "submitted_at": _iso(10), "state": "COMMENTED"})
-    assert not merger.review_repair_ready("o/r", 1, head, threads)
+    assert merger.review_repair_ready("o/r", 1, head, threads)
     reviews[0]["submitted_at"] = _iso(600)
     assert merger.review_repair_ready("o/r", 1, head, threads)
     reviews[0]["state"] = "PENDING"
@@ -134,3 +134,19 @@ def test_repair_waits_for_latest_exact_head_activity_and_authenticates_all_findi
     reviews.clear()
     threads[0]["comments"].append({"commit": head, "body": "P2 unverified finding"})
     assert not merger.review_repair_ready("o/r", 1, head, threads)
+
+def test_recent_completed_review_passes_but_pending_review_still_blocks(monkeypatch):
+    head = "a" * 40
+    created = _iso(10)
+    reviews = [{"user": {"login": "reviewer"}, "author_association": "COLLABORATOR",
+                "state": "APPROVED", "commit_id": head, "submitted_at": _iso(1)}]
+    monkeypatch.setattr(merger, "gh_json", lambda args:
+                        {"user": {"login": "jweter"}} if args[-1].endswith("/pulls/1")
+                        else {"commit": {"committer": {"date": created}}})
+    monkeypatch.setattr(merger, "gh_paginated", lambda endpoint: reviews if endpoint.endswith("/reviews") else [])
+    assert merger.review_settled("o/r", 1, head, created)
+    reviews.append({"state": "PENDING", "commit_id": head})
+    assert not merger.review_settled("o/r", 1, head, created)
+    reviews.pop()
+    reviews[0]["commit_id"] = "b" * 40
+    assert not merger.review_settled("o/r", 1, head, created)
