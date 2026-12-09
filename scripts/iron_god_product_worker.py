@@ -262,6 +262,40 @@ def repair_signature(signature: str) -> tuple[str, list[str]]:
     return ast.unparse(function).splitlines()[0], fixer.repaired
 
 
+def approved_roadmap_paths(worktree: Path, base: str, packet: dict[str, Any],
+                           module: str, test: str) -> None:
+    """Enforce the committed graph's scope, not just the portfolio envelope."""
+    slice_ = packet.get("slice") or {}
+    ref = str(slice_.get("roadmap_ref") or "")
+    if not ref.startswith("engineering/") and slice_.get("origin") != "roadmap-derived":
+        return
+    from project_orchestrator import iron_god_external_acceptance as acceptance
+    from project_orchestrator.iron_god_roadmap_refill import _matches
+
+    match = re.fullmatch(r"(engineering/[A-Za-z0-9_.-]+[.]json)#([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)", ref)
+    if not match or not re.fullmatch(r"[0-9a-f]{40}", base):
+        raise PlanRejected("PLAN_ROADMAP_SCOPE_UNVERIFIABLE")
+    source, capability, ident = match.groups()
+    try:
+        control = _git(worktree, "show", f"{base}:engineering/control-plane.json")
+        graph = _git(worktree, "show", f"{base}:{source}")
+        if control.returncode or graph.returncode:
+            raise ValueError("missing authority")
+        config = acceptance._object(control.stdout)
+        if config.get("capability_graph") != source or source not in config.get("authoritative_documents", []):
+            raise ValueError("undeclared authority")
+        contract = acceptance._slice(acceptance._object(graph.stdout), capability, ident)
+        allowed, forbidden = contract["allowed_paths"], contract.get("forbidden_paths", [])
+        if (not isinstance(allowed, list) or not allowed
+                or not isinstance(forbidden, list)
+                or not all(isinstance(x, str) and x for x in allowed + forbidden)):
+            raise ValueError("invalid scope")
+    except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
+        raise PlanRejected("PLAN_ROADMAP_SCOPE_UNVERIFIABLE") from exc
+    if any(not _matches(path, allowed) or _matches(path, forbidden) for path in (module, test)):
+        raise PlanRejected("PLAN_PATH_OUTSIDE_ROADMAP_SCOPE")
+
+
 def validate_plan(plan: Any, worktree: Path, base: str, packet: dict[str, Any]) -> dict[str, Any]:
     """Fail-closed checks before any code: one NEW module in an existing package, exact literal examples."""
     if not isinstance(plan, dict):
@@ -277,12 +311,29 @@ def validate_plan(plan: Any, worktree: Path, base: str, packet: dict[str, Any]) 
         raise PlanRejected(f"PLAN_PATH_INVALID: {module[:120]}")
     if not _under(module, packet["paths"]) or module.startswith("tests/"):
         raise PlanRejected("PLAN_PATH_OUTSIDE_ENVELOPE")
-    test = declared_test(packet, module) or f"tests/test_{module.rsplit('/', 1)[-1]}"
+    approved = (packet.get("slice") or {}).get("build")
+    if approved:
+        # The admission already chose the test path. Do not re-invent it at execution.
+        tests = (packet.get("slice") or {}).get("tests")
+        if (not isinstance(tests, list) or len(tests) != 1
+                or not isinstance(tests[0], str)):
+            raise PlanRejected("PLAN_APPROVED_TEST_PATH_UNVERIFIABLE")
+        test = tests[0].replace("\\", "/")
+        if "test_path" in approved and (not isinstance(approved["test_path"], str)
+                or approved["test_path"].replace("\\", "/") != test):
+            raise PlanRejected("PLAN_APPROVED_TEST_PATH_MISMATCH")
+        if not re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*/)*test_[A-Za-z0-9_]+[.]py", test):
+            raise PlanRejected("PLAN_APPROVED_TEST_PATH_INVALID")
+        if not _under(test, packet["paths"]) or test == module:
+            raise PlanRejected("PLAN_PATH_OUTSIDE_ENVELOPE")
+        approved_roadmap_paths(worktree, base, packet, module, test)
+    else:
+        test = declared_test(packet, module) or f"tests/test_{module.rsplit('/', 1)[-1]}"
 
     def exists(path: str) -> bool:
         return _git(worktree, "cat-file", "-e", f"{base}:{path}").returncode == 0
 
-    if exists(module):  # the function is new: give it its own module named after it
+    if exists(module) and not approved:  # self-planning only; approved files cannot be relocated
         module = f"{module.rsplit('/', 1)[0]}/{name}.py"
         test = declared_test(packet, module) or f"tests/test_{name}.py"
     forbidden = [*packet["planning"]["forbidden_paths"], *(packet.get("avoid_paths") or [])]

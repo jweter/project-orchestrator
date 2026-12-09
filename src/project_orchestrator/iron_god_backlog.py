@@ -124,6 +124,8 @@ def edit_files(item: dict[str, Any]) -> set[str]:
     for spec in (item.get("build"), item.get("direct")):
         if isinstance(spec, dict):
             files |= {str(spec[key]) for key in ("module_path", "test_path") if spec.get(key)}
+    if item.get("level") == 1 and isinstance(item.get("tests"), list):
+        files |= {path for path in item["tests"] if isinstance(path, str)}
     return {path.replace("\\", "/") for path in files}
 
 

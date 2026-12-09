@@ -1451,3 +1451,16 @@ def test_explicit_empty_engineering_evidence_does_not_infer_legacy_failure():
                                "engineering_failure_packets": {}},
                        "RM-a-r1": {"packets": ["p2"], "outcome": "FAIL: canonical preflight failed"}}}
     assert backlog.engineering_recovery_required(state, "RM-a") is None
+
+def test_level_one_draft_test_list_participates_in_scope_and_reservations():
+    request = request_for()
+    draft = good_draft(request, level=1, direct=None, interfaces=["pkg/extra.py"],
+                       build={"module_path": "pkg/extra.py", "function_name": "extra",
+                              "signature": "def extra(x):", "objective": "Return the bounded cache entry.",
+                              "examples": [{"call": "extra(1)", "expected": 1, "why": "identity"}]},
+                       tests=["outside/test_extra.py"])
+    assert "PATH_OUTSIDE_ROADMAP_SCOPE" in problems(draft, request)
+    draft["tests"] = ["tests/test_extra.py"]
+    assert "FILE_RESERVED_BY_OPEN_WORK" in problems(draft, request, reserved={"tests/test_extra.py"})
+    draft["tests"] = ["tests/test_extra.py", "tests/test_other.py"]
+    assert "APPROVED_TEST_PATH_UNVERIFIABLE" in problems(draft, request)
