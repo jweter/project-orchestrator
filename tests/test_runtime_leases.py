@@ -634,3 +634,97 @@ def test_real_client_exit_preserves_lease_until_proven_safe(tmp_path, dispatched
     else:
         assert pool.recover_benchmark(row["lease_id"], check=lambda: None)
         assert pool.running("resource:ollama") == 0
+
+def test_snapshot_observes_peer_phase_transition_without_mutating_authority(tmp_path):
+    caps = {"native-windows": 19, "resource:ollama": 1, "resource:unreal": 1}
+    state = tmp_path / "leases.json"
+    observer = RuntimeLeasePool(caps, state)
+    worker = RuntimeLeasePool(caps, state)
+    parent, resources = worker.acquire_worker("native-windows", "worker", ("resource:ollama",))
+    before = state.read_bytes()
+    assert observer.snapshot()["running"] == {
+        "native-windows": 1, "resource:ollama": 1, "resource:unreal": 0}
+    assert state.read_bytes() == before
+    new, resources = worker.transition_resources(
+        "worker", parent.lease_id, {k: v.lease_id for k, v in resources.items()}, ("resource:unreal",))
+    before = state.read_bytes()
+    assert observer.snapshot()["running"] == {
+        "native-windows": 1, "resource:ollama": 0, "resource:unreal": 1}
+    assert state.read_bytes() == before
+    assert worker.release_worker("worker", new.lease_id, {v.worker_id: v.lease_id for v in resources.values()})
+    assert not observer.snapshot()["leases"]
+
+
+def test_snapshot_refuses_corrupt_peer_state_not_empty_capacity(tmp_path):
+    state = tmp_path / "leases.json"
+    pool = RuntimeLeasePool({"native-windows": 1}, state)
+    pool.acquire("native-windows", "worker")
+    state.write_text("{broken", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="RUNTIME_LEASE_STATE_INVALID"):
+        pool.snapshot()
+    assert state.read_text(encoding="utf-8") == "{broken"
+
+
+def test_nineteen_logical_workers_share_durable_phase_capacity(tmp_path):
+    # Fixture-only capacities: no installed authority, real models, builds or
+    # production lease changes. One coordinating observer is outside the pool.
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    caps = {"native-windows": 19, "resource:ollama": 1, "resource:unreal": 1}
+    state = tmp_path / "leases.json"
+    coordinator = RuntimeLeasePool(caps, state)
+    barrier = Barrier(20)
+
+    def admit(index):
+        pool = RuntimeLeasePool(caps, state)
+        ident = f"worker-{index}"
+        barrier.wait(timeout=20)
+        parent, resources = pool.acquire_worker("native-windows", ident, ())
+        assert resources == {}
+        return parent
+
+    with ThreadPoolExecutor(max_workers=19) as executor:
+        futures = [executor.submit(admit, index) for index in range(19)]
+        barrier.wait(timeout=20)
+        parents = [f.result(timeout=20) for f in futures]
+    assert coordinator.snapshot()["running"]["native-windows"] == 19
+    with pytest.raises(RuntimeError, match="RUNTIME_SATURATED:native-windows"):
+        coordinator.acquire_worker("native-windows", "overflow", ())
+    phase_owner = RuntimeLeasePool(caps, state)
+    first, resources = phase_owner.transition_resources(
+        parents[0].worker_id, parents[0].lease_id, {}, ("resource:ollama",))
+    assert coordinator.snapshot()["running"]["resource:ollama"] == 1
+    with pytest.raises(RuntimeError, match="RUNTIME_SATURATED:resource:ollama"):
+        phase_owner.transition_resources(parents[1].worker_id, parents[1].lease_id, {}, ("resource:ollama",))
+    first, resources = phase_owner.transition_resources(
+        first.worker_id, first.lease_id, {k: v.lease_id for k, v in resources.items()}, ("resource:unreal",))
+    second, inference = phase_owner.transition_resources(
+        parents[1].worker_id, parents[1].lease_id, {}, ("resource:ollama",))
+    assert coordinator.snapshot()["running"] == {
+        "native-windows": 19, "resource:ollama": 1, "resource:unreal": 1}
+    assert phase_owner.release_worker(first.worker_id, first.lease_id,
+                                     {v.worker_id: v.lease_id for v in resources.values()})
+    assert phase_owner.release_worker(second.worker_id, second.lease_id,
+                                     {v.worker_id: v.lease_id for v in inference.values()})
+    for parent in parents[2:]:
+        assert phase_owner.release_worker(parent.worker_id, parent.lease_id, {})
+    assert not coordinator.snapshot()["leases"]
+
+def test_live_lock_release_retries_windows_sharing_violation(tmp_path, monkeypatch):
+    state = tmp_path / "leases.json"
+    lock = state.with_suffix(".json.lock")
+    pool = RuntimeLeasePool({"native-windows": 1}, state)
+    original_unlink = type(lock).unlink
+    denied = []
+
+    def flaky_unlink(path, *args, **kwargs):
+        if path == lock and len(denied) < 2:
+            denied.append(json.loads(path.read_text(encoding="utf-8"))["token"])
+            raise PermissionError(32, "sharing violation", str(path))
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(lock), "unlink", flaky_unlink)
+    assert pool.acquire("native-windows", "worker").worker_id == "worker"
+    assert len(denied) == 2 and denied[0] == denied[1]
+    assert not lock.exists()
+    assert pool.snapshot()["running"]["native-windows"] == 1

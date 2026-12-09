@@ -143,12 +143,24 @@ class RuntimeLeasePool:
         try:
             yield
         finally:
-            try:
-                current=json.loads(lock.read_text(encoding="utf-8"))
-                if current.get("token")==token:
-                    lock.unlink()
-            except (FileNotFoundError,OSError,json.JSONDecodeError):
-                pass
+            # Windows contenders briefly open this file to check owner identity.
+            # Retry sharing violations only for our own token. Never remove a
+            # successor's lock or infer stale ownership from elapsed time.
+            release_deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    current = json.loads(lock.read_text(encoding="utf-8"))
+                    if current.get("token") == token:
+                        lock.unlink()
+                    break
+                except FileNotFoundError:
+                    break
+                except PermissionError as exc:
+                    if time.monotonic() >= release_deadline:
+                        raise RuntimeError("RUNTIME_LEASE_LOCK_RELEASE_TIMEOUT") from exc
+                    time.sleep(0.02)
+                except (OSError, json.JSONDecodeError, AttributeError) as exc:
+                    raise RuntimeError("RUNTIME_LEASE_LOCK_RELEASE_UNVERIFIED") from exc
 
     def _reload(self):
         self._leases.clear()
@@ -222,7 +234,7 @@ class RuntimeLeasePool:
         if not self.state_path:return
         self.state_path.parent.mkdir(parents=True,exist_ok=True)
         tmp=self.state_path.with_suffix(self.state_path.suffix+".tmp")
-        tmp.write_text(json.dumps(self.snapshot(),indent=2,sort_keys=True)+"\n",encoding="utf-8")
+        tmp.write_text(json.dumps(self._snapshot_loaded(),indent=2,sort_keys=True)+"\n",encoding="utf-8")
         tmp.replace(self.state_path)
 
     def running(self,runtime_id:str)->int:
@@ -664,6 +676,19 @@ class RuntimeLeasePool:
         return sorted(removed)
 
     def snapshot(self)->dict:
+        """Observe the current durable capacity, not an earlier pool instance's cache.
+
+        A worker may change its resource phase in another process between
+        supervisor turns. Reload under the existing transaction lock without
+        recovering or releasing anything. Invalid/uncertain state is never
+        reported as empty capacity. Persistence uses the already-locked view.
+        """
+        with self._locked():
+            if self.state_path:
+                self._reload()
+            return self._snapshot_loaded()
+
+    def _snapshot_loaded(self)->dict:
         return {"schema_version":2,"capacities":dict(self._capacities),
           "running":{rid:self.running(rid) for rid in self._capacities},
           "leases":[x.__dict__ for x in sorted(self._leases.values(),key=lambda x:x.worker_id)]}
