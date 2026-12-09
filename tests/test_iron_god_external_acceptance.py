@@ -132,3 +132,32 @@ def test_native_acceptance_requires_complete_fresh_evidence(tmp_path, monkeypatc
         with pytest.raises((ea.AcceptanceRefused, RuntimeError)):
             ea.verify_native(checkout, scratch, {"repository": "jweter/core"}, {}, {}, **kwargs)
     assert list(scratch.iterdir()) == []
+
+@pytest.mark.parametrize("result,kind,rc,baseline", [
+    ({"command": "prepare repository environment", "returncode": None, "environment": "FAILED"},
+     "environment_preparation", None, False),
+    ({"command": "probe Core fixture dependency", "returncode": None, "environment": "DEPENDENCY_BLOCKED"},
+     "dependency_probe", None, False),
+    ({"command": "python engineering/preflight.py", "returncode": 1, "baseline_match": True},
+     "canonical_preflight", 1, True),
+    ({"command": "untrusted command", "returncode": True}, "unknown", None, False),
+    (None, "unknown", None, False),
+])
+def test_failure_diagnostic_classifies_without_granting_acceptance(result, kind, rc, baseline):
+    exc = ea.NativeCheckRefused("EXACT_CURRENT_MAIN_PREFLIGHT_FAILED", result)
+    assert isinstance(exc, ea.AcceptanceRefused)
+    assert exc.diagnostic["command_kind"] == kind
+    assert exc.diagnostic["returncode"] == rc
+    assert exc.diagnostic["baseline_match"] is baseline
+    assert "native_preflight_verified" not in exc.diagnostic
+
+
+def test_failure_diagnostic_keeps_first_failure_and_omits_raw_payload():
+    import json
+    result = {"command": "python engineering/preflight.py", "returncode": 1,
+              "failure_diagnostic": "ModuleNotFoundError: secret-value\nFAILED tests/test_one.py::test_case[private-data]",
+              "output_tail": "AssertionError: another-secret"}
+    report = ea.NativeCheckRefused("EXACT_CURRENT_MAIN_PREFLIGHT_FAILED", result).diagnostic
+    assert report["failure_types"] == ["ModuleNotFoundError", "AssertionError"]
+    assert report["failed_tests"] == ["tests/test_one.py::test_case"]
+    assert "secret" not in json.dumps(report) and "private-data" not in json.dumps(report)

@@ -195,6 +195,39 @@ def _strict_pass(result: dict[str, Any]) -> bool:
             and not result.get("baseline_match"))
 
 
+class NativeCheckRefused(AcceptanceRefused):
+    """Failure-only diagnostic; never an acceptance receipt."""
+
+    def __init__(self, reason: str, result: Any):
+        super().__init__(reason)
+        record = result if isinstance(result, dict) else {}
+        rc = record.get("returncode")
+        command = record.get("command")
+        output = "\n".join(str(record.get(key) or "")[:16000]
+                           for key in ("failure_diagnostic", "output_tail"))
+        # Extract bounded identifiers only; no arbitrary stdout, parameter values,
+        # exception messages, environment variables or credentials in this report.
+        markers = ("ModuleNotFoundError", "ImportError", "AssertionError",
+                   "PermissionError", "TimeoutError", "FileNotFoundError",
+                   "MemoryError", "SyntaxError", "OSError", "WinError")
+        self.diagnostic = {
+            "reason": reason,
+            "returncode": rc if type(rc) is int else None,
+            "baseline_match": record.get("baseline_match") is True,
+            "command_kind": ("canonical_preflight" if command == "python engineering/preflight.py"
+                             else "environment_preparation" if command == "prepare repository environment"
+                             else "dependency_probe" if command == "probe Core fixture dependency"
+                             else "pytest" if isinstance(command, str) and command.startswith("python -m pytest ")
+                             else "unknown"),
+            "environment_blocked": record.get("environment") in ("FAILED", "DEPENDENCY_BLOCKED"),
+            "failure_types": [marker for marker in markers
+                              if re.search(r"\b" + marker + r"\b", output)],
+            "failed_tests": list(dict.fromkeys(re.findall(
+                r"(?m)^FAILED\s+((?:tests|tools)/[A-Za-z0-9_/.-]+[.]py(?:::[A-Za-z_][A-Za-z0-9_]*){0,3})",
+                output)))[:12],
+        }
+
+
 def verify_native(checkout: Path, scratch: Path, packet: dict[str, Any], handback: dict[str, Any],
                   publication: dict[str, Any], *, main_head: Callable[[str], str],
                   check: Callable[[], None], targeted: Callable[..., dict[str, Any]],
@@ -218,19 +251,20 @@ def verify_native(checkout: Path, scratch: Path, packet: dict[str, Any], handbac
         test.write_text(source, encoding="utf-8", newline="\n")
         check()
         repo_result = targeted(checkout, initial["test"], check, 600)
-        _require(_strict_pass(repo_result), "REPOSITORY_TARGETED_TESTS_FAILED")
+        if not _strict_pass(repo_result):
+            raise NativeCheckRefused("REPOSITORY_TARGETED_TESTS_FAILED", repo_result)
         check()
         owner_result = targeted(checkout, str(test), check, 600)
         summary = str(owner_result.get("output_tail") or "")
         passed = re.findall(r"\b(\d+) passed\b", summary)
-        _require(_strict_pass(owner_result) and passed == [str(initial["example_count"])]
-                 and not re.search(r"\b\d+ (?:skipped|xfailed|xpassed|failed|errors?|deselected)\b", summary)
-                 and test.read_text(encoding="utf-8") == source,
-                 "INDEPENDENT_OWNER_TESTS_FAILED_OR_INCOMPLETE")
+        if not (_strict_pass(owner_result) and passed == [str(initial["example_count"])]
+                and not re.search(r"\b\d+ (?:skipped|xfailed|xpassed|failed|errors?|deselected)\b", summary)
+                and test.read_text(encoding="utf-8") == source):
+            raise NativeCheckRefused("INDEPENDENT_OWNER_TESTS_FAILED_OR_INCOMPLETE", owner_result)
         check()
         native = preflight(checkout, check, 7200)
-        _require(_strict_pass(native) and native.get("command") == "python engineering/preflight.py",
-                 "EXACT_CURRENT_MAIN_PREFLIGHT_FAILED")
+        if not (_strict_pass(native) and native.get("command") == "python engineering/preflight.py"):
+            raise NativeCheckRefused("EXACT_CURRENT_MAIN_PREFLIGHT_FAILED", native)
         check()
         _require(main_head(packet["repository"]) == current, "CURRENT_MAIN_MOVED_DURING_VERIFICATION")
         _require(audit(checkout, packet, handback, publication, current_main_sha=current) == initial,

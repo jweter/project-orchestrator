@@ -121,6 +121,12 @@ def main() -> int:
                      os.environ.get("IRON_GOD_ACCEPTED_SHA", ""))
         print(json.dumps(result, sort_keys=True))
         return 0
+    except acceptance.NativeCheckRefused as exc:
+        # Failure-only observation in the existing job log. No success receipt,
+        # reservation release, retry permission, or change to owner authority.
+        print(json.dumps({"status": "EXTERNAL_NATIVE_VERIFICATION_FAILED",
+                          "diagnostic": exc.diagnostic}, sort_keys=True))
+        return 1
     except Exception as exc:
         print(f"EXTERNAL_NATIVE_VERIFICATION_FAILED: {type(exc).__name__}: {str(exc)[:500]}")
         return 1
