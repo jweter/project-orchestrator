@@ -527,3 +527,72 @@ def test_merge_preserves_parent_branch_for_dependent_slices(monkeypatch):
     assert merger.merge("jweter/Project-Everward", candidate)["merged"]
     assert "--delete-branch" not in commands[0]
     assert commands[0][-2:] == ["--match-head-commit", "a" * 40]
+
+def test_dispatched_preflight_recovers_missing_rollup_without_relaxing_gates(monkeypatch):
+    import scripts.green_pr_merger as merger
+    import copy
+
+    head = "a" * 40
+    repo = merger.ORCHESTRATOR_REPO
+    candidate = pr(headRefOid=head, statusCheckRollup=[
+        {"name": "test", "workflowName": "CI", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    ])
+    workflow = {"id": 1, "name": "Preflight", "path": ".github/workflows/preflight.yml"}
+    run = {"id": 2, "name": "Preflight", "path": workflow["path"], "workflow_id": 1,
+           "head_sha": head, "run_attempt": 1, "status": "completed", "conclusion": "success"}
+    job = {"name": "full-preflight", "workflow_name": "Preflight", "head_sha": head,
+           "run_id": 2, "run_attempt": 1, "status": "completed", "conclusion": "success"}
+    replies = [workflow, {"total_count": 1, "workflow_runs": [run]},
+               {"total_count": 1, "jobs": [job]}]
+
+    def observe(responses, value=candidate):
+        pending = iter(responses)
+        monkeypatch.setattr(merger, "gh_json", lambda args: next(pending))
+        return merger.with_exact_preflight_evidence(repo, value)
+
+    recovered = observe(replies)
+    assert len(candidate["statusCheckRollup"]) == 1
+    assert merger.decide(recovered, repository=repo).eligible
+    assert not merger.decide(recovered, repository=repo, review_settled=False).eligible
+    for index, key, invalid in (
+        (0, "path", ".github/workflows/other.yml"),
+        (1, "head_sha", "b" * 40), (1, "workflow_id", 9),
+        (1, "conclusion", "failure"), (1, "status", "in_progress"),
+        (2, "head_sha", "b" * 40), (2, "run_id", 3),
+        (2, "run_attempt", 2), (2, "conclusion", "skipped"),
+        (2, "status", "queued"), (2, "workflow_name", "Other"),
+    ):
+        broken = copy.deepcopy(replies)
+        row = broken[index] if index == 0 else broken[index][("workflow_runs", "jobs")[index-1]][0]
+        row[key] = invalid
+        assert observe(broken) == candidate
+    for index in (1, 2):
+        broken = copy.deepcopy(replies)
+        broken[index]["total_count"] = 2
+        assert observe(broken) == candidate
+    conflicting = {**candidate, "statusCheckRollup": [*candidate["statusCheckRollup"],
+        {"name": "full-preflight", "workflowName": "Preflight", "status": "IN_PROGRESS"}]}
+    assert observe([], conflicting) == conflicting
+    assert observe([], {**candidate, "statusCheckRollup": []})["statusCheckRollup"] == []
+    monkeypatch.setattr(merger, "gh_json", lambda args: (_ for _ in ()).throw(RuntimeError("offline")))
+    assert merger.with_exact_preflight_evidence(repo, candidate) == candidate
+
+
+def test_dispatched_preflight_is_consumed_by_real_merge_and_promotion_paths(monkeypatch):
+    import scripts.green_pr_merger as merger
+
+    candidate = pr(number=9, headRefOid="a" * 40, createdAt="2020-01-01T00:00:00Z",
+                   statusCheckRollup=[{"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}])
+    calls = []
+    def recover(repo, value):
+        calls.append(repo)
+        return {**value, "statusCheckRollup": [*value["statusCheckRollup"],
+            {"name": "full-preflight", "workflowName": "Preflight",
+             "status": "COMPLETED", "conclusion": "SUCCESS"}]}
+    monkeypatch.setattr(merger, "with_exact_preflight_evidence", recover)
+    monkeypatch.setattr(merger, "blocking_review_findings", lambda *args: False)
+    monkeypatch.setattr(merger, "review_settled", lambda *args: True)
+    repo = merger.ORCHESTRATOR_REPO
+    assert merger.merge(repo, candidate, dry_run=True)["decision"] == "GREEN"
+    assert merger.promote(repo, {**candidate, "isDraft": True}, dry_run=True)["decision"] == "GREEN"
+    assert calls == [repo, repo]

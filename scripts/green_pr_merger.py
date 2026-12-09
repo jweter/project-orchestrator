@@ -272,7 +272,59 @@ def blocking_threads(threads:list[dict[str,Any]], head_sha:str)->list[dict[str,A
 def blocking_review_findings(repo:str, number:int, head_sha:str)->bool:
     return bool(blocking_threads(review_threads(repo,number),head_sha))
 
+def with_exact_preflight_evidence(repo: str, pr: dict[str, Any]) -> dict[str, Any]:
+    """PR rollups can omit manually dispatched Actions runs.
+
+    Recover only one exact-head run of the canonical workflow, with one
+    matching job and successful run AND job. Never replace conflicting
+    rollup evidence or infer a pass from absent, duplicate or partial data.
+    """
+    checks = pr.get("statusCheckRollup")
+    head = pr.get("headRefOid")
+    if (repo != ORCHESTRATOR_REPO or not isinstance(checks, list) or not checks
+            or not all(isinstance(c, dict) for c in checks)
+            or any(c.get("name") == "full-preflight" for c in checks)
+            or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)
+            or head == "0" * 40):
+        return pr
+    prefix = f"repos/{repo}/actions"
+    try:
+        workflow = gh_json(["api", f"{prefix}/workflows/preflight.yml"])
+        if (workflow.get("path") != ".github/workflows/preflight.yml"
+                or workflow.get("name") != "Preflight"
+                or type(workflow.get("id")) is not int):
+            return pr
+        payload = gh_json(["api", f"{prefix}/workflows/preflight.yml/runs?head_sha={head}&per_page=100"])
+        runs = payload.get("workflow_runs")
+        if payload.get("total_count") != 1 or not isinstance(runs, list) or len(runs) != 1:
+            return pr
+        run = runs[0]
+        if (run.get("head_sha") != head or run.get("workflow_id") != workflow["id"]
+                or run.get("path") != workflow["path"] or run.get("name") != workflow["name"]
+                or run.get("status") != "completed" or run.get("conclusion") != "success"
+                or type(run.get("id")) is not int or type(run.get("run_attempt")) is not int):
+            return pr
+        rid, attempt = run["id"], run["run_attempt"]
+        payload = gh_json(["api", f"{prefix}/runs/{rid}/attempts/{attempt}/jobs?per_page=100"])
+        jobs = payload.get("jobs")
+        if payload.get("total_count") != 1 or not isinstance(jobs, list) or len(jobs) != 1:
+            return pr
+        job = jobs[0]
+        if (job.get("head_sha") != head or job.get("run_id") != rid
+                or job.get("run_attempt") != attempt or job.get("name") != "full-preflight"
+                or job.get("workflow_name") != "Preflight"
+                or job.get("status") != "completed" or job.get("conclusion") != "success"):
+            return pr
+        return {**pr, "statusCheckRollup": [*checks, {
+            "name": "full-preflight", "workflowName": "Preflight",
+            "status": "COMPLETED", "conclusion": "SUCCESS",
+        }]}
+    except (RuntimeError, OSError, ValueError, TypeError, AttributeError, KeyError):
+        return pr
+
+
 def promote(repo:str,pr:dict[str,Any],dry_run:bool=False)->dict[str,Any]:
+    pr=with_exact_preflight_evidence(repo,pr)
     head=str(pr.get("headRefOid") or "")
     findings=blocking_review_findings(repo,int(pr["number"]),head)
     decision=decide(pr,blocking_findings=findings,age_seconds=_age_seconds(str(pr["createdAt"])),review_settled=review_settled(repo,int(pr["number"]),head,str(pr["createdAt"])),allow_draft=True,repository=repo)
@@ -288,6 +340,7 @@ def promote(repo:str,pr:dict[str,Any],dry_run:bool=False)->dict[str,Any]:
     return result
 
 def merge(repo:str,pr:dict[str,Any],dry_run:bool=False)->dict[str,Any]:
+    pr=with_exact_preflight_evidence(repo,pr)
     head=str(pr.get("headRefOid") or "")
     findings=blocking_review_findings(repo,int(pr["number"]),head)
     decision=decide(pr,blocking_findings=findings,age_seconds=_age_seconds(str(pr["createdAt"])),review_settled=review_settled(repo,int(pr["number"]),head,str(pr["createdAt"])),repository=repo)
