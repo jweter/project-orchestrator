@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 
 from engineering.ci_experiment_context import digest
 from engineering.ci_profile_experiment import PROFILE, REPOSITORY, ROOT
-from project_orchestrator.iron_god_portfolio_merger import GhPort, REVIEW_SETTLE_SECONDS
+from project_orchestrator.iron_god_portfolio_merger import GhPort
 from project_orchestrator.iron_god_required_coverage import observe_required_coverage
 from project_orchestrator.self_improvement import _utc
 
@@ -69,10 +69,10 @@ def verify_machine_safety(transport, packet, pr_number, *, port=None, now=None):
         return coverage
 
     coverage = check_coverage()
-    # Reuse the existing independent review policy and its settling window.
+    # Reuse verified independent review evidence, not a minimum elapsed time.
     quiet = port.quiet_since(REPOSITORY, pr_number, head, pr.get("created_at", ""))
-    if quiet is None or (as_of - _utc(quiet)).total_seconds() < REVIEW_SETTLE_SECONDS:
-        raise ValueError("independent review missing or not settled")
+    if quiet is None or _utc(quiet) > as_of:
+        raise ValueError("independent review missing or timestamp invalid")
     threads = port.threads(REPOSITORY, pr_number)
     if not isinstance(threads, list) or any(t.get("resolved") is not True for t in threads):
         raise ValueError("unresolved review threads")

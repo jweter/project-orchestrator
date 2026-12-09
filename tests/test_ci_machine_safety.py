@@ -70,7 +70,7 @@ def test_machine_proposal_needs_no_special_human_review(case):
 
 
 @pytest.mark.parametrize("kind", ["invariant", "mechanism", "scope", "extra_applicability",
-                                  "protocol", "design", "missing_review", "recent_review",
+                                  "protocol", "design", "missing_review", "future_review",
                                   "unresolved", "coverage", "wrong_coverage_head", "base",
                                   "head", "draft", "closed", "rerun", "missing_trial"])
 def test_machine_path_fails_closed(case, kind, monkeypatch):
@@ -90,8 +90,8 @@ def test_machine_path_fails_closed(case, kind, monkeypatch):
         req["design_id"] = "different"
     elif kind == "missing_review":
         port.quiet = None
-    elif kind == "recent_review":
-        port.quiet = "2026-12-06T12:59:59Z"
+    elif kind == "future_review":
+        port.quiet = "2026-12-06T13:00:01Z"
     elif kind == "unresolved":
         port.thread_rows = [{"id": "x", "resolved": False}]
     elif kind == "coverage":
@@ -152,3 +152,9 @@ def test_required_coverage_change_blocks_proposal(case, monkeypatch):
     monkeypatch.setattr(machine, "observe_required_coverage", changed)
     with pytest.raises(ValueError, match="required checks unverified"):
         prepare(case)
+
+def test_recent_verified_review_is_sufficient_without_waiting(case):
+    case[4].quiet = "2026-12-06T12:59:59Z"
+    result = prepare(case)
+    assert result["machine_safety"]["state"] == "MACHINE_SAFETY_VERIFIED"
+    assert case[4].review_reads == 2

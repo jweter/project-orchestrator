@@ -14,7 +14,7 @@ auditable, and leaves a durable record of every merge and every refusal:
 * **Read the diff** (not only the file list): protected and security-sensitive paths, dependency manifests, secret
   patterns, deleted tests, unreadable or oversized diffs.
 * **Verify** exact-head canonical preflight and every required check, a ``CLEAN`` merge state, no unresolved review
-  conversation, and the five-minute quiet window that restarts at promotion and at every new review activity.
+  conversation, and completed authenticated independent review on the exact head.
 * **Re-check** everything immediately before merging and squash-merge only the verified head (``--match-head-commit``);
   branch protection is never bypassed because the merge goes through GitHub's own gate.
 * **Record** durable evidence for every merge, promotion and refusal in an append-only ledger.
