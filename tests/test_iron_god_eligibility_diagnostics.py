@@ -34,7 +34,7 @@ def test_an_approved_buildable_item_is_eligible_and_is_the_one_dispatched() -> N
 def test_every_exclusion_has_a_named_reason() -> None:
     direct = {"module_path": "pkg/m.py"}
     elsewhere_build = {**item("x")["build"], "module_path": "other/theirs.py"}  # their own file: no reservation clash
-    items = [item("PROPOSED", status="proposed"), item("ELSEWHERE", assignee="another-agent", build=elsewhere_build),
+    items = [item("PROPOSED", status="proposed"), item("ELSEWHERE", assignee="another-agent", build=elsewhere_build, tests=["tests/test_theirs.py"]),
              item("TOO_HIGH", level=2, direct=direct), item("DONE", status="done"),
              item("WAITS", depends_on=["PROPOSED"]), item("SPENT"), item("SAME"), item("FLYING"),
              item("TRIED", level=2, direct=direct)]
