@@ -12,6 +12,11 @@ import pytest
 
 from scripts import iron_god_live_ollama_canary as live
 
+@pytest.fixture(autouse=True)
+def _local_endpoint(monkeypatch):
+    monkeypatch.delenv("OLLAMA_API_BASE", raising=False)
+
+
 SHA = "a" * 40
 SOURCES = (
     "def alpha() -> int:\n    return 1 + 1\n",
@@ -166,18 +171,21 @@ def test_ollama_telemetry_counts_only_proven_local_model_tokens() -> None:
     replies = [
         {
             "model_used": "qwen2.5-coder:7b",
+            "reported_model": "qwen2.5-coder:7b",
             "prompt_eval_count": 55,
             "eval_count": 21,
             "lowest_available_gib": 4.2,
         },
         {
             "model_used": "qwen2.5-coder:7b",
+            "reported_model": "qwen2.5-coder:7b",
             "prompt_eval_count": 62,
             "eval_count": 19,
             "lowest_available_gib": 3.9,
         },
         {
             "model_used": "qwen2.5-coder:7b",
+            "reported_model": "qwen2.5-coder:7b",
             "prompt_eval_count": 69,
             "eval_count": 27,
             "lowest_available_gib": 4.4,
@@ -202,6 +210,10 @@ def test_ollama_telemetry_counts_only_proven_local_model_tokens() -> None:
     "tamper",
     [
         {"model_used": "claude-code"},
+        {"reported_model": "other-model"},
+        {"reported_model": None},
+        {"lowest_available_gib": float("inf")},
+        {"lowest_available_gib": float("nan")},
         {"prompt_eval_count": None},
         {"eval_count": -1},
         {"lowest_available_gib": -0.1},
@@ -211,6 +223,7 @@ def test_ollama_telemetry_counts_only_proven_local_model_tokens() -> None:
 def test_unverified_local_model_telemetry_does_not_claim_proof(tamper) -> None:
     value = {
         "model_used": "qwen2.5-coder:7b",
+            "reported_model": "qwen2.5-coder:7b",
         "prompt_eval_count": 15,
         "eval_count": 6,
         "lowest_available_gib": 3.5,
@@ -238,3 +251,44 @@ def test_empty_telemetry_is_not_zero_cloud_proof() -> None:
     assert totals["provenance_verified"] is False
     assert totals["cloud_token_calls_observed"] is None
     assert totals["verified_edits_per_hour"] is None
+
+@pytest.mark.parametrize("endpoint,allowed", [
+    (None, True), ("http://127.0.0.1:11434", True),
+    ("http://127.0.0.1:11434/", True), ("http://localhost:11434", False),
+    ("https://127.0.0.1:11434", False), ("http://127.0.0.1:11435", False),
+    ("http://example.com:11434", False), ("http://127.0.0.1:11434/api", False),
+    ("http://user@127.0.0.1:11434", False), ("http://127.0.0.1:abc", False),
+])
+def test_only_fixed_loopback_endpoint_admitted(endpoint, allowed):
+    assert live.local_endpoint_verified(endpoint) is allowed
+
+
+def test_remote_endpoint_refused_before_model(monkeypatch, capsys):
+    monkeypatch.setenv("IRON_GOD_ACCEPTED_SHA", SHA)
+    monkeypatch.setenv("OLLAMA_API_BASE", "http://example.com:11434")
+    from project_orchestrator import iron_god_local_model
+    monkeypatch.setattr(iron_god_local_model, "guarded_generate",
+                        lambda *a, **k: pytest.fail("remote endpoint must never be called"))
+    assert live.main(["--run-disposable-live"]) == 2
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["status"] == "LOCAL_ENDPOINT_UNVERIFIED"
+    assert receipt["local_ollama_requested"] is False
+
+
+def test_attempted_model_with_missing_provenance_is_not_verified(monkeypatch, capsys):
+    monkeypatch.setenv("IRON_GOD_ACCEPTED_SHA", SHA)
+    from project_orchestrator import iron_god_local_model
+    monkeypatch.setattr(live.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=SHA))
+    monkeypatch.setattr(iron_god_local_model, "guarded_generate",
+                        lambda *a, **k: {"response": "{}", "model_used": iron_god_local_model.BUILDER_MODEL})
+    def fake_pipeline(**kwargs):
+        kwargs["ask_local"]("test")
+        return {"status": "THREE_INJECTED_LOCAL_MICROEDITS_VERIFIED",
+                "verified_edits": 3, "local_model_requests": 1}
+    monkeypatch.setattr(live, "run_disposable", fake_pipeline)
+    assert live.main(["--run-disposable-live"]) == 2
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["status"] == "LOCAL_MODEL_PROVENANCE_UNVERIFIED"
+    assert receipt["verified_edits"] == 0
+    assert receipt["local_ollama_requested"] is True
+    assert receipt["live_ollama_proven"] is False

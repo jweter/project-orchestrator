@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any, Callable
 
@@ -110,6 +112,18 @@ def run_disposable(
     }
 
 
+def local_endpoint_verified(raw: str | None) -> bool:
+    """Only the fixed loopback HTTP transport is eligible for this canary."""
+    try:
+        endpoint = urlsplit(raw or "http://127.0.0.1:11434")
+        return (endpoint.scheme == "http" and endpoint.hostname == "127.0.0.1"
+                and endpoint.username is None and endpoint.password is None
+                and endpoint.port == 11434 and endpoint.path in ("", "/")
+                and not endpoint.query and not endpoint.fragment)
+    except (ValueError, TypeError):
+        return False
+
+
 def summarize_ollama_telemetry(
     replies: list[dict[str, Any]],
     *,
@@ -121,11 +135,13 @@ def summarize_ollama_telemetry(
     verified = bool(replies) and all(
         isinstance(row, dict)
         and row.get("model_used") == expected_model
+        and row.get("reported_model") == expected_model
         and type(row.get("prompt_eval_count")) is int
         and row["prompt_eval_count"] >= 0
         and type(row.get("eval_count")) is int
         and row["eval_count"] >= 0
         and type(row.get("lowest_available_gib")) in (int, float)
+        and math.isfinite(row["lowest_available_gib"])
         and row["lowest_available_gib"] >= 0
         for row in replies
     )
@@ -217,6 +233,7 @@ def main(argv: list[str] | None = None) -> int:
     from project_orchestrator.execution_authority import evaluate_execution_authority
     from project_orchestrator.iron_god_local_model import (
         BUILDER_MODEL,
+        OllamaClient,
         guarded_generate,
     )
 
@@ -229,7 +246,16 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(receipt, sort_keys=True))
         return 2
 
+    if not local_endpoint_verified(os.environ.get("OLLAMA_API_BASE")):
+        print(json.dumps(_safe_receipt(
+            {"status": "LOCAL_ENDPOINT_UNVERIFIED", "verified_edits": 0},
+            actual_local_model=False,
+        ), sort_keys=True))
+        return 2
+
     def authorized() -> bool:
+        if not local_endpoint_verified(os.environ.get("OLLAMA_API_BASE")):
+            return False
         if evaluate_execution_authority(release_sha=accepted).permitted is not True:
             return False
         try:
@@ -263,6 +289,7 @@ def main(argv: list[str] | None = None) -> int:
         reply = guarded_generate(
             prompt,
             requested=BUILDER_MODEL,
+            client=OllamaClient(host="127.0.0.1", port=11434),
             num_ctx=2048,
             num_predict=200,
             json_mode=True,
@@ -279,6 +306,7 @@ def main(argv: list[str] | None = None) -> int:
         raw_telemetry.append(
             {
                 "model_used": reply.get("model_used"),
+                "reported_model": reply.get("model"),
                 "prompt_eval_count": reply.get("prompt_eval_count"),
                 "eval_count": reply.get("eval_count"),
                 "lowest_available_gib": reply.get("lowest_available_gib"),
@@ -298,10 +326,16 @@ def main(argv: list[str] | None = None) -> int:
         elapsed_s=time.monotonic() - started_s,
         verified_edits=result.get("verified_edits", 0),
     )
-    receipt = _safe_receipt(
-        result,
-        actual_local_model=telemetry["provenance_verified"],
+    provenance = (
+        telemetry["provenance_verified"]
+        and len(raw_telemetry) == result.get("local_model_requests")
+        and result.get("verified_edits") == 3
     )
+    receipt = _safe_receipt(result, actual_local_model=provenance)
+    receipt["local_ollama_requested"] = result.get("local_model_requests", 0) > 0
+    if result.get("status") == "THREE_INJECTED_LOCAL_MICROEDITS_VERIFIED" and not provenance:
+        receipt["status"] = "LOCAL_MODEL_PROVENANCE_UNVERIFIED"
+        receipt["verified_edits"] = 0
     receipt["observed_models"] = seen_models
     receipt["ollama_telemetry"] = telemetry
     print(json.dumps(receipt, sort_keys=True))
