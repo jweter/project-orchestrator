@@ -1560,9 +1560,10 @@ def test_only_items_assigned_to_iron_god_are_dispatched_and_other_claims_reserve
     assert rejected == {} and backlog_mod.conflicts(items[1], items) == ["RS-1"]
     rows = {row["id"]: row for row in backlog_mod.ownership(items, {})}
     assert rows["RS-1"]["reservation"] == {"by": "chatgpt-dowork", "outcome": "ASSIGNED"}
-    assert rows["RS-2"]["conflicts"] == ["RS-1"] and rows["RS-2"]["files"] == ["pkg/core.py", "pkg/extra.py"]
+    assert rows["RS-2"]["conflicts"] == ["RS-1"] and rows["RS-2"]["files"] == ["pkg/core.py", "pkg/extra.py", "tests/test_extra.py"]
     elsewhere = backlog_item("RS-1", REPOS[1], assignee="chatgpt-dowork")
     elsewhere["interfaces"], elsewhere["build"]["module_path"] = ["pkg/other.py"], "pkg/other.py"
+    elsewhere["tests"] = ["tests/test_other.py"]
     backlog_env(env, [elsewhere, backlog_item("RS-2", REPOS[1])])
     assert step(env, Runner(plan=never_plans))["backlog_item"] == "RS-2"  # disjoint files: not blocked
     row = next(r for r in backlog_mod.ownership(*_live(env)) if r["id"] == "RS-2")
@@ -3495,3 +3496,49 @@ def test_mve_harvests_godot_even_when_target_spent_and_dispatch_disabled(env, mo
     assert len(calls) == 1 and calls[0][0] == lane.root
     assert calls[0][1] is env.pool
     assert runner.spawned == 0
+
+@pytest.mark.parametrize("module,test,allowed,expected", [
+    ("pkg/extra.py", "tests/copilot/test_extra.py",
+     ["pkg/extra.py", "tests/copilot/test_extra.py"], None),
+    ("pkg/extra.py", "tests/test_extra.py",
+     ["pkg/extra.py", "tests/copilot/test_extra.py"], "PLAN_PATH_OUTSIDE_ROADMAP_SCOPE"),
+    ("tools/playtest/extra.py", "tools/test_extra.py",
+     ["tools/playtest/**", "tools/test_*.py"], None),
+    ("tools/playtest/extra.py", "tests/test_extra.py",
+     ["tools/playtest/**", "tools/test_*.py"], "PLAN_PATH_OUTSIDE_ROADMAP_SCOPE"),
+])
+def test_approved_worker_preserves_admitted_test_path_and_graph_scope(env, module, test, allowed, expected):
+    repo = REPOS[1]
+    clone = env.tmp / "approved-scope"
+    git(env.tmp, "clone", "-q", str(env.remotes[repo]), str(clone))
+    git(clone, "config", "user.email", "o@example.com")
+    git(clone, "config", "user.name", "Owner")
+    if module.startswith("tools/"):
+        # Stand-in for Everward's existing tools namespace.
+        (clone / "tools/playtest").mkdir(parents=True)
+        (clone / "tools/playtest/__init__.py").write_text("", encoding="utf-8")
+    source = "engineering/capability-graph.json"
+    (clone / source).write_text(json.dumps({"capabilities": [{"id": "cap", "slices": [
+        {"id": "slice", "allowed_paths": allowed, "forbidden_paths": []}]}]}), encoding="utf-8")
+    (clone / "engineering/control-plane.json").write_text(json.dumps({
+        "capability_graph": source, "authoritative_documents": [source]}), encoding="utf-8")
+    git(clone, "add", ".")
+    git(clone, "commit", "-qm", "committed graph authority")
+    base = git(clone, "rev-parse", "HEAD")
+    item = backlog_item("R", repo)
+    item["roadmap_ref"] = source + "#cap/slice"
+    item["build"]["module_path"] = module
+    item["tests"] = [test]
+    packet = pl.build_product_packet(repo, packet_id="test", base=base, worktree=clone,
+                                     branch="main", roots=["pkg", "tests", "tools"], avoid=[],
+                                     memory_text="", project="fixture", item=item)
+    assert packet["slice"]["tests"] == [test]
+    if expected:
+        with pytest.raises(WORKER.PlanRejected, match=expected):
+            WORKER.validate_plan(packet["slice"]["build"], clone, base, packet)
+    else:
+        plan = WORKER.validate_plan(packet["slice"]["build"], clone, base, packet)
+        assert plan["test_path"] == test and plan["module_path"] == module
+        packet["slice"]["tests"] = ["../test_extra.py"]
+        with pytest.raises(WORKER.PlanRejected, match="PLAN_APPROVED_TEST_PATH_INVALID"):
+            WORKER.validate_plan(packet["slice"]["build"], clone, base, packet)

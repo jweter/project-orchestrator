@@ -54,6 +54,22 @@ It is not a real process kill, host power loss, or live model/GitHub test.
 Use the same exact-SHA, isolated environment, evidence and disk admission
 requirements as the MVE profile.
 
+## Combined exact-candidate fixture qualification
+
+    python scripts/iron_god_lab_replay.py --scratch-parent C:/IronGod/TestTemp --profile qualification --expected-revision <40-char-commit> --expected-regression-count 58
+
+Use the reviewed regression count for the candidate (58 on the current
+lab baseline; update the explicit count when reviewed test coverage changes).
+Run regression, MVE and fault profiles serially, each in separate scratch.
+A stage must have its expected selectors, exact revision and exact case
+count with no failure, error or skip. A refused or failed stage stops
+the sequence; subsequent profiles are not claimed as passed.
+The combined receipt is qualification.json alongside the first profile's
+receipt. Individual JUnit reports remain available in each profile's
+scratch. Counts across profiles may overlap and are executions, not
+unique tests. This is still fixture qualification only, not real
+autonomous delivery, full native preflight, or a security sandbox.
+
 ## Optional persistent VM
 
 Lab 0.1 uses the existing engine and tests, not a competing scheduler.
@@ -105,3 +121,9 @@ requires verified input hashes and a new destination, installs into a local
 venv and runs selected smoke tests. It does not start a supervisor or
 perform a full-suite or actual-delivery qualification. Guest detection is
 a guardrail, not a security boundary; inspect hypervisor isolation first.
+
+
+Qualification evidence checks individual JUnit case identities and outcomes
+against suite totals, rejects duplicate or missing cases, and requires every
+selected module or function to appear in the report. Counts alone cannot
+establish a passing replay. This is fixture evidence, not live delivery.

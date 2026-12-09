@@ -546,6 +546,17 @@ def draft_problems(draft: Any, request: dict[str, Any], *, items: list[dict[str,
     if type(draft.get("level")) is int and (type(declared_level) is not int or draft["level"] < declared_level):
         problems.append("DRAFT_UNDERSTATES_DECLARED_LEVEL")
     files = backlog.edit_files(candidate)
+    if candidate.get("level") == 1:
+        tests = candidate.get("tests")
+        if (not isinstance(tests, list) or len(tests) != 1
+                or not isinstance(tests[0], str)
+                or not re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*/)*test_[A-Za-z0-9_]+[.]py",
+                                    tests[0].replace("\\", "/"))):
+            problems.append("APPROVED_TEST_PATH_UNVERIFIABLE")
+        elif isinstance(candidate.get("build"), dict) and "test_path" in candidate["build"]:
+            explicit = candidate["build"]["test_path"]
+            if not isinstance(explicit, str) or explicit.replace("\\", "/") != tests[0].replace("\\", "/"):
+                problems.append("APPROVED_TEST_PATH_MISMATCH")
     if not files:
         problems.append("NO_EDIT_FILES")
     if any(not _matches(path, request["allowed_paths"]) or _matches(path, request["forbidden_paths"]) for path in files):

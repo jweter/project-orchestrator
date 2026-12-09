@@ -83,6 +83,7 @@ def result_counts(path: Path) -> dict[str, int]:
     if root.tag not in ("testsuite", "testsuites") or not suites:
         raise ValueError("LAB_REPLAY_INVALID_JUNIT")
     rows = []
+    seen = set()
     for suite in suites:
         if any(key not in suite.attrib for key in keys):
             raise ValueError("LAB_REPLAY_INCOMPLETE_JUNIT")
@@ -91,8 +92,46 @@ def result_counts(path: Path) -> dict[str, int]:
             row["failures"] + row["errors"] + row["skipped"] > row["tests"]
         ):
             raise ValueError("LAB_REPLAY_INVALID_JUNIT")
+        cases = list(suite.findall("testcase"))
+        observed = dict.fromkeys(keys, 0)
+        observed["tests"] = len(cases)
+        for case in cases:
+            identity = (case.get("classname"), case.get("name"))
+            if not all(identity) or identity in seen:
+                raise ValueError("LAB_REPLAY_INVALID_TEST_IDENTITY")
+            seen.add(identity)
+            outcomes = [child.tag for child in case
+                        if child.tag in ("failure", "error", "skipped")]
+            if len(outcomes) > 1:
+                raise ValueError("LAB_REPLAY_AMBIGUOUS_TEST_OUTCOME")
+            if outcomes:
+                observed[{"failure": "failures", "error": "errors",
+                          "skipped": "skipped"}[outcomes[0]]] += 1
+        if row != observed:
+            raise ValueError("LAB_REPLAY_JUNIT_COUNT_MISMATCH")
         rows.append(row)
     return {key: sum(row[key] for row in rows) for key in keys}
+
+
+def selected_cases_verified(path: Path, selectors: tuple[str, ...]) -> bool:
+    """Every recorded case belongs to a selected module or function, and
+    every selector contributes at least one case. Count checks remain separate.
+    """
+    expected = []
+    for selector in selectors:
+        file, _, function = selector.partition("::")
+        module = file.removesuffix(".py").replace("/", ".")
+        expected.append((module, function))
+    seen = set()
+    for case in ET.parse(path).getroot().iter("testcase"):
+        module, name = case.get("classname", ""), case.get("name", "")
+        matches = [i for i, (prefix, function) in enumerate(expected)
+                   if (module == prefix or (not function and module.startswith(prefix + ".")))
+                   and (not function or name == function or name.startswith(function + "["))]
+        if len(matches) != 1:
+            return False
+        seen.add(matches[0])
+    return seen == set(range(len(expected)))
 
 
 def validate_candidate(profile: str, expected: str | None, revision: str) -> None:
@@ -142,6 +181,7 @@ def replay(parent: Path, *, profile: str = "regression",
         if report.is_file():
             counts = result_counts(report)
         if (run.returncode == 0 and evidence_passed(counts, expected_count)
+                and selected_cases_verified(report, tests)
                 and git("rev-parse", "HEAD") == revision
                 and not git("status", "--porcelain", "--untracked-files=all")):
             status, code = "FIXTURE_REPLAY_PASSED", 0
@@ -156,15 +196,76 @@ def replay(parent: Path, *, profile: str = "regression",
     return receipt, code
 
 
+QUALIFICATION_PROFILES = ("regression", "mve", "faults")
+
+
+def qualification_evidence(receipt: dict, profile: str, revision: str,
+                           expected_count: int) -> bool:
+    return (receipt.get("status") == "FIXTURE_REPLAY_PASSED"
+            and receipt.get("profile") == profile
+            and receipt.get("revision") == revision
+            and receipt.get("expected_revision") == revision
+            and receipt.get("virtual_machine") is False
+            and receipt.get("full_preflight_passed") is False
+            and receipt.get("actual_delivery_verified") is False
+            and receipt.get("test_selectors") == list(PROFILES[profile][0])
+            and evidence_passed(receipt.get("counts", {}), expected_count))
+
+
+def qualify(parent: Path, *, expected_revision: str | None,
+            expected_regression_count: int | None) -> tuple[dict, int]:
+    if expected_revision is None or not re.fullmatch(r"[0-9a-f]{40}", expected_revision):
+        raise ValueError("LAB_QUALIFICATION_EXPECTED_REVISION_REQUIRED")
+    if type(expected_regression_count) is not int or expected_regression_count <= 0:
+        raise ValueError("LAB_QUALIFICATION_EXPECTED_REGRESSION_COUNT_REQUIRED")
+    # The existing replay checks the clean checkout, actual revision and disk
+    # before creating any per-profile scratch. Run serially, never in parallel.
+    stages = []
+    for profile in QUALIFICATION_PROFILES:
+        expected_count = (expected_regression_count if profile == "regression"
+                          else PROFILES[profile][1])
+        try:
+            receipt, code = replay(parent, profile=profile, expected_revision=expected_revision)
+            passed = code == 0 and qualification_evidence(
+                receipt, profile, expected_revision, expected_count)
+            stages.append({"profile": profile, "passed": passed,
+                           "expected_count": expected_count, "receipt": receipt})
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            stages.append({"profile": profile, "passed": False,
+                           "expected_count": expected_count, "error": str(exc)})
+            break
+        if not passed:
+            break
+    complete = (len(stages) == len(QUALIFICATION_PROFILES)
+                and all(stage["passed"] for stage in stages))
+    result = {"status": "FIXTURE_QUALIFICATION_PASSED" if complete else "FAILED_OR_UNVERIFIED",
+              "revision": expected_revision, "profile": "qualification",
+              "required_profiles": list(QUALIFICATION_PROFILES), "stages": stages,
+              "virtual_machine": False, "full_preflight_passed": False,
+              "actual_delivery_verified": False}
+    # Use the first replay's newly created scratch for the combined receipt;
+    # refused admissions create no new state. Never write to production paths.
+    first = stages[0].get("receipt", {})
+    if first.get("scratch"):
+        target = Path(first["scratch"]) / "qualification.json"
+        target.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return result, 0 if complete else 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scratch-parent", type=Path, required=True)
-    parser.add_argument("--profile", choices=PROFILES, default="regression")
+    parser.add_argument("--profile", choices=(*PROFILES, "qualification"), default="regression")
     parser.add_argument("--expected-revision")
+    parser.add_argument("--expected-regression-count", type=int)
     args = parser.parse_args()
     try:
-        receipt, code = replay(args.scratch_parent, profile=args.profile,
-                               expected_revision=args.expected_revision)
+        if args.profile == "qualification":
+            receipt, code = qualify(args.scratch_parent, expected_revision=args.expected_revision,
+                                    expected_regression_count=args.expected_regression_count)
+        else:
+            receipt, code = replay(args.scratch_parent, profile=args.profile,
+                                   expected_revision=args.expected_revision)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"LAB_REPLAY_REFUSED: {exc}\n")
     print(json.dumps(receipt, indent=2))

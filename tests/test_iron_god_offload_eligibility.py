@@ -107,6 +107,7 @@ def test_canonical_same_agent_file_reservation_blocks_offload(source, in_flight)
     other["id"] = "VS-ACTIVE-2"
     other["build"]["module_path"] = "src/second.py"
     other["build"]["test_path"] = "tests/test_second.py"
+    other["tests"] = ["tests/test_second.py"]
     # Different build paths, but an existing interface reserves the exact
     # candidate module. The caller falsely reports no active packet.
     other["interfaces"] = ["src/unit.py"]
@@ -145,6 +146,7 @@ def test_runtime_admitted_file_reservation_blocks_static_offload(source, in_flig
     runtime["authorization"] = {"declared_capability_level": 1}
     runtime["build"]["module_path"] = "src/runtime.py"
     runtime["build"]["test_path"] = "tests/test_runtime.py"
+    runtime["tests"] = ["tests/test_runtime.py"]
     runtime["interfaces"] = ["src/unit.py"]
     assert backlog.item_problems(runtime) == []
     (lane / roadmap_refill.STORE).write_text(json.dumps({"items": [runtime]}), encoding="utf-8")
@@ -178,6 +180,7 @@ def _admit_failed_runtime_slice(source):
     runtime["authorization"] = {"declared_capability_level": 1}
     runtime["build"]["module_path"] = "src/runtime_unit.py"
     runtime["build"]["test_path"] = "tests/test_runtime_unit.py"
+    runtime["tests"] = ["tests/test_runtime_unit.py"]
     runtime["interfaces"] = ["src/runtime_unit.py"]
     assert backlog.item_problems(runtime) == []
     store = lane / roadmap_refill.STORE

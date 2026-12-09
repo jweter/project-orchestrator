@@ -533,7 +533,7 @@ def build_product_packet(repo: str, *, packet_id: str, base: str, worktree: Path
     }
     if item is not None:
         slice_snapshot = {key: item.get(key) for key in ("id", "title", "roadmap_ref", "addresses", "why",
-                                                           "consumer", "level", "build", "direct")}
+                                                           "consumer", "level", "build", "direct", "tests")}
         if item.get("origin") == roadmap_refill.ORIGIN:
             # Snapshot the admission exactly when a *real* product worker
             # starts. The offload selector later compares this immutable
