@@ -596,3 +596,59 @@ def test_dispatched_preflight_is_consumed_by_real_merge_and_promotion_paths(monk
     assert merger.merge(repo, candidate, dry_run=True)["decision"] == "GREEN"
     assert merger.promote(repo, {**candidate, "isDraft": True}, dry_run=True)["decision"] == "GREEN"
     assert calls == [repo, repo]
+
+def test_authenticated_summary_requires_bot_edits_exact_sha_and_later_reaction(monkeypatch):
+    import copy
+    import json
+    import scripts.green_pr_merger as merger
+
+    head = "a" * 40
+    bot = {"login": "chatgpt-codex-connector[bot]", "node_id": "BOT_fixture", "type": "Bot"}
+    created = "2020-01-01T00:00:00Z"
+    edited = "2020-01-01T00:01:00Z"
+    reacted = "2020-01-01T00:01:03Z"
+    state = {"code_review": {"commit_sha": head, "status": "completed",
+                             "has_any_findings": False, "has_unresolved_findings": False},
+             "security_review": dict.fromkeys(
+                 ("commit_sha", "status", "has_any_findings", "has_unresolved_findings"))}
+    body = merger.CODEX_SUMMARY_MARKER + "\n<!-- codex-review-state:v1 " + json.dumps(state) + " -->"
+    c = {"id": 12, "node_id": "IC_fixture", "body": body, "user": bot,
+         "created_at": created, "updated_at": edited}
+    actor = {"id": bot["node_id"]}
+    node = {"id": c["node_id"], "databaseId": 12, "body": body, "author": actor,
+            "editor": actor, "createdAt": created, "updatedAt": edited, "lastEditedAt": edited,
+            "includesCreatedEdit": True, "userContentEdits": {"totalCount": 2,
+                "pageInfo": {"hasNextPage": False}, "nodes": [
+                    {"editedAt": edited, "editor": actor, "deletedAt": None},
+                    {"editedAt": created, "editor": actor, "deletedAt": None}]}}
+    reactions = [{"user": {**bot, "type": "User"}, "content": "+1", "created_at": reacted}]
+    def check(comment=c, record=node, votes=reactions, expected=head, extra=()):
+        monkeypatch.setattr(merger, "gh_paginated", lambda endpoint:
+                            votes if "/reactions?" in endpoint else [comment, *extra])
+        monkeypatch.setattr(merger, "gh_json", lambda args: {"data": {"node": record}})
+        return merger.independent_exact_head_review("o/r", 1, expected, "owner", [])
+    assert check()
+    assert not check(expected="b" * 40)
+    assert not check(votes=[])
+    assert not check(votes=[{**reactions[0], "created_at": edited}])
+    assert not check(votes=[{**reactions[0], "user": {**bot, "node_id": "foreign"}}])
+    assert not check(extra=[c])
+    for key, value in (("body", "tampered"), ("editor", {"id": "foreign"}),
+                       ("lastEditedAt", reacted), ("includesCreatedEdit", False)):
+        assert not check(record={**node, key: value})
+    for key, value in (("totalCount", 3), ("pageInfo", {"hasNextPage": True})):
+        bad = copy.deepcopy(node)
+        bad["userContentEdits"][key] = value
+        assert not check(record=bad)
+    bad = copy.deepcopy(node)
+    bad["userContentEdits"]["nodes"][1]["editor"] = {"id": "foreign"}
+    assert not check(record=bad)
+    bad = copy.deepcopy(node)
+    bad["userContentEdits"]["nodes"][0]["deletedAt"] = edited
+    assert not check(record=bad)
+    for field, value in (("status", "running"), ("has_any_findings", True),
+                         ("has_unresolved_findings", None)):
+        changed = copy.deepcopy(state)
+        changed["code_review"][field] = value
+        changed_body = merger.CODEX_SUMMARY_MARKER + "\n<!-- codex-review-state:v1 " + json.dumps(changed) + " -->"
+        assert not check(comment={**c, "body": changed_body}, record={**node, "body": changed_body})
