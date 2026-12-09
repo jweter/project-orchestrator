@@ -120,7 +120,7 @@ def test_combined_qualification_fails_closed(tmp_path, monkeypatch, fault, compl
     def fake_replay(parent, *, profile, expected_revision):
         assert parent == tmp_path and expected_revision == sha
         calls.append(profile)
-        count = {"regression": 56, "mve": 10, "faults": 13}[profile]
+        count = {"regression": 58, "mve": 10, "faults": 13}[profile]
         scratch = tmp_path / profile
         scratch.mkdir()
         receipt = _qualification_fixture(profile, sha, count, scratch)
@@ -144,7 +144,7 @@ def test_combined_qualification_fails_closed(tmp_path, monkeypatch, fault, compl
         return receipt, 0
 
     monkeypatch.setattr(lab, "replay", fake_replay)
-    result, code = lab.qualify(tmp_path, expected_revision=sha, expected_regression_count=56)
+    result, code = lab.qualify(tmp_path, expected_revision=sha, expected_regression_count=58)
     assert len(calls) == completed
     assert calls == list(lab.QUALIFICATION_PROFILES[:completed])
     assert (code == 0) is (fault is None)
@@ -153,7 +153,7 @@ def test_combined_qualification_fails_closed(tmp_path, monkeypatch, fault, compl
     assert (tmp_path / "regression" / "qualification.json").is_file()
 
 
-@pytest.mark.parametrize("sha,count", [(None, 56), ("a"*7, 56), ("a"*40, None),
+@pytest.mark.parametrize("sha,count", [(None, 58), ("a"*7, 58), ("a"*40, None),
                                        ("a"*40, 0), ("a"*40, -1)])
 def test_combined_qualification_refuses_invalid_admission(tmp_path, sha, count):
     with pytest.raises(ValueError):

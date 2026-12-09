@@ -56,9 +56,9 @@ requirements as the MVE profile.
 
 ## Combined exact-candidate fixture qualification
 
-    python scripts/iron_god_lab_replay.py --scratch-parent C:/IronGod/TestTemp --profile qualification --expected-revision <40-char-commit> --expected-regression-count 56
+    python scripts/iron_god_lab_replay.py --scratch-parent C:/IronGod/TestTemp --profile qualification --expected-revision <40-char-commit> --expected-regression-count 58
 
-Use the reviewed regression count for the candidate (56 on the initial
+Use the reviewed regression count for the candidate (58 on the current
 lab baseline; update the explicit count when reviewed test coverage changes).
 Run regression, MVE and fault profiles serially, each in separate scratch.
 A stage must have its expected selectors, exact revision and exact case
