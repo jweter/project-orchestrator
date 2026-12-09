@@ -92,3 +92,65 @@ def test_fault_profile_requires_exact_revision_and_complete_evidence():
     assert lab.evidence_passed(counts, count)
     assert not lab.evidence_passed({**counts, "tests": count - 1}, count)
     assert not lab.evidence_passed({**counts, "skipped": 1}, count)
+
+def _qualification_fixture(profile, sha, expected_count, scratch):
+    return {"status": "FIXTURE_REPLAY_PASSED", "profile": profile,
+            "revision": sha, "expected_revision": sha,
+            "virtual_machine": False, "full_preflight_passed": False,
+            "actual_delivery_verified": False,
+            "test_selectors": list(lab.PROFILES[profile][0]),
+            "counts": {"tests": expected_count, "failures": 0, "errors": 0, "skipped": 0},
+            "scratch": str(scratch)}
+
+
+@pytest.mark.parametrize("fault,completed", [
+    (None, 3), ("regression_count", 1), ("wrong_revision", 2),
+    ("missing_receipt", 2), ("skip", 2), ("nonzero", 2), ("exception", 2),
+    ("wrong_selector", 2), ("claim_delivery", 2),
+])
+def test_combined_qualification_fails_closed(tmp_path, monkeypatch, fault, completed):
+    sha = "a" * 40
+    calls = []
+
+    def fake_replay(parent, *, profile, expected_revision):
+        assert parent == tmp_path and expected_revision == sha
+        calls.append(profile)
+        count = {"regression": 56, "mve": 10, "faults": 13}[profile]
+        scratch = tmp_path / profile
+        scratch.mkdir()
+        receipt = _qualification_fixture(profile, sha, count, scratch)
+        if profile == "regression" and fault == "regression_count":
+            receipt["counts"]["tests"] -= 1
+        if profile == "mve":
+            if fault == "wrong_revision":
+                receipt["revision"] = "b" * 40
+            if fault == "missing_receipt":
+                return {}, 0
+            if fault == "skip":
+                receipt["counts"]["skipped"] = 1
+            if fault == "nonzero":
+                return receipt, 1
+            if fault == "exception":
+                raise ValueError("admission refused")
+            if fault == "wrong_selector":
+                receipt["test_selectors"] = []
+            if fault == "claim_delivery":
+                receipt["actual_delivery_verified"] = True
+        return receipt, 0
+
+    monkeypatch.setattr(lab, "replay", fake_replay)
+    result, code = lab.qualify(tmp_path, expected_revision=sha, expected_regression_count=56)
+    assert len(calls) == completed
+    assert calls == list(lab.QUALIFICATION_PROFILES[:completed])
+    assert (code == 0) is (fault is None)
+    assert (result["status"] == "FIXTURE_QUALIFICATION_PASSED") is (fault is None)
+    assert result["actual_delivery_verified"] is False
+    assert (tmp_path / "regression" / "qualification.json").is_file()
+
+
+@pytest.mark.parametrize("sha,count", [(None, 56), ("a"*7, 56), ("a"*40, None),
+                                       ("a"*40, 0), ("a"*40, -1)])
+def test_combined_qualification_refuses_invalid_admission(tmp_path, sha, count):
+    with pytest.raises(ValueError):
+        lab.qualify(tmp_path, expected_revision=sha, expected_regression_count=count)
+    assert not list(tmp_path.iterdir())
