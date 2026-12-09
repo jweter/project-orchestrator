@@ -80,6 +80,108 @@ CODEX_REVIEWED_SHA_RE = re.compile(r"\*\*Reviewed commit:\*\*\s*`([0-9a-f]{10,40
 CODEX_REVIEW_BOTS = frozenset({"chatgpt-codex-connector[bot]"})
 
 
+CODEX_SUMMARY_MARKER = "<!-- codex-pull-request-review-summary -->"
+CODEX_STATE_RE = re.compile(r"<!-- codex-review-state:v1 ([^\r\n]+) -->")
+CODEX_COMMENT_QUERY = """query($id:ID!) {
+  node(id:$id) { ... on IssueComment {
+    id databaseId body author { login ... on Bot { id } }
+    editor { login ... on Bot { id } }
+    createdAt updatedAt lastEditedAt includesCreatedEdit
+    userContentEdits(first:100) {
+      totalCount pageInfo { hasNextPage }
+      nodes { editedAt editor { login ... on Bot { id } } deletedAt }
+    }
+  } }
+}"""
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate review field")
+        result[key] = value
+    return result
+
+
+def _review_time(raw):
+    stamp = datetime.fromisoformat(str(raw or "").replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        raise ValueError("review timestamp missing timezone")
+    return stamp
+
+
+def authenticated_codex_summary(repo: str, number: int, head: str, comment: dict):
+    """An editable summary alone is never acceptance. Require bot-only edit
+    history, exact current SHA, and a later authenticated bot PR reaction.
+    """
+    try:
+        body = comment["body"]
+        bot = comment["user"]
+        bot_id = bot["node_id"]
+        if (bot["login"] not in CODEX_REVIEW_BOTS or bot.get("type") != "Bot"
+                or not isinstance(bot_id, str) or not bot_id
+                or body.count(CODEX_SUMMARY_MARKER) != 1):
+            return None
+        matches = CODEX_STATE_RE.findall(body)
+        if len(matches) != 1:
+            return None
+        state = json.loads(matches[0], object_pairs_hook=_unique_object)
+        code = state["code_review"]
+        def clean(value):
+            return (value.get("commit_sha") == head and value.get("status") == "completed"
+                    and value.get("has_any_findings") is False
+                    and value.get("has_unresolved_findings") is False)
+        if not clean(code):
+            return None
+        security = state.get("security_review")
+        if not isinstance(security, dict):
+            return None
+        if not (all(security.get(k) is None for k in
+                    ("commit_sha", "status", "has_any_findings", "has_unresolved_findings"))
+                or clean(security)):
+            return None
+        created = _review_time(comment["created_at"])
+        updated = _review_time(comment["updated_at"])
+        if updated < created:
+            return None
+        reactions = gh_paginated(f"repos/{repo}/issues/{number}/reactions?per_page=100")
+        thumbs = [_review_time(r["created_at"]) for r in reactions
+                  if (r.get("user") or {}).get("node_id") == bot_id
+                  and (r.get("user") or {}).get("login") == bot["login"]
+                  # The reactions endpoint labels this authenticated Bot node as User.
+                  and (r.get("user") or {}).get("type") in {"Bot", "User"}
+                  and r.get("content") == "+1"]
+        if len(thumbs) != 1 or not updated < thumbs[0] <= datetime.now(UTC):
+            return None
+        payload = gh_json(["api", "graphql", "-f", f"query={CODEX_COMMENT_QUERY}",
+                           "-f", f"id={comment['node_id']}"])
+        node = payload["data"]["node"]
+        if (payload.get("errors") or node["id"] != comment["node_id"]
+                or node["databaseId"] != comment["id"] or node["body"] != body
+                or node["author"]["id"] != bot_id or node["editor"]["id"] != bot_id
+                or _review_time(node["createdAt"]) != created
+                or _review_time(node["updatedAt"]) != updated
+                or _review_time(node["lastEditedAt"]) != updated
+                or node["includesCreatedEdit"] is not True):
+            return None
+        history = node["userContentEdits"]
+        edits = history["nodes"]
+        if (history["pageInfo"]["hasNextPage"] is not False
+                or type(history["totalCount"]) is not int
+                or not isinstance(edits, list) or not 1 <= len(edits) < 100
+                or history["totalCount"] != len(edits)):
+            return None
+        if any(e["editor"]["id"] != bot_id or e["deletedAt"] is not None for e in edits):
+            return None
+        stamps = [_review_time(e["editedAt"]) for e in edits]
+        if min(stamps) != created or max(stamps) != updated:
+            return None
+        return thumbs[0]
+    except (KeyError, TypeError, ValueError, AttributeError, RuntimeError, OSError):
+        return None
+
+
 def independent_exact_head_review(
     repo: str, number: int, head_sha: str, author_login: str,
     reviews: list[dict[str, Any]], receipt_times: list[datetime] | None = None,
@@ -115,7 +217,21 @@ def independent_exact_head_review(
         return False
     authorized = any(state == "APPROVED" and reviewed_head == head_sha for _, state, reviewed_head in active.values())
 
-    for comment in gh_paginated(f"repos/{repo}/issues/{number}/comments?per_page=100"):
+    comments = gh_paginated(f"repos/{repo}/issues/{number}/comments?per_page=100")
+    summaries = [c for c in comments if
+                 (c.get("user") or {}).get("login") in CODEX_REVIEW_BOTS
+                 and CODEX_SUMMARY_MARKER in str(c.get("body") or "")]
+    if summaries:
+        # A newer summary supersedes legacy clean comments; ambiguity fails closed.
+        if len(summaries) == 1:
+            reviewed = authenticated_codex_summary(repo, number, head_sha, summaries[0])
+            if reviewed is not None:
+                authorized = True
+                if receipt_times is not None:
+                    receipt_times.append(reviewed)
+        return authorized
+
+    for comment in comments:
         if str((comment.get("user") or {}).get("login") or "") not in CODEX_REVIEW_BOTS:
             continue
         # Repository writers can edit even bot-authored comments: an edited receipt
@@ -272,7 +388,59 @@ def blocking_threads(threads:list[dict[str,Any]], head_sha:str)->list[dict[str,A
 def blocking_review_findings(repo:str, number:int, head_sha:str)->bool:
     return bool(blocking_threads(review_threads(repo,number),head_sha))
 
+def with_exact_preflight_evidence(repo: str, pr: dict[str, Any]) -> dict[str, Any]:
+    """PR rollups can omit manually dispatched Actions runs.
+
+    Recover only one exact-head run of the canonical workflow, with one
+    matching job and successful run AND job. Never replace conflicting
+    rollup evidence or infer a pass from absent, duplicate or partial data.
+    """
+    checks = pr.get("statusCheckRollup")
+    head = pr.get("headRefOid")
+    if (repo != ORCHESTRATOR_REPO or not isinstance(checks, list) or not checks
+            or not all(isinstance(c, dict) for c in checks)
+            or any(c.get("name") == "full-preflight" for c in checks)
+            or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)
+            or head == "0" * 40):
+        return pr
+    prefix = f"repos/{repo}/actions"
+    try:
+        workflow = gh_json(["api", f"{prefix}/workflows/preflight.yml"])
+        if (workflow.get("path") != ".github/workflows/preflight.yml"
+                or workflow.get("name") != "Preflight"
+                or type(workflow.get("id")) is not int):
+            return pr
+        payload = gh_json(["api", f"{prefix}/workflows/preflight.yml/runs?head_sha={head}&per_page=100"])
+        runs = payload.get("workflow_runs")
+        if payload.get("total_count") != 1 or not isinstance(runs, list) or len(runs) != 1:
+            return pr
+        run = runs[0]
+        if (run.get("head_sha") != head or run.get("workflow_id") != workflow["id"]
+                or run.get("path") != workflow["path"] or run.get("name") != workflow["name"]
+                or run.get("status") != "completed" or run.get("conclusion") != "success"
+                or type(run.get("id")) is not int or type(run.get("run_attempt")) is not int):
+            return pr
+        rid, attempt = run["id"], run["run_attempt"]
+        payload = gh_json(["api", f"{prefix}/runs/{rid}/attempts/{attempt}/jobs?per_page=100"])
+        jobs = payload.get("jobs")
+        if payload.get("total_count") != 1 or not isinstance(jobs, list) or len(jobs) != 1:
+            return pr
+        job = jobs[0]
+        if (job.get("head_sha") != head or job.get("run_id") != rid
+                or job.get("run_attempt") != attempt or job.get("name") != "full-preflight"
+                or job.get("workflow_name") != "Preflight"
+                or job.get("status") != "completed" or job.get("conclusion") != "success"):
+            return pr
+        return {**pr, "statusCheckRollup": [*checks, {
+            "name": "full-preflight", "workflowName": "Preflight",
+            "status": "COMPLETED", "conclusion": "SUCCESS",
+        }]}
+    except (RuntimeError, OSError, ValueError, TypeError, AttributeError, KeyError):
+        return pr
+
+
 def promote(repo:str,pr:dict[str,Any],dry_run:bool=False)->dict[str,Any]:
+    pr=with_exact_preflight_evidence(repo,pr)
     head=str(pr.get("headRefOid") or "")
     findings=blocking_review_findings(repo,int(pr["number"]),head)
     decision=decide(pr,blocking_findings=findings,age_seconds=_age_seconds(str(pr["createdAt"])),review_settled=review_settled(repo,int(pr["number"]),head,str(pr["createdAt"])),allow_draft=True,repository=repo)
@@ -288,6 +456,7 @@ def promote(repo:str,pr:dict[str,Any],dry_run:bool=False)->dict[str,Any]:
     return result
 
 def merge(repo:str,pr:dict[str,Any],dry_run:bool=False)->dict[str,Any]:
+    pr=with_exact_preflight_evidence(repo,pr)
     head=str(pr.get("headRefOid") or "")
     findings=blocking_review_findings(repo,int(pr["number"]),head)
     decision=decide(pr,blocking_findings=findings,age_seconds=_age_seconds(str(pr["createdAt"])),review_settled=review_settled(repo,int(pr["number"]),head,str(pr["createdAt"])),repository=repo)

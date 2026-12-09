@@ -527,3 +527,128 @@ def test_merge_preserves_parent_branch_for_dependent_slices(monkeypatch):
     assert merger.merge("jweter/Project-Everward", candidate)["merged"]
     assert "--delete-branch" not in commands[0]
     assert commands[0][-2:] == ["--match-head-commit", "a" * 40]
+
+def test_dispatched_preflight_recovers_missing_rollup_without_relaxing_gates(monkeypatch):
+    import scripts.green_pr_merger as merger
+    import copy
+
+    head = "a" * 40
+    repo = merger.ORCHESTRATOR_REPO
+    candidate = pr(headRefOid=head, statusCheckRollup=[
+        {"name": "test", "workflowName": "CI", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    ])
+    workflow = {"id": 1, "name": "Preflight", "path": ".github/workflows/preflight.yml"}
+    run = {"id": 2, "name": "Preflight", "path": workflow["path"], "workflow_id": 1,
+           "head_sha": head, "run_attempt": 1, "status": "completed", "conclusion": "success"}
+    job = {"name": "full-preflight", "workflow_name": "Preflight", "head_sha": head,
+           "run_id": 2, "run_attempt": 1, "status": "completed", "conclusion": "success"}
+    replies = [workflow, {"total_count": 1, "workflow_runs": [run]},
+               {"total_count": 1, "jobs": [job]}]
+
+    def observe(responses, value=candidate):
+        pending = iter(responses)
+        monkeypatch.setattr(merger, "gh_json", lambda args: next(pending))
+        return merger.with_exact_preflight_evidence(repo, value)
+
+    recovered = observe(replies)
+    assert len(candidate["statusCheckRollup"]) == 1
+    assert merger.decide(recovered, repository=repo).eligible
+    assert not merger.decide(recovered, repository=repo, review_settled=False).eligible
+    for index, key, invalid in (
+        (0, "path", ".github/workflows/other.yml"),
+        (1, "head_sha", "b" * 40), (1, "workflow_id", 9),
+        (1, "conclusion", "failure"), (1, "status", "in_progress"),
+        (2, "head_sha", "b" * 40), (2, "run_id", 3),
+        (2, "run_attempt", 2), (2, "conclusion", "skipped"),
+        (2, "status", "queued"), (2, "workflow_name", "Other"),
+    ):
+        broken = copy.deepcopy(replies)
+        row = broken[index] if index == 0 else broken[index][("workflow_runs", "jobs")[index-1]][0]
+        row[key] = invalid
+        assert observe(broken) == candidate
+    for index in (1, 2):
+        broken = copy.deepcopy(replies)
+        broken[index]["total_count"] = 2
+        assert observe(broken) == candidate
+    conflicting = {**candidate, "statusCheckRollup": [*candidate["statusCheckRollup"],
+        {"name": "full-preflight", "workflowName": "Preflight", "status": "IN_PROGRESS"}]}
+    assert observe([], conflicting) == conflicting
+    assert observe([], {**candidate, "statusCheckRollup": []})["statusCheckRollup"] == []
+    monkeypatch.setattr(merger, "gh_json", lambda args: (_ for _ in ()).throw(RuntimeError("offline")))
+    assert merger.with_exact_preflight_evidence(repo, candidate) == candidate
+
+
+def test_dispatched_preflight_is_consumed_by_real_merge_and_promotion_paths(monkeypatch):
+    import scripts.green_pr_merger as merger
+
+    candidate = pr(number=9, headRefOid="a" * 40, createdAt="2020-01-01T00:00:00Z",
+                   statusCheckRollup=[{"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}])
+    calls = []
+    def recover(repo, value):
+        calls.append(repo)
+        return {**value, "statusCheckRollup": [*value["statusCheckRollup"],
+            {"name": "full-preflight", "workflowName": "Preflight",
+             "status": "COMPLETED", "conclusion": "SUCCESS"}]}
+    monkeypatch.setattr(merger, "with_exact_preflight_evidence", recover)
+    monkeypatch.setattr(merger, "blocking_review_findings", lambda *args: False)
+    monkeypatch.setattr(merger, "review_settled", lambda *args: True)
+    repo = merger.ORCHESTRATOR_REPO
+    assert merger.merge(repo, candidate, dry_run=True)["decision"] == "GREEN"
+    assert merger.promote(repo, {**candidate, "isDraft": True}, dry_run=True)["decision"] == "GREEN"
+    assert calls == [repo, repo]
+
+def test_authenticated_summary_requires_bot_edits_exact_sha_and_later_reaction(monkeypatch):
+    import copy
+    import json
+    import scripts.green_pr_merger as merger
+
+    head = "a" * 40
+    bot = {"login": "chatgpt-codex-connector[bot]", "node_id": "BOT_fixture", "type": "Bot"}
+    created = "2020-01-01T00:00:00Z"
+    edited = "2020-01-01T00:01:00Z"
+    reacted = "2020-01-01T00:01:03Z"
+    state = {"code_review": {"commit_sha": head, "status": "completed",
+                             "has_any_findings": False, "has_unresolved_findings": False},
+             "security_review": dict.fromkeys(
+                 ("commit_sha", "status", "has_any_findings", "has_unresolved_findings"))}
+    body = merger.CODEX_SUMMARY_MARKER + "\n<!-- codex-review-state:v1 " + json.dumps(state) + " -->"
+    c = {"id": 12, "node_id": "IC_fixture", "body": body, "user": bot,
+         "created_at": created, "updated_at": edited}
+    actor = {"id": bot["node_id"]}
+    node = {"id": c["node_id"], "databaseId": 12, "body": body, "author": actor,
+            "editor": actor, "createdAt": created, "updatedAt": edited, "lastEditedAt": edited,
+            "includesCreatedEdit": True, "userContentEdits": {"totalCount": 2,
+                "pageInfo": {"hasNextPage": False}, "nodes": [
+                    {"editedAt": edited, "editor": actor, "deletedAt": None},
+                    {"editedAt": created, "editor": actor, "deletedAt": None}]}}
+    reactions = [{"user": {**bot, "type": "User"}, "content": "+1", "created_at": reacted}]
+    def check(comment=c, record=node, votes=reactions, expected=head, extra=()):
+        monkeypatch.setattr(merger, "gh_paginated", lambda endpoint:
+                            votes if "/reactions?" in endpoint else [comment, *extra])
+        monkeypatch.setattr(merger, "gh_json", lambda args: {"data": {"node": record}})
+        return merger.independent_exact_head_review("o/r", 1, expected, "owner", [])
+    assert check()
+    assert not check(expected="b" * 40)
+    assert not check(votes=[])
+    assert not check(votes=[{**reactions[0], "created_at": edited}])
+    assert not check(votes=[{**reactions[0], "user": {**bot, "node_id": "foreign"}}])
+    assert not check(extra=[c])
+    for key, value in (("body", "tampered"), ("editor", {"id": "foreign"}),
+                       ("lastEditedAt", reacted), ("includesCreatedEdit", False)):
+        assert not check(record={**node, key: value})
+    for key, value in (("totalCount", 3), ("pageInfo", {"hasNextPage": True})):
+        bad = copy.deepcopy(node)
+        bad["userContentEdits"][key] = value
+        assert not check(record=bad)
+    bad = copy.deepcopy(node)
+    bad["userContentEdits"]["nodes"][1]["editor"] = {"id": "foreign"}
+    assert not check(record=bad)
+    bad = copy.deepcopy(node)
+    bad["userContentEdits"]["nodes"][0]["deletedAt"] = edited
+    assert not check(record=bad)
+    for field, value in (("status", "running"), ("has_any_findings", True),
+                         ("has_unresolved_findings", None)):
+        changed = copy.deepcopy(state)
+        changed["code_review"][field] = value
+        changed_body = merger.CODEX_SUMMARY_MARKER + "\n<!-- codex-review-state:v1 " + json.dumps(changed) + " -->"
+        assert not check(comment={**c, "body": changed_body}, record={**node, "body": changed_body})
