@@ -74,3 +74,21 @@ def test_incomplete_or_invalid_junit_cannot_pass(tmp_path, xml):
     report.write_text(xml)
     with pytest.raises(ValueError):
         lab.result_counts(report)
+
+def test_fault_profile_requires_exact_revision_and_complete_evidence():
+    sha = "a" * 40
+    lab.validate_candidate("faults", sha, sha)
+    with pytest.raises(ValueError, match="EXPECTED_REVISION_REQUIRED"):
+        lab.validate_candidate("faults", None, sha)
+    with pytest.raises(ValueError, match="REVISION_MISMATCH"):
+        lab.validate_candidate("faults", "b" * 40, sha)
+    selectors, count = lab.PROFILES["faults"]
+    assert len(selectors) == len(set(selectors)) == 11
+    assert count == 13
+    for selector in selectors:
+        file, name = selector.split("::")
+        assert "def " + name + "(" in (lab.ROOT / file).read_text(encoding="utf-8")
+    counts = {"tests": count, "failures": 0, "errors": 0, "skipped": 0}
+    assert lab.evidence_passed(counts, count)
+    assert not lab.evidence_passed({**counts, "tests": count - 1}, count)
+    assert not lab.evidence_passed({**counts, "skipped": 1}, count)

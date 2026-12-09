@@ -38,6 +38,22 @@ expected case count and observed JUnit totals. This is simulated delivery
 qualification only; it grants no permission to change a live engine or
 claim real autonomous delivery. No additional storage device is required.
 
+## Controlled fault-injection replay
+
+    python scripts/iron_god_lab_replay.py --scratch-parent C:/IronGod/TestTemp --profile faults --expected-revision <40-char-commit>
+
+The fault profile runs exactly 13 cases using 11 existing product-lane
+fixtures. It exercises uncertain spawn acknowledgement and supervisor
+restart, missing active records, unverifiable process identity, failed
+CI, exhausted repair, rejected preflight, malformed model replies,
+failed merge, revoked authority, unavailable CI observations and fixed
+publication deadlines. Assertions check fail-closed behavior, no duplicate
+launches, preserved ownership and backlog state, and no unsafe publication.
+Recovery of CI observation is simulated, not an actual service recovery.
+It is not a real process kill, host power loss, or live model/GitHub test.
+Use the same exact-SHA, isolated environment, evidence and disk admission
+requirements as the MVE profile.
+
 ## Optional persistent VM
 
 Lab 0.1 uses the existing engine and tests, not a competing scheduler.
