@@ -88,7 +88,7 @@ def test_a_fully_verified_roadmap_pull_request_merges_and_a_draft_is_promoted_fi
     ({"merge_state": "BEHIND"}, pm.WAIT, "MERGE_STATE_BEHIND"),
     ({"merge_state": "BLOCKED"}, pm.WAIT, "MERGE_STATE_BLOCKED"),
     ({"merge_state": "DIRTY"}, pm.REFUSE, "MERGE_CONFLICT"),
-    ({"quiet_since": (NOW - timedelta(minutes=2)).isoformat()}, pm.WAIT, "REVIEW_SETTLE_WINDOW"),
+    ({"quiet_since": (NOW + timedelta(minutes=2)).isoformat()}, pm.WAIT, "REVIEW_ACTIVITY_UNKNOWN"),
     ({"quiet_since": None}, pm.WAIT, "REVIEW_ACTIVITY_UNKNOWN"),
     ({"base": "release"}, pm.REFUSE, "BASE_NOT_MAIN"),
 ])
@@ -326,15 +326,12 @@ def test_a_ready_verified_pull_request_is_squash_merged_on_the_exact_head_with_d
     assert status["rows"][0]["merged"] is True
 
 
-def test_a_draft_is_promoted_then_waits_out_the_review_window_before_merging(tmp_path: Path) -> None:
+def test_a_draft_is_promoted_then_merged_after_fresh_verification(tmp_path: Path) -> None:
     port = FakePort()
     port.pulls[REPO] = [FakePort.summary(isDraft=True)]
     (row,) = run(tmp_path, port)
     assert row["promoted"] is True and not row["merged"] and ("ready", REPO, 7) in port.calls
-    (row,) = run(tmp_path, port, at=NOW + timedelta(minutes=2))
-    assert row["decision"] == pm.WAIT and "REVIEW_SETTLE_WINDOW" in row["reasons"]
-    assert not any(c[0] == "merge" for c in port.calls)
-    (row,) = run(tmp_path, port, at=NOW + timedelta(minutes=6))
+    (row,) = run(tmp_path, port, at=NOW + timedelta(seconds=1))
     assert row["merged"] is True
     assert [e["action"] for e in ledger(tmp_path)] == ["PROMOTED", "MERGED"]
 

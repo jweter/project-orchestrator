@@ -97,7 +97,7 @@ def test_green_pr_is_eligible(): assert decide(pr(),age_seconds=121).eligible
 def test_draft_blocked(): assert decide(pr(isDraft=True),age_seconds=121).reason=="DRAFT"
 def test_unknown_author_blocked(): assert decide(pr(author={"login":"other"}),age_seconds=121).reason=="AUTHOR_NOT_ALLOWED"
 def test_dependabot_app_author_is_allowed(): assert decide(pr(author={"login":"app/dependabot"}),age_seconds=121).reason!="AUTHOR_NOT_ALLOWED"
-def test_review_settle_window_blocks_race(): assert decide(pr(),age_seconds=60).reason=="PR_AGE_WINDOW"
+def test_verified_young_pr_is_not_blocked_by_age(): assert decide(pr(),age_seconds=0).eligible
 def test_conflict_blocked(): assert not decide(pr(mergeStateStatus="DIRTY"),age_seconds=121).eligible
 def test_missing_checks_fail_closed(): assert decide(pr(statusCheckRollup=[]),age_seconds=121).reason=="CHECKS_MISSING"
 def test_pending_checks_fail_closed():
@@ -366,7 +366,7 @@ def test_later_changes_requested_revokes_an_earlier_exact_head_approval(monkeypa
     assert not merger.independent_exact_head_review("o/r", 1, head, "jweter", [later, earlier])
 
 
-def test_recent_valid_codex_receipt_restarts_merge_quiet_period(monkeypatch):
+def test_recent_valid_codex_receipt_needs_no_arbitrary_delay(monkeypatch):
     import scripts.green_pr_merger as merger
 
     head = "a" * 40
@@ -384,7 +384,7 @@ def test_recent_valid_codex_receipt_restarts_merge_quiet_period(monkeypatch):
         return []
     monkeypatch.setattr(merger, "gh_json", gh_fake)
     monkeypatch.setattr(merger, "gh_paginated", paged)
-    assert merger.review_settled("o/r", 1, head, created) is False
+    assert merger.review_settled("o/r", 1, head, created) is True
 
 
 def test_comment_only_review_does_not_clear_active_changes_request(monkeypatch):

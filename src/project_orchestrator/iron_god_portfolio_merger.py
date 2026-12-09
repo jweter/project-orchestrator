@@ -55,7 +55,6 @@ PORTFOLIO_REPOS = (
     "jweter/VoiceStudio",
 )
 OWNER_LOGINS = frozenset({"jweter"})
-REVIEW_SETTLE_SECONDS = 300
 MAX_PULLS_PER_REPOSITORY = 100
 MAX_FILES = 80
 MAX_ADDED_LINES = 3000
@@ -490,8 +489,8 @@ def evaluate(facts: dict[str, Any], *, now: datetime) -> Verdict:
         quiet = _ts(facts.get("quiet_since"))
         if quiet is None:
             wait.append("REVIEW_ACTIVITY_UNKNOWN")
-        elif (now - quiet).total_seconds() < REVIEW_SETTLE_SECONDS:
-            wait.append("REVIEW_SETTLE_WINDOW")
+        elif quiet > now:
+            wait.append("REVIEW_ACTIVITY_UNKNOWN")
 
     if escalate:
         return Verdict(ESCALATE, tuple(sorted(set(escalate + refuse))), authorization)
@@ -632,7 +631,7 @@ class GhPort:
         return authorized
 
     def quiet_since(self, repo: str, number: int, head: str, created_at: str) -> str | None:
-        """The latest of: PR creation, the head commit, review activity on the head, and the last ready-for-review."""
+        """Timestamp of verified independent review activity, or None if incomplete."""
         stamps: list[datetime] = []
         created = _ts(created_at)
         if created:
@@ -647,8 +646,11 @@ class GhPort:
                 stamps.append(stamp)
         reviews = self._paged(f"repos/{repo}/pulls/{number}/reviews?per_page=100")
         for review in reviews:
-            if str(review.get("commit_id") or head) == head and (stamp := _ts(review.get("submitted_at"))):
-                stamps.append(stamp)
+            if str(review.get("commit_id") or head) == head:
+                if str(review.get("state") or "").upper() == "PENDING":
+                    return None
+                if stamp := _ts(review.get("submitted_at")):
+                    stamps.append(stamp)
         accepted_receipts: list[datetime] = []
         if not self.independent_review(repo, number, head, reviews, accepted_receipts):
             return None

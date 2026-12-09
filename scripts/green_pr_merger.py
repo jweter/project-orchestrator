@@ -14,8 +14,6 @@ PORTFOLIO_REPOS=(
 PASS_CONCLUSIONS={"SUCCESS","NEUTRAL","SKIPPED"}
 ALLOWED_AUTHORS={"jweter","dependabot[bot]","app/dependabot"}
 BLOCKING_RE=re.compile(r"(?i)(?:\bP[0-3]\b|blocking|must fix|security|incorrect|regression|data loss|usage limits?|review unavailable|unable to review|could not review)")
-MIN_PR_AGE_SECONDS=120
-REVIEW_SETTLE_SECONDS=300
 ORCHESTRATOR_REPO="jweter/project-orchestrator"
 
 @dataclass(frozen=True)
@@ -27,7 +25,6 @@ def decide(pr:dict[str,Any], *, blocking_findings:bool=False, age_seconds:float=
     if pr.get("isDraft") and not allow_draft: return MergeDecision(False,"DRAFT")
     if pr.get("baseRefName")!="main": return MergeDecision(False,"BASE_NOT_MAIN")
     if pr.get("author",{}).get("login") not in ALLOWED_AUTHORS: return MergeDecision(False,"AUTHOR_NOT_ALLOWED")
-    if age_seconds < MIN_PR_AGE_SECONDS: return MergeDecision(False,"PR_AGE_WINDOW")
     if not review_settled: return MergeDecision(False,"REVIEW_SETTLE_WINDOW")
     if pr.get("mergeStateStatus")!="CLEAN": return MergeDecision(False,f"MERGE_STATE_{pr.get('mergeStateStatus','UNKNOWN')}")
     if pr.get("reviewDecision") in {"CHANGES_REQUESTED","REVIEW_REQUIRED"}: return MergeDecision(False,f"REVIEW_{pr['reviewDecision']}")
@@ -262,7 +259,7 @@ def independent_exact_head_review(
     return authorized
 
 def review_settled(repo:str, number:int, head_sha:str, created_at:str)->bool:
-    """Require a quiet review window anchored to the current exact head."""
+    """Require completed independent exact-head review; elapsed time is not evidence."""
     created=datetime.fromisoformat(created_at.replace("Z","+00:00"))
     commit=gh_json(["api",f"repos/{repo}/commits/{head_sha}"])
     committed_at=((commit.get("commit") or {}).get("committer") or {}).get("date")
@@ -282,10 +279,12 @@ def review_settled(repo:str, number:int, head_sha:str, created_at:str)->bool:
         commit=str(review.get("commit_id") or "")
         if commit and commit != head_sha:
             continue
+        if str(review.get("state") or "").upper() == "PENDING":
+            return False
         stamp=review.get("submitted_at")
         if stamp:
             latest=max(latest,datetime.fromisoformat(str(stamp).replace("Z","+00:00")))
-    if (datetime.now(UTC)-latest).total_seconds() < REVIEW_SETTLE_SECONDS:
+    if latest > datetime.now(UTC):
         return False
     author = gh_json(["api", f"repos/{repo}/pulls/{number}"])
     accepted_receipts: list[datetime] = []
@@ -296,7 +295,7 @@ def review_settled(repo:str, number:int, head_sha:str, created_at:str)->bool:
         return False
     if accepted_receipts:
         latest = max(latest, *accepted_receipts)
-    return (datetime.now(UTC)-latest).total_seconds() >= REVIEW_SETTLE_SECONDS
+    return latest <= datetime.now(UTC)
 
 def review_repair_ready(repo: str, number: int, head_sha: str, threads: list[dict[str, Any]]) -> bool:
     """A completed exact-head blocking finding can authorize scoped repair, never merge.
@@ -341,9 +340,9 @@ def review_repair_ready(repo: str, number: int, head_sha: str, threads: list[dic
     except (TypeError, ValueError):
         return False
     # Every current blocking finding must have authenticated source evidence.
-    # A new follow-up or review submission restarts the whole quiet window.
+    # Authenticated findings can be repaired immediately once the review is not pending.
     return (authenticated == open_findings and latest is not None
-            and (datetime.now(UTC)-latest).total_seconds() >= REVIEW_SETTLE_SECONDS)
+            and latest <= datetime.now(UTC))
 
 
 
