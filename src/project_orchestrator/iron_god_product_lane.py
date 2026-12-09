@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import iron_god_backlog as backlog
+from . import iron_god_recovery_launch as recovery_launch
 from . import iron_god_external_acceptance as external_acceptance
 from . import iron_god_capable_builder as capable_builder
 from . import iron_god_capable_admission as capable_admission
@@ -1605,6 +1606,19 @@ def advance_product_lane(
                               "packet_ids": orphaned[:20],
                               "next_action": "RECONCILE_LEDGER_PACKET_LEASE_AND_WORKTREE_BEFORE_DISPATCH",
                               "publications": published})
+    # A recovery reservation can precede the transport ledger and active
+    # packet. No absence of either file proves that this claim never launched.
+    try:
+        held_recoveries = recovery_launch.pending(backlog.load_state(lane.root))
+    except (OSError, ValueError, TypeError, KeyError):
+        return _report(lane, {"status": "RECOVERY_OWNERSHIP_UNVERIFIED",
+                              "next_action": "RECONCILE_RECOVERY_RESERVATION_BEFORE_DISPATCH"})
+    if held_recoveries:
+        return _report(lane, {"status": "ORPHANED_ENGINEERING_RECOVERY_RESERVATION",
+                              "packet_ids": sorted(held_recoveries.values()),
+                              "next_action": "RECONCILE_RECOVERY_RESERVATION_PACKET_LEASE_AND_WORKTREE",
+                              "publications": published})
+
     try:
         mve = minimum_delivery_target(config)
         if mve is not None:

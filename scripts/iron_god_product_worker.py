@@ -41,6 +41,8 @@ for _path in (str(ROOT / "src"), str(ROOT)):
     sys.path.insert(0, _path)
 
 from project_orchestrator.execution_authority import evaluate_execution_authority  # noqa: E402
+from project_orchestrator import iron_god_recovery_launch as recovery_launch  # noqa: E402
+from project_orchestrator.iron_god_canon_lane import WORKER_LEASE_ID, default_lease_pool  # noqa: E402
 from project_orchestrator.execution_runtime import NativeWindowsRuntime, RuntimeRequest  # noqa: E402
 from project_orchestrator.iron_god_calibration import remove_tree  # noqa: E402
 from project_orchestrator import iron_god_execution_status as execution_status  # noqa: E402
@@ -1853,13 +1855,42 @@ def main(argv: list[str] | None = None) -> int:
     packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))
     release = os.environ.get("IRON_GOD_ACCEPTED_SHA")
 
+    lane_root = Path(args.packet).resolve().parent.parent
+    recovery_problem = None
+    try:
+        marker = recovery_launch.verify(lane_root, packet, release_sha=release)
+        if marker is not None:
+            if (Path(args.packet).resolve() != lane_root / "packets" / (packet["packet_id"] + ".json")
+                    or Path(args.handback).resolve() != lane_root / "handbacks" / (packet["packet_id"] + ".json")):
+                raise ValueError("RECOVERY_WORKER_PATH_MISMATCH")
+            validated = validate_plan(packet["slice"]["build"], Path(packet["worktree"]),
+                                      packet["base_sha"], packet)
+            if recovery_launch.digest(validated) != marker["candidate_plan_sha256"]:
+                raise ValueError("RECOVERY_WORKER_VALIDATED_PLAN_CHANGED")
+    except (OSError, ValueError, TypeError, KeyError):
+        recovery_problem = "RECOVERY_WORKER_PROOF_UNVERIFIED"
+        marker = None
+
     def authority() -> bool:
         try:
-            return evaluate_execution_authority(release_sha=release).permitted is True
+            if recovery_problem is not None:
+                return False
+            decision = evaluate_execution_authority(release_sha=release)
+            if decision.permitted is not True:
+                return False
+            if marker is not None:
+                if (decision.generation != marker["generation"]
+                        or decision.supervisor_instance_id != marker["supervisor_instance_id"]):
+                    return False
+                default_lease_pool().assert_fence(WORKER_LEASE_ID, marker["lease_id"])
+                return recovery_launch.verify(lane_root, packet, release_sha=release) == marker
+            return True
         except Exception:
             return False
 
     handback = execute_product_packet(packet, authority=authority)
+    if recovery_problem is not None:
+        handback["summary"] = recovery_problem
     _write(Path(args.handback), handback)
     return 0
 
