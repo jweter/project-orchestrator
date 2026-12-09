@@ -121,3 +121,9 @@ requires verified input hashes and a new destination, installs into a local
 venv and runs selected smoke tests. It does not start a supervisor or
 perform a full-suite or actual-delivery qualification. Guest detection is
 a guardrail, not a security boundary; inspect hypervisor isolation first.
+
+
+Qualification evidence checks individual JUnit case identities and outcomes
+against suite totals, rejects duplicate or missing cases, and requires every
+selected module or function to appear in the report. Counts alone cannot
+establish a passing replay. This is fixture evidence, not live delivery.

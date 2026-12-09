@@ -83,6 +83,7 @@ def result_counts(path: Path) -> dict[str, int]:
     if root.tag not in ("testsuite", "testsuites") or not suites:
         raise ValueError("LAB_REPLAY_INVALID_JUNIT")
     rows = []
+    seen = set()
     for suite in suites:
         if any(key not in suite.attrib for key in keys):
             raise ValueError("LAB_REPLAY_INCOMPLETE_JUNIT")
@@ -91,8 +92,46 @@ def result_counts(path: Path) -> dict[str, int]:
             row["failures"] + row["errors"] + row["skipped"] > row["tests"]
         ):
             raise ValueError("LAB_REPLAY_INVALID_JUNIT")
+        cases = list(suite.findall("testcase"))
+        observed = dict.fromkeys(keys, 0)
+        observed["tests"] = len(cases)
+        for case in cases:
+            identity = (case.get("classname"), case.get("name"))
+            if not all(identity) or identity in seen:
+                raise ValueError("LAB_REPLAY_INVALID_TEST_IDENTITY")
+            seen.add(identity)
+            outcomes = [child.tag for child in case
+                        if child.tag in ("failure", "error", "skipped")]
+            if len(outcomes) > 1:
+                raise ValueError("LAB_REPLAY_AMBIGUOUS_TEST_OUTCOME")
+            if outcomes:
+                observed[{"failure": "failures", "error": "errors",
+                          "skipped": "skipped"}[outcomes[0]]] += 1
+        if row != observed:
+            raise ValueError("LAB_REPLAY_JUNIT_COUNT_MISMATCH")
         rows.append(row)
     return {key: sum(row[key] for row in rows) for key in keys}
+
+
+def selected_cases_verified(path: Path, selectors: tuple[str, ...]) -> bool:
+    """Every recorded case belongs to a selected module or function, and
+    every selector contributes at least one case. Count checks remain separate.
+    """
+    expected = []
+    for selector in selectors:
+        file, _, function = selector.partition("::")
+        module = file.removesuffix(".py").replace("/", ".")
+        expected.append((module, function))
+    seen = set()
+    for case in ET.parse(path).getroot().iter("testcase"):
+        module, name = case.get("classname", ""), case.get("name", "")
+        matches = [i for i, (prefix, function) in enumerate(expected)
+                   if (module == prefix or (not function and module.startswith(prefix + ".")))
+                   and (not function or name == function or name.startswith(function + "["))]
+        if len(matches) != 1:
+            return False
+        seen.add(matches[0])
+    return seen == set(range(len(expected)))
 
 
 def validate_candidate(profile: str, expected: str | None, revision: str) -> None:
@@ -142,6 +181,7 @@ def replay(parent: Path, *, profile: str = "regression",
         if report.is_file():
             counts = result_counts(report)
         if (run.returncode == 0 and evidence_passed(counts, expected_count)
+                and selected_cases_verified(report, tests)
                 and git("rev-parse", "HEAD") == revision
                 and not git("status", "--porcelain", "--untracked-files=all")):
             status, code = "FIXTURE_REPLAY_PASSED", 0

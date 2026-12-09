@@ -21,8 +21,13 @@ def test_replay_environment_never_inherits_tokens_or_live_profile(tmp_path):
 
 def test_replay_counts_failures_and_skips(tmp_path):
     report = tmp_path / "report.xml"
-    report.write_text('<testsuites><testsuite tests="3" failures="1" errors="0" skipped="1"/>'
-                      '<testsuite tests="2" failures="0" errors="1" skipped="0"/></testsuites>')
+    report.write_text('<testsuites><testsuite tests="3" failures="1" errors="0" skipped="1">'
+                      '<testcase classname="a" name="one"><failure/></testcase>'
+                      '<testcase classname="a" name="two"><skipped/></testcase>'
+                      '<testcase classname="a" name="three"/></testsuite>'
+                      '<testsuite tests="2" failures="0" errors="1" skipped="0">'
+                      '<testcase classname="b" name="one"><error/></testcase>'
+                      '<testcase classname="b" name="two"/></testsuite></testsuites>')
     assert lab.result_counts(report) == {"tests": 5, "failures": 1, "errors": 1, "skipped": 1}
 
 
@@ -154,3 +159,32 @@ def test_combined_qualification_refuses_invalid_admission(tmp_path, sha, count):
     with pytest.raises(ValueError):
         lab.qualify(tmp_path, expected_revision=sha, expected_regression_count=count)
     assert not list(tmp_path.iterdir())
+
+@pytest.mark.parametrize("body", [
+    "",
+    '<testcase classname="tests.test_a" name="test_one"/>',
+    '<testcase classname="tests.test_a" name="test_one"/>' * 2,
+    '<testcase classname="tests.test_a" name="test_one"><failure/></testcase>'
+    '<testcase classname="tests.test_a" name="test_two"/>',
+    '<testcase name="test_one"/><testcase classname="tests.test_a" name="test_two"/>',
+])
+def test_junit_summary_cannot_claim_missing_duplicate_or_failed_cases(tmp_path, body):
+    report = tmp_path / "report.xml"
+    report.write_text('<testsuite tests="2" failures="0" errors="0" skipped="0">'
+                      + body + '</testsuite>')
+    with pytest.raises(ValueError):
+        lab.result_counts(report)
+
+
+@pytest.mark.parametrize("names,expected", [
+    ([("tests.test_a", "test_one[x]"), ("tests.test_b", "test_two")], True),
+    ([("tests.test_a", "test_one[x]"), ("tests.test_a", "test_one[y]")], False),
+    ([("tests.test_a", "test_one_extra"), ("tests.test_b", "test_two")], False),
+    ([("tests.test_a", "test_one"), ("tests.test_other", "test_two")], False),
+])
+def test_replay_evidence_matches_all_selected_functions_and_modules(tmp_path, names, expected):
+    report = tmp_path / "report.xml"
+    body = "".join(f'<testcase classname="{module}" name="{name}"/>' for module, name in names)
+    report.write_text('<testsuite tests="2" failures="0" errors="0" skipped="0">'
+                      + body + '</testsuite>')
+    assert lab.selected_cases_verified(report, ("tests/test_a.py::test_one", "tests/test_b.py")) is expected
