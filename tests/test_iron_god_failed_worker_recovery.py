@@ -254,9 +254,10 @@ def test_milestone_candidates_collect_ready_siblings_not_unrelated_plans():
 def test_focus_selects_canonical_latest_admitted_revision_not_first():
     plan = _milestone()
     original, revision = _child(plan, "t1"), _child(plan, "t1", "-r1")
-    assert _focus([plan], [original, revision]) == ("repo-a", revision)
-    assert _focus([plan], [original, revision],
-                  {"items": {revision["id"]: {"outcome": "DISPATCHED"}}}) is None
+    for tasks in ([original, revision], [revision, original]):
+        assert _focus([plan], tasks) == ("repo-a", revision)
+        assert _focus([plan], tasks,
+                      {"items": {revision["id"]: {"outcome": "DISPATCHED"}}}) is None
 
 
 def test_focus_skips_ambiguous_duplicate_latest_identity():
