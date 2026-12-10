@@ -31,7 +31,7 @@ from test_local_dispatch_event_claim import accept_feature_a, demo, git, reserve
 from test_local_dispatch_outcome_reconciliation import build_store, worker_store
 from tests.owner_authority import grant_owner_authority, revoke_owner_authority
 
-REVIEWER = "jeremyweter@gmail.com"
+REVIEWER = "reviewer@example.invalid"
 
 
 def valid_attestation(**overrides):
