@@ -114,8 +114,14 @@ class RuntimeLeasePool:
         while True:
             try:
                 fd=os.open(str(lock),os.O_CREAT|os.O_EXCL|os.O_WRONLY)
-                os.write(fd,(json.dumps(payload,sort_keys=True)+"\n").encode()); os.close(fd)
-                break
+            except PermissionError as exc:
+                # Windows can report a sharing violation while a contender
+                # closes or removes the lock. Retry only the exclusive open;
+                # never treat failed payload writes as lock contention.
+                if time.monotonic()>=deadline:
+                    raise RuntimeError("RUNTIME_LEASE_LOCK_TIMEOUT") from exc
+                time.sleep(0.02)
+                continue
             except FileExistsError:
                 stale=False
                 try:
@@ -140,6 +146,38 @@ class RuntimeLeasePool:
                 if time.monotonic()>=deadline:
                     raise RuntimeError("RUNTIME_LEASE_LOCK_TIMEOUT")
                 time.sleep(0.02)
+            else:
+                fd_open=True
+                # Only this successful exclusive create may clean up a failed
+                # initialization. An unrelated empty lock is never stale proof.
+                try:
+                    identity=os.fstat(fd)
+                    data=(json.dumps(payload,sort_keys=True)+"\n").encode()
+                    try:
+                        if os.write(fd,data)!=len(data):
+                            raise OSError("RUNTIME_LEASE_LOCK_SHORT_WRITE")
+                    except OSError:
+                        fd_open=False
+                        os.close(fd)
+                        cleanup_deadline=time.monotonic()+timeout
+                        while True:
+                            try:
+                                observed=lock.stat()
+                                if not identity.st_ino or not os.path.samestat(identity,observed):
+                                    raise RuntimeError("RUNTIME_LEASE_LOCK_INIT_CLEANUP_UNVERIFIED")
+                                lock.unlink()
+                                break
+                            except FileNotFoundError:
+                                break
+                            except PermissionError as exc:
+                                if time.monotonic()>=cleanup_deadline:
+                                    raise RuntimeError("RUNTIME_LEASE_LOCK_INIT_CLEANUP_TIMEOUT") from exc
+                                time.sleep(0.02)
+                        raise
+                finally:
+                    if fd_open:
+                        os.close(fd)
+                break
         try:
             yield
         finally:
