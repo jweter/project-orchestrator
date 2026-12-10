@@ -215,3 +215,47 @@ def test_portfolio_old_head_approval_cannot_unlock_new_head(monkeypatch):
         "submitted_at": "2026-11-16T14:00:00Z",
     }
     assert not port.independent_review(REPO, 7, HEAD, [approval, comment])
+
+def test_portfolio_accepts_authenticated_summary_and_refuses_stale_or_edited_evidence(monkeypatch):
+    import copy
+    from scripts import green_pr_merger as shared
+
+    bot = {"login": "chatgpt-codex-connector[bot]", "node_id": "BOT_fixture", "type": "Bot"}
+    created = "2026-11-16T14:00:00Z"
+    updated = "2026-11-16T14:01:00Z"
+    reacted = "2026-11-16T14:02:00Z"
+    state = {"code_review": {"commit_sha": HEAD, "status": "completed",
+                             "has_any_findings": False, "has_unresolved_findings": False},
+             "security_review": {"commit_sha": None, "status": None,
+                                 "has_any_findings": None, "has_unresolved_findings": None}}
+    body = shared.CODEX_SUMMARY_MARKER + "\n<!-- codex-review-state:v1 " + json.dumps(state) + " -->"
+    comment = {"id": 1, "node_id": "IC_fixture", "user": bot, "body": body,
+               "created_at": created, "updated_at": updated}
+    node = {"id": "IC_fixture", "databaseId": 1, "body": body,
+            "author": {"id": bot["node_id"]}, "editor": {"id": bot["node_id"]},
+            "createdAt": created, "updatedAt": updated, "lastEditedAt": updated,
+            "includesCreatedEdit": True,
+            "userContentEdits": {"totalCount": 2, "pageInfo": {"hasNextPage": False},
+                                 "nodes": [{"editor": {"id": bot["node_id"]}, "deletedAt": None,
+                                            "editedAt": t} for t in (created, updated)]}}
+    reactions = [{"user": bot, "content": "+1", "created_at": reacted}]
+    comments = [comment]
+    port = _port(monkeypatch, comments=comments)
+    old_gh, old_paged = port._gh, port._paged
+    monkeypatch.setattr(port, "_gh", lambda args, **kw:
+                        json.dumps({"data": {"node": node}}) if args[1] == "graphql"
+                        else old_gh(args, **kw))
+    monkeypatch.setattr(port, "_paged", lambda endpoint:
+                        reactions if endpoint.endswith("/reactions?per_page=100") else old_paged(endpoint))
+    times = []
+    assert port.independent_review(REPO, 7, HEAD, [], times)
+    assert times == [datetime.fromisoformat(reacted.replace("Z", "+00:00"))]
+    assert not port.independent_review(REPO, 7, STALE, [])
+    node["editor"]["id"] = "owner"
+    assert not port.independent_review(REPO, 7, HEAD, [])
+    node["editor"]["id"] = bot["node_id"]
+    comments.append(copy.deepcopy(comment))
+    assert not port.independent_review(REPO, 7, HEAD, [])
+    comments.pop()
+    reactions.clear()
+    assert not port.independent_review(REPO, 7, HEAD, [])
