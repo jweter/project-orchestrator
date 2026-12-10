@@ -242,10 +242,17 @@ def _slice_status(base_id: str, items: list[dict[str, Any]], state: dict[str, An
     """
     if f"{base_id}{ESCALATION_SUFFIX}" in delivered:  # the capable builder's escalation of an exhausted slice merged
         return "DONE", f"{base_id}{ESCALATION_SUFFIX}"
+    # An independently delivered revision supersedes stale local failure records.
+    # Match only the exact slice or its numbered repair, never a prefix lookalike.
+    if base_id in delivered:
+        return "DONE", base_id
+    repairs = sorted(
+        ident for ident in delivered if re.fullmatch(re.escape(base_id) + r"-r[1-9][0-9]*", ident)
+    )
+    if repairs:
+        return "DONE", repairs[0]
     chain = revisions(base_id, items)
     if not chain:
-        if any(ident == base_id or ident.startswith(base_id + "-r") for ident in delivered):
-            return "DONE", base_id
         return "NEW", base_id
     latest = chain[-1]
     row = state.get("items", {}).get(latest["id"], {})
@@ -296,7 +303,7 @@ def with_lane_progress(repository: str, payload: dict[str, Any], items: list[dic
                 row["state"] = "VERIFIED_COMPLETE"
                 row["verification"] = [
                     f"lane item {ident} merged through preflight, CI and merge gates "
-                    f"(packet {outcome.get('packet_id', 'unrecorded')})" if outcome else
+                    f"(packet {outcome.get('packet_id', 'unrecorded')})" if ident not in delivered and outcome else
                     f"capable-builder pull request for {ident} merged on GitHub"]
     return copy
 
