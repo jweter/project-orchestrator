@@ -296,6 +296,41 @@ def approved_roadmap_paths(worktree: Path, base: str, packet: dict[str, Any],
         raise PlanRejected("PLAN_PATH_OUTSIDE_ROADMAP_SCOPE")
 
 
+def draft_test_destination(packet: dict[str, Any], module: str) -> str:
+    """Choose the existing roadmap's test destination before draft admission.
+
+    A concrete test filename or an explicitly test-shaped filename pattern can
+    name a non-default test directory (e.g. Everward's tools/test_*.py).
+    Broad scope alone does not authorize guessing another directory.
+    """
+    from project_orchestrator.iron_god_roadmap_refill import _matches
+
+    wanted = f"test_{module.rsplit('/', 1)[-1]}"
+    default = f"tests/{wanted}"
+    scope = packet.get("draft_roadmap_scope")
+    if scope is None:
+        return declared_test(packet, module) or default
+    allowed, forbidden = scope["allowed_paths"], scope["forbidden_paths"]
+    if not _matches(module, allowed) or _matches(module, forbidden):
+        raise PlanRejected("PLAN_PATH_OUTSIDE_ROADMAP_SCOPE")
+
+    explicit = set()
+    for pattern in allowed:
+        folder, sep, filename = pattern.replace("\\", "/").rpartition("/")
+        if not sep or not folder or any(c in folder for c in "*?"):
+            continue
+        if filename == wanted or (filename.startswith("test_") and _matches(wanted, [filename])):
+            candidate = f"{folder}/{wanted}"
+            if re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*/)*test_[A-Za-z0-9_]+[.]py", candidate):
+                explicit.add(candidate)
+    if len(explicit) > 1:
+        raise PlanRejected("PLAN_ROADMAP_TEST_DESTINATION_AMBIGUOUS")
+    test = next(iter(explicit)) if explicit else default
+    if not _matches(test, allowed) or _matches(test, forbidden):
+        raise PlanRejected("PLAN_ROADMAP_TEST_DESTINATION_UNAVAILABLE")
+    return test
+
+
 def validate_plan(plan: Any, worktree: Path, base: str, packet: dict[str, Any]) -> dict[str, Any]:
     """Fail-closed checks before any code: one NEW module in an existing package, exact literal examples."""
     if not isinstance(plan, dict):
@@ -328,14 +363,15 @@ def validate_plan(plan: Any, worktree: Path, base: str, packet: dict[str, Any]) 
             raise PlanRejected("PLAN_PATH_OUTSIDE_ENVELOPE")
         approved_roadmap_paths(worktree, base, packet, module, test)
     else:
-        test = declared_test(packet, module) or f"tests/test_{module.rsplit('/', 1)[-1]}"
+        test = ""
 
     def exists(path: str) -> bool:
         return _git(worktree, "cat-file", "-e", f"{base}:{path}").returncode == 0
 
     if exists(module) and not approved:  # self-planning only; approved files cannot be relocated
         module = f"{module.rsplit('/', 1)[0]}/{name}.py"
-        test = declared_test(packet, module) or f"tests/test_{name}.py"
+    if not approved:
+        test = draft_test_destination(packet, module)
     forbidden = [*packet["planning"]["forbidden_paths"], *(packet.get("avoid_paths") or [])]
     if _under(module, forbidden) or _under(test, forbidden):
         raise PlanRejected("PLAN_PATH_FORBIDDEN_OR_UNDER_REVIEW")

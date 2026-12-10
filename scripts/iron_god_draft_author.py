@@ -169,7 +169,9 @@ def planning_roots(allowed_paths: list[str]) -> list[str]:
     for path in allowed_paths:
         if path.startswith("tests/"):
             continue
-        root = path.split("*")[0].rstrip("/") + "/" if "*" in path else (path.rsplit("/", 1)[0] + "/" if "/" in path else "")
+        # A wildcard in a filename is not a directory (tools/test_*.py).
+        prefix = re.split(r"[*?]", path, maxsplit=1)[0]
+        root = prefix.rsplit("/", 1)[0] + "/" if "/" in prefix else ""
         if root:
             roots.add(root)
     return sorted(roots)
@@ -179,7 +181,9 @@ def build_packet(request: dict[str, Any], roots: list[str], base: str, forbidden
     return {"repository": request["repository"], "base_sha": base, "paths": roots,
             "planning": {"forbidden_paths": forbidden}, "avoid_paths": request.get("reserved_conflicts", []),
             "attempted_functions": attempted, "working_memory": "",
-            "declared_tests": [p for p in request.get("allowed_paths", []) if str(p).startswith("tests/")]}
+            "declared_tests": [p for p in request.get("allowed_paths", []) if str(p).startswith("tests/")],
+            "draft_roadmap_scope": {"allowed_paths": request["allowed_paths"],
+                                    "forbidden_paths": request["forbidden_paths"]}}
 
 
 def run(request: dict[str, Any], clone: Path, base: str, result_path: Path, *, planner: Callable[..., Any],

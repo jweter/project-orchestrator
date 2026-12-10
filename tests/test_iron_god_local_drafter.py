@@ -362,7 +362,13 @@ def test_the_local_draft_is_admitted_and_becomes_a_dispatchable_level_one_item(w
     assert item["authorization"]["declared_capability_level"] == 1 and item["authorization"]["route"] == refill.LOCAL
 
 
-def test_a_plan_that_escapes_the_roadmap_scope_is_rejected_by_admission_even_if_the_worker_accepts_it(world: dict) -> None:
+def test_a_plan_that_escapes_the_roadmap_scope_is_rejected_by_admission_even_if_the_worker_accepts_it(
+        world: dict, monkeypatch) -> None:
+    # Exercise independent admission even if a legacy planner skipped early validation.
+    original = WORKER.validate_plan
+    monkeypatch.setattr(WORKER, "validate_plan", lambda plan, tree, base, packet:
+                        original(plan, tree, base,
+                                 {k: v for k, v in packet.items() if k != "draft_roadmap_scope"}))
     request = request_of(world)
     forbidden = {**GOOD_PLAN, "module_path": "pkg/secret/newest_entries.py"}  # inside the package, but forbidden by the slice
     spawner = Spawner(plan=forbidden, finish=True)
@@ -373,7 +379,7 @@ def test_a_plan_that_escapes_the_roadmap_scope_is_rejected_by_admission_even_if_
 
     assert report["admitted"] == [] and refill.admitted_items(world["lane"]) == [] and report["rejected"] == [request["id"]]
     problems = refill.load_store(world["lane"])["ledger"][-1]["detail"]["problems"]
-    assert "PATH_OUTSIDE_ROADMAP_SCOPE" in problems  # the slice's own forbidden path, enforced by admission, not the worker
+    assert "PATH_OUTSIDE_ROADMAP_SCOPE" in problems  # independent admission still enforces the slice boundary
 
 
 # --- review P1: a model cannot certify its own work - the roadmap's examples anchor the draft ------------------------
@@ -1307,3 +1313,31 @@ def test_quote_style_does_not_duplicate_roadmap_acceptance_in_draft(world):
     assert len(draft["build"]["examples"]) == 5
     assert all(e["why"].startswith("roadmap acceptance example:") for e in draft["build"]["examples"])
     assert len(WORKER.validate_plan(draft["build"], world["clone"], world["head"], packet)["examples"]) == 5
+
+@pytest.mark.parametrize("allowed,expected", [
+    (["pkg/**", "tests/**"], "tests/test_newest_entries.py"),
+    (["pkg/**", "tests/copilot/test_newest_entries.py"], "tests/copilot/test_newest_entries.py"),
+    (["pkg/**", "tools/test_*.py"], "tools/test_newest_entries.py"),
+    (["pkg/**", "tools/test_newest_entries.py"], "tools/test_newest_entries.py"),
+])
+def test_draft_uses_roadmap_test_destination_before_admission(world, allowed, expected):
+    request = request_of(world, allowed_paths=allowed)
+    validated = validated_good(world, request)
+    assert validated["test_path"] == expected
+    draft = drafter.plan_to_draft(request, GOOD_PLAN, validated)
+    assert draft["tests"] == [expected]
+    assert refill.draft_problems(draft, request, items=[], reserved=set(), head=world["head"],
+                                 changed_since=lambda *_a: set(), max_level=2) == []
+
+
+@pytest.mark.parametrize("allowed,forbidden,reason", [
+    (["pkg/**", "tools/**"], [], "PLAN_ROADMAP_TEST_DESTINATION_UNAVAILABLE"),
+    (["pkg/**", "tools/test_*.py", "tests/copilot/test_newest_entries.py"], [],
+     "PLAN_ROADMAP_TEST_DESTINATION_AMBIGUOUS"),
+    (["pkg/**", "tools/test_*.py"], ["tools/**"], "PLAN_ROADMAP_TEST_DESTINATION_UNAVAILABLE"),
+    (["pkg/other/**", "tests/**"], [], "PLAN_PATH_OUTSIDE_ROADMAP_SCOPE"),
+])
+def test_draft_never_guesses_outside_roadmap(world, allowed, forbidden, reason):
+    request = request_of(world, allowed_paths=allowed, forbidden_paths=forbidden)
+    with pytest.raises(WORKER.PlanRejected, match=reason):
+        validated_good(world, request)
