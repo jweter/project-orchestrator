@@ -2075,15 +2075,17 @@ def clean_finished_worktrees(lane: ProductLane) -> None:
             key: report[key] for key in ("worktrees", "eligible", "removed", "left_for_next_run")})
 
 
-def focused_milestone_candidate(
+def focused_milestone_candidates(
     plans: list[dict[str, Any]], repos: list[str], busy: set[str],
     approved: list[dict[str, Any]], state: dict[str, Any], *, max_level: int,
     routable: Callable[[dict[str, Any]], bool] | None = None,
-) -> tuple[str, dict[str, Any]] | None:
-    """Prefer ready siblings of the oldest active milestone, without a new queue.
+) -> list[tuple[str, dict[str, Any]]]:
+    """Return all eligible children of the oldest ready active milestone.
 
-    The existing plan owns the parent and the backlog owns eligibility. This is
-    ordering only: unavailable siblings must never stall independent work.
+    Request authorability is not execution eligibility. In particular, an
+    admitted child may be PENDING without any live packet. Use the canonical
+    child revision and the backlog's own exclusion, not request readiness.
+    This is a read-only candidate projection, not a reservation or lease.
     """
     done = {item["id"] for item in approved if backlog.is_done(item, state)}
     active = [p for p in plans if p.get("status") == "ACTIVE"
@@ -2092,6 +2094,8 @@ def focused_milestone_candidate(
               and isinstance(p.get("subtasks"), list)]
     for plan in sorted(active, key=lambda p: (str(p.get("created_at") or ""), p["parent_id"])):
         repository = plan["repository"]
+        candidates = []
+        seen = set()
         for sub in plan["subtasks"]:
             if not isinstance(sub, dict) or not isinstance(sub.get("key"), str):
                 continue
@@ -2102,16 +2106,78 @@ def focused_milestone_candidate(
                 for dep in sub["depends_on"]
             ):
                 continue
-            for item in approved:
-                if (item["repository"] != repository
-                        or backlog.lineage_base(item["id"]) != base
-                        or item.get("roadmap_ref") != f"{plan.get('roadmap_ref')}.{sub['key']}"):
-                    continue
-                if backlog.exclusion(item, state, items=approved, done=done, max_level=max_level) is not None:
-                    continue
-                if routable is None or routable(item):
-                    return repository, item
-    return None
+            status, latest_id = task_decomposer.child_slice_status(base, approved, state)
+            if status != "PENDING" or latest_id in seen:
+                continue
+            matches = [item for item in approved if item["id"] == latest_id
+                       and item["repository"] == repository
+                       and backlog.lineage_base(item["id"]) == base
+                       and item.get("roadmap_ref") == f"{plan.get('roadmap_ref')}.{sub['key']}"]
+            if len(matches) != 1:
+                continue
+            item = matches[0]
+            if backlog.exclusion(item, state, items=approved, done=done, max_level=max_level) is not None:
+                continue
+            if routable is None or routable(item):
+                candidates.append((repository, item))
+                seen.add(latest_id)
+        if candidates:
+            return candidates
+    return []
+
+
+def focused_milestone_candidate(
+    plans: list[dict[str, Any]], repos: list[str], busy: set[str],
+    approved: list[dict[str, Any]], state: dict[str, Any], *, max_level: int,
+    routable: Callable[[dict[str, Any]], bool] | None = None,
+) -> tuple[str, dict[str, Any]] | None:
+    """The single-worker lane consumes the first canonical sibling candidate."""
+    candidates = focused_milestone_candidates(
+        plans, repos, busy, approved, state, max_level=max_level, routable=routable,
+    )
+    return candidates[0] if candidates else None
+
+
+def disjoint_milestone_candidates(
+    candidates: list[tuple[str, dict[str, Any]]], *,
+    reserved_paths: set[str], capacity: int,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Conservative proposed batch; no live ownership or resource claim.
+
+    Missing file envelopes cannot be proven disjoint. Normalize Windows path
+    aliases and reject overlaps with existing reservations or selected peers.
+    Capacity is supplied by the caller; never silently raise a resource limit.
+    """
+    if type(capacity) is not int or capacity < 0:
+        raise ValueError("milestone candidate capacity must be a nonnegative integer")
+
+    def normalize(path: str) -> str:
+        return path.replace(chr(92), "/").casefold().rstrip("/")
+
+    held = {normalize(path) for path in reserved_paths}
+    selected = []
+    repository = candidates[0][0] if candidates else None
+    for repo, item in candidates:
+        if len(selected) >= capacity:
+            break
+        if repo != repository:
+            continue
+        paths = {normalize(path) for path in backlog.edit_files(item)}
+        if not paths or any(
+            not path or path.startswith("/") or ":" in path
+            or any(part in {"", ".", ".."} for part in path.split("/"))
+            or any(char in path for char in "*?[]")
+            or any(part.rstrip(" .") != part or part in {"con", "prn", "aux", "nul"}
+                   for part in path.split("/"))
+            for path in paths
+        ):
+            continue
+        if any(path == other or path.startswith(other + "/") or other.startswith(path + "/")
+               for path in paths for other in held):
+            continue
+        selected.append((repo, item))
+        held.update(paths)
+    return selected
 
 
 def choose_failed_worker_alternative(
