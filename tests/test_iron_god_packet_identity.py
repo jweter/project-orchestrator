@@ -2,6 +2,7 @@
 
 import re
 from datetime import UTC, datetime
+from pathlib import PureWindowsPath
 
 import pytest
 
@@ -52,3 +53,23 @@ def test_persistent_collision_stops_before_dispatch(tmp_path, monkeypatch):
     prior = "PRODUCT-KNOWLEDGE-ENGINE-AI-000000000000-" + STAMP
     with pytest.raises(RuntimeError, match="PRODUCT_PACKET_IDENTITY_COLLISION"):
         issue(tmp_path, [prior])
+
+
+def test_longest_current_product_name_fits_reference_windows_metadata_layout(tmp_path, monkeypatch):
+    # Representative Windows installation, not a guarantee for arbitrary
+    # usernames, custom roots, or deeply nested files inside a worktree.
+    name = "rocksmith-cdlc-generator"
+    root = PureWindowsPath(r"C:\Users\developer\AppData\Local\ExponentialEngine")
+    products = root / "canon-workspaces" / "products"
+    monkeypatch.setattr(identity.secrets, "token_hex", lambda _: "abcdef012345")
+    packet_id = identity.allocate_product_packet_id(
+        f"example/{name}", occupied=(), packets=tmp_path / "packets",
+        handbacks=tmp_path / "handbacks", worktrees=tmp_path / "worktrees", now=NOW,
+    )
+    paths = [
+        products / "worktrees" / packet_id,
+        products / "worktrees" / f"{packet_id}-R3-{STAMP}",
+        products / name / ".git" / "refs" / "heads" / "iron-god" / name / f"{packet_id.lower()}.lock",
+    ]
+    # Leave at least 30 characters of margin below legacy MAX_PATH (260).
+    assert max(len(str(path)) for path in paths) <= 230
