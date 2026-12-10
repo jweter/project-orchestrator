@@ -964,6 +964,77 @@ def child_requests(
     return out
 
 
+def ready_sibling_dag(
+    lane_root: Path,
+    repository: str,
+    items: list[dict[str, Any]],
+    state: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Read-only projection of each ACTIVE plan's sibling DAG and which children are ready now.
+
+    It reports, never decides: nothing is written, leased, dispatched or reset, and completion is
+    taken only from canonical backlog/ledger state through ``child_slice_status``. ``ready`` is true
+    exactly when ``child_requests`` would emit that child (the regression tests assert this parity).
+    A numbered ``-rN`` revision is the same node as its base child, never a new sibling; the live
+    revision is reported as ``latest_id``. Nodes keep plan order, which validation guarantees is
+    topological, so a consumer can walk them without re-sorting.
+    """
+    from . import iron_god_microtask_progress as progress
+
+    projection = []
+    for plan in load_plans(lane_root):
+        if plan.get("status") != "ACTIVE" or plan.get("repository") != repository:
+            continue
+        vetoed = bool(progress.checkpoint_replay_conflicts(lane_root, plan, items, state))
+        status_of = {}
+        for sub in plan["subtasks"]:
+            base = f"{plan['parent_id']}-{sub['key']}"
+            status_of[sub["key"]] = (base, *child_slice_status(base, items, state))
+        nodes = []
+        for sub in plan["subtasks"]:
+            base, status, ident = status_of[sub["key"]]
+            unmet = [d for d in sub["depends_on"] if status_of[d][1] != "DONE"]
+            if vetoed:
+                reason = "REPLAY_VETO"
+            elif status == "DONE":
+                reason = "DONE"
+            elif status == "PENDING":
+                reason = "IN_FLIGHT"
+            elif status in {"EXHAUSTED", "ENVIRONMENT_EXHAUSTED", "ENGINEERING_RECOVERY_REQUIRED"}:
+                reason = status
+            elif drafting_exhausted(lane_root, ident, directed=sub.get("kind") == "edit"):
+                reason = "DRAFTING_EXHAUSTED"
+            elif unmet:
+                reason = "WAITING_ON:" + ",".join(unmet)
+            else:
+                reason = ""
+            nodes.append(
+                {
+                    "key": sub["key"],
+                    "child_id": base,
+                    "latest_id": ident,
+                    "status": status,
+                    "depends_on": list(sub["depends_on"]),
+                    "allowed_paths": list(
+                        _child_request(plan, sub, plan.get("planned_at_head", ""), ident, [])["allowed_paths"]
+                    ),
+                    "ready": reason == "",
+                    "wait_reason": reason,
+                }
+            )
+        projection.append(
+            {
+                "parent_id": plan["parent_id"],
+                "slice": plan.get("slice", ""),
+                "roadmap_ref": plan.get("roadmap_ref", ""),
+                "planned_at_head": plan.get("planned_at_head", ""),
+                "replay_vetoed": vetoed,
+                "nodes": nodes,
+            }
+        )
+    return projection
+
+
 def local_work_waiting(lane_root: Path, requests: list[dict[str, Any]]) -> bool:
     """True when a LOCAL request could still be drafted: planning never takes the model slot from ready local work."""
     admitted = {str(item.get("id")) for item in refill.load_store(lane_root)["items"]}

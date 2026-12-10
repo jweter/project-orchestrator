@@ -1628,3 +1628,116 @@ def test_engineering_recovery_preserves_parent_and_independent_sibling(tmp_path)
     assert repair["kind"] == "ENGINEERING_RECOVERY_LOCAL_MICROTASK"
     assert not repair["dispatchable"] and not repair["attempt_budget_reset"]
     assert state["items"][t1]["attempts"] == 2
+
+
+# ---- read-only ready sibling DAG projection ------------------------------------------------------------------------------
+
+
+def _dag_nodes(lane: Path, items: list, state: dict) -> dict[str, dict]:
+    (plan,) = td.ready_sibling_dag(lane, REPO, items, state)
+    return {n["key"]: n for n in plan["nodes"]}
+
+
+def _assert_parity(lane: Path, items: list, state: dict) -> set[str]:
+    """The projection must agree with what the engine really dispatches, for the same inputs."""
+    ready = {k for k, n in _dag_nodes(lane, items, state).items() if n["ready"]}
+    emitted = {r["decomposition"]["key"] for r in td.child_requests(lane, REPO, "b" * 40, items, state)}
+    assert ready == emitted
+    return ready
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_sibling_dag_reports_dependency_wait_then_readiness_with_parity(tmp_path: Path) -> None:
+    lane = tmp_path / "lane"
+    active_plan(lane)
+    t1 = PARENT["id"] + "-t1"
+    nodes = _dag_nodes(lane, [], {})
+    assert nodes["t1"]["ready"] and nodes["t1"]["wait_reason"] == ""
+    assert not nodes["t2"]["ready"] and nodes["t2"]["wait_reason"] == "WAITING_ON:t1"
+    assert nodes["t2"]["depends_on"] == ["t1"] and nodes["t1"]["child_id"] == t1
+    assert nodes["t1"]["allowed_paths"] == ["pkg/slugify.py", "tests/**"]
+    assert _assert_parity(lane, [], {}) == {"t1"}
+    done = [{"id": t1, "repository": REPO, "status": "approved"}]
+    merged = {"items": {t1: {"outcome": "MERGED"}}}
+    nodes = _dag_nodes(lane, done, merged)
+    assert nodes["t1"]["wait_reason"] == "DONE" and not nodes["t1"]["ready"]
+    assert nodes["t2"]["ready"]
+    assert _assert_parity(lane, done, merged) == {"t2"}
+
+
+def test_sibling_dag_is_read_only_and_identical_after_restart(tmp_path: Path) -> None:
+    lane = tmp_path / "lane"
+    active_plan(lane)
+    before = _tree(lane)
+    first = td.ready_sibling_dag(lane, REPO, [], {})
+    assert _tree(lane) == before  # nothing written, leased or reset
+    assert td.ready_sibling_dag(lane, REPO, [], {}) == first  # a fresh read from disk agrees
+    assert td.ready_sibling_dag(lane, "someone/else", [], {}) == []
+
+
+def test_a_numbered_revision_is_the_same_node_not_a_new_sibling(tmp_path: Path) -> None:
+    lane = tmp_path / "lane"
+    active_plan(lane)
+    t1 = PARENT["id"] + "-t1"
+    failed = {"id": t1, "repository": REPO, "status": "approved", "level": 1}
+    state = {"items": {t1: {"outcome": "FAIL", "attempts": 3}}}
+    (plan,) = td.ready_sibling_dag(lane, REPO, [failed], state)
+    assert [n["key"] for n in plan["nodes"]] == ["t1", "t2"]  # no extra node for the revision
+    assert plan["nodes"][0]["status"] == "FAILED" and plan["nodes"][0]["ready"]
+    assert plan["nodes"][0]["child_id"] == t1 and plan["nodes"][0]["latest_id"] == t1 + "-r1"
+    assert not plan["nodes"][1]["ready"]  # a failed dependency never unlocks its dependent
+    assert _assert_parity(lane, [failed], state) == {"t1"}
+
+
+def test_exhausted_or_in_flight_siblings_are_not_ready_and_never_unlock_dependents(tmp_path: Path) -> None:
+    lane = tmp_path / "lane"
+    active_plan(lane)
+    t1 = PARENT["id"] + "-t1"
+    base = {"repository": REPO, "status": "approved", "level": 1}
+    chain = [{**base, "id": t1}] + [{**base, "id": f"{t1}-r{n}"} for n in (1, 2, 3)]
+    spent = {"items": {i["id"]: {"outcome": "FAIL", "attempts": 3} for i in chain}}
+    nodes = _dag_nodes(lane, chain, spent)
+    assert nodes["t1"]["wait_reason"] == "EXHAUSTED" and nodes["t2"]["wait_reason"] == "WAITING_ON:t1"
+    assert _assert_parity(lane, chain, spent) == set()
+    running = {"items": {t1: {"outcome": "RUNNING", "attempts": 1}}}
+    nodes = _dag_nodes(lane, [{**base, "id": t1}], running)
+    assert nodes["t1"]["wait_reason"] == "IN_FLIGHT" and not nodes["t2"]["ready"]
+    assert _assert_parity(lane, [{**base, "id": t1}], running) == set()
+
+
+def test_spent_drafting_attempts_are_reported_not_ready(tmp_path: Path) -> None:
+    lane = tmp_path / "lane"
+    active_plan(lane)
+    t1 = PARENT["id"] + "-t1"
+    _draft_job(lane, t1, 0, "FAILED", "ContradictsRoadmap")
+    _draft_job(lane, t1, 1, "FAILED", "PLAN_REJECTED")
+    assert _dag_nodes(lane, [], {})["t1"]["wait_reason"] == "DRAFTING_EXHAUSTED"
+    assert _assert_parity(lane, [], {}) == set()
+
+
+def test_nothing_is_reported_done_without_canonical_state(tmp_path: Path) -> None:
+    lane = tmp_path / "lane"
+    active_plan(lane)
+    t1 = PARENT["id"] + "-t1"
+    # a ledger row alone, with no approved backlog item, must not read as completion
+    nodes = _dag_nodes(lane, [], {"items": {t1: {"outcome": "MERGED"}}})
+    assert nodes["t1"]["status"] != "DONE" and nodes["t1"]["ready"]
+    assert _assert_parity(lane, [], {"items": {t1: {"outcome": "MERGED"}}}) == {"t1"}
+
+
+def test_a_replay_vetoed_plan_reports_zero_ready_and_keeps_its_plan_active(tmp_path: Path) -> None:
+    from project_orchestrator import iron_god_microtask_progress as microprogress
+
+    lane = tmp_path / "lane"
+    plan = active_plan(lane)
+    path = microprogress.checkpoint_path(lane, plan)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json", encoding="utf-8")
+    (projection,) = td.ready_sibling_dag(lane, REPO, [], {})
+    assert projection["replay_vetoed"] is True
+    assert all(n["wait_reason"] == "REPLAY_VETO" and not n["ready"] for n in projection["nodes"])
+    assert _assert_parity(lane, [], {}) == set()
+    assert td.active_parent_ids(lane) == {PARENT["id"]}  # reported, never reset or blocked
