@@ -31,10 +31,12 @@ TASK_XML = (
 
 def git(path: Path, *args: str) -> str:
     done = subprocess.run(
-        ["git", "-c", "core.longpaths=true", "-C", str(path), *args], capture_output=True, text=True, check=True, timeout=60,
+        ["git", "-c", "core.longpaths=true", "-C", str(path), *args], capture_output=True, text=True, check=False, timeout=60,
         env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
              "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"},
     )
+    assert done.returncode == 0, (f"git {args[0]} failed ({done.returncode}) at {path}: "
+                                  f"{done.stderr[-2000:]}\n{done.stdout[-1000:]}")
     return done.stdout.strip()
 
 
@@ -49,29 +51,55 @@ def without(snapshot: dict[str, str], *prefixes: str) -> dict[str, str]:
     return {k: v for k, v in snapshot.items() if not k.startswith(prefixes)}
 
 
+@pytest.fixture(scope="session")
+def rollback_seed(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Build the real source fixture once; pack it before isolated clones.
+
+    Repeated loose-object creation for identical sources caused intermittent
+    Windows Git permission errors on Azathoth during full preflight. Reuse
+    only a verified local fixture, never the installed engine or its state.
+    """
+    seed = tmp_path_factory.mktemp("rs")
+    (seed / "scripts" / "desktop-control").mkdir(parents=True)
+    shutil.copy(ROOT / "scripts" / "desktop-control" / "IronGodOwnerControl.ps1",
+                seed / "scripts" / "desktop-control")
+    shutil.copytree(ROOT / "src", seed / "src", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    git(seed, "init", "-q")
+    git(seed, "config", "core.longpaths", "true")
+    git(seed, "add", "-A")
+    git(seed, "commit", "-qm", "old release")
+    git(seed, "repack", "-a", "-d")
+    git(seed, "fsck", "--full")
+    assert not git(seed, "status", "--porcelain")
+    return seed
+
+
+def clone_seed(seed: Path, destination: Path) -> None:
+    """Independent object storage: no shared mutable index or hard links."""
+    result = subprocess.run(
+        ["git", "-c", "core.longpaths=true", "clone", "--no-local", "-q",
+         str(seed), str(destination)], capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    git(destination, "config", "core.longpaths", "true")
+    assert git(destination, "rev-parse", "HEAD") == git(seed, "rev-parse", "HEAD")
+    assert git(destination, "rev-parse", "HEAD^{tree}") == git(seed, "rev-parse", "HEAD^{tree}")
+    assert not git(destination, "status", "--porcelain")
+
+
 @pytest.fixture
-def install(tmp_path: Path):
+def install(tmp_path_factory: pytest.TempPathFactory, rollback_seed: Path):
     """A sandbox engine root that has just been promoted from OLD to NEW, with the promotion's backup on disk."""
-    base = tmp_path / "engine"
+    base = tmp_path_factory.mktemp("rb") / "engine"
     state = base / "flow-state"
     state.mkdir(parents=True)
-    release_src = base / "_seed"
-    (release_src / "scripts" / "desktop-control").mkdir(parents=True)
-    shutil.copy(ROOT / "scripts" / "desktop-control" / "IronGodOwnerControl.ps1",
-                release_src / "scripts" / "desktop-control")
-    shutil.copytree(ROOT / "src", release_src / "src", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    git(release_src, "init", "-q")
-    git(release_src, "config", "core.longpaths", "true")
-    git(release_src, "add", "-A")
-    git(release_src, "commit", "-qm", "old release")
-    old = git(release_src, "rev-parse", "HEAD")
+    old = git(rollback_seed, "rev-parse", "HEAD")
     release = base / "releases" / old
     release.parent.mkdir()
-    shutil.move(str(release_src), str(release))
+    clone_seed(rollback_seed, release)
     actor = base / "runtime-actors" / old
     actor.parent.mkdir()
-    subprocess.run(["git", "-c", "core.longpaths=true", "clone", "-q", str(release), str(actor)], check=True, capture_output=True, timeout=120)
-    git(actor, "config", "core.longpaths", "true")
+    clone_seed(rollback_seed, actor)
     tree = git(release, "rev-parse", "HEAD^{tree}")
     (base / "release-receipts").mkdir()
     (base / "release-receipts" / f"{old}.json").write_text(
