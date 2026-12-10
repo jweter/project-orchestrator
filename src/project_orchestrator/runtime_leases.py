@@ -147,10 +147,35 @@ class RuntimeLeasePool:
                     raise RuntimeError("RUNTIME_LEASE_LOCK_TIMEOUT")
                 time.sleep(0.02)
             else:
+                # Only this successful exclusive create may clean up a failed
+                # initialization. An unrelated empty lock is never stale proof.
                 try:
-                    os.write(fd,(json.dumps(payload,sort_keys=True)+"\n").encode())
+                    identity=os.fstat(fd)
+                    data=(json.dumps(payload,sort_keys=True)+"\n").encode()
+                    try:
+                        if os.write(fd,data)!=len(data):
+                            raise OSError("RUNTIME_LEASE_LOCK_SHORT_WRITE")
+                    except OSError:
+                        owned_fd,fd=fd,None
+                        os.close(owned_fd)
+                        cleanup_deadline=time.monotonic()+timeout
+                        while True:
+                            try:
+                                observed=lock.stat()
+                                if not identity.st_ino or not os.path.samestat(identity,observed):
+                                    raise RuntimeError("RUNTIME_LEASE_LOCK_INIT_CLEANUP_UNVERIFIED")
+                                lock.unlink()
+                                break
+                            except FileNotFoundError:
+                                break
+                            except PermissionError as exc:
+                                if time.monotonic()>=cleanup_deadline:
+                                    raise RuntimeError("RUNTIME_LEASE_LOCK_INIT_CLEANUP_TIMEOUT") from exc
+                                time.sleep(0.02)
+                        raise
                 finally:
-                    os.close(fd)
+                    if fd is not None:
+                        os.close(fd)
                 break
         try:
             yield
