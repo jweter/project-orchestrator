@@ -96,3 +96,7 @@ def test_the_planner_is_told_what_went_wrong_and_the_rules_the_engine_learned() 
 def test_a_first_attempt_gets_no_failure_section() -> None:
     text = author.guide_text(REQUEST)
     assert "WHAT WENT WRONG" not in text and "learned from its own" not in text
+
+
+def test_filename_glob_does_not_invent_a_directory():
+    assert author.planning_roots(["tools/playtest/**", "tools/test_*.py"]) == ["tools/", "tools/playtest/"]
