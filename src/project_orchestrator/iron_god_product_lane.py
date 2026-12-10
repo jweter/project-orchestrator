@@ -611,6 +611,15 @@ def build_product_packet(repo: str, *, packet_id: str, base: str, worktree: Path
     return packet
 
 
+def confirmed_worker_identity(worker: Any) -> bool:
+    """Only a positive PID and nonblank string identity fields confirm launch."""
+    return (isinstance(worker, dict)
+            and type(worker.get("pid")) is int and worker["pid"] > 0
+            and isinstance(worker.get("process_start_fingerprint"), str)
+            and bool(worker["process_start_fingerprint"].strip())
+            and isinstance(worker.get("host"), str) and bool(worker["host"].strip()))
+
+
 def spawn_product_worker(release_repo: Path, packet_path: Path, handback_path: Path, *, release_sha: str,
                          log_path: Path, model: str | None = None) -> dict[str, Any]:
     env = {**os.environ, "PYTHONPATH": str(Path(release_repo) / "src"), "IRON_GOD_ACCEPTED_SHA": release_sha}
@@ -3052,8 +3061,7 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
     atomic_json(lane.active_path, reservation)
     worker = spawn(release_repo, packet_path, handback_path, release_sha=release_sha,
                    log_path=lane.reports / f"{packet_id}-worker.log", **({"model": model} if model else {}))
-    if not isinstance(worker, dict) or not (worker.get("pid") and
-            worker.get("process_start_fingerprint") and worker.get("host")):
+    if not confirmed_worker_identity(worker):
         # Record the claimed identity without treating an unverified process
         # as dead. The supervisor must not harvest it or launch a replacement.
         atomic_json(lane.active_path, {**reservation, "worker": worker if isinstance(worker, dict) else None})
@@ -3159,8 +3167,7 @@ def dispatch_repair(lane: ProductLane, release_repo: Path, ledger: dict[str, Any
     _save_publications(lane, publications)
     worker = spawn(release_repo, packet_path, handback_path, release_sha=release_sha,
                    log_path=lane.reports / f"{repair_id}-worker.log")
-    if not isinstance(worker, dict) or not (worker.get("pid") and
-            worker.get("process_start_fingerprint") and worker.get("host")):
+    if not confirmed_worker_identity(worker):
         atomic_json(lane.active_path, {**reservation, "worker": worker if isinstance(worker, dict) else None})
         return _report(lane, {"status": "WORKER_LAUNCH_UNCONFIRMED", "packet_id": repair_id,
                               "repository": repo, "branch": branch, "repair_of": publication_id,
