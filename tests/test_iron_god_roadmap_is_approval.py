@@ -295,3 +295,33 @@ def test_p2_low_disk_drops_signal(env, monkeypatch) -> None:
     assert seen and seen[-1]["waiting_for_memory"] is False          # closing programs cannot fix low disk
 
     # the positive case (tight memory, the run starts, the rule is told) is test_tight_memory_runs_the_7b_and_tells_the_standing_rule
+
+def test_memory_wait_includes_runtime_admitted_roadmap_items_without_refilling(tmp_path, monkeypatch):
+    import json
+
+    lane = product_lane.ProductLane(tmp_path)
+    repo = "jweter/Project-Everward"
+    candidate = item("RM-live", repo=repo, status="approved", level=2,
+                     assignee=backlog.AGENT_ID, origin="roadmap-derived",
+                     authorization={"declared_capability_level": 2},
+                     direct={"module_path": "pkg/core.py", "targets": ["one"], "add": [],
+                             "direction": "make one() return 2", "test_path": "tests/test_one.py",
+                             "test_source": "from pkg.core import one"})
+    assert not backlog.item_problems(candidate)
+    lane.root.mkdir(parents=True, exist_ok=True)
+    path = product_lane.roadmap_refill.store_path(lane.root)
+    path.write_text(json.dumps({"items": [candidate]}), encoding="utf-8")
+    before = path.read_bytes()
+    monkeypatch.setattr(product_lane.backlog, "load_backlog", lambda root: ([], {}))
+    monkeypatch.setattr(product_lane, "product_repositories", lambda root, cfg: [repo])
+    monkeypatch.setattr(product_lane, "verified_owner_roadmaps", lambda *_: {})
+    cfg = {"planning": "backlog", "development_level": 2}
+    assert product_lane._approved_work_waiting(lane, tmp_path, cfg)
+    assert not product_lane._approved_work_waiting(lane, tmp_path, {**cfg, "roadmap_refill": False})
+    assert not product_lane._approved_work_waiting(lane, tmp_path, cfg, {repo})
+    assert not product_lane._approved_work_waiting(lane, tmp_path, {**cfg, "development_level": 1})
+    assert path.read_bytes() == before
+    monkeypatch.setattr(product_lane.microtask_progress, "filter_replay_conflicted_items",
+                        lambda root, approved, state: ([], [candidate["id"]]))
+    assert not product_lane._approved_work_waiting(lane, tmp_path, cfg)
+    assert path.read_bytes() == before
