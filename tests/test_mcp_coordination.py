@@ -385,3 +385,82 @@ def test_backlog_reconciliation_partitions_pending_without_receipts(database):
 def test_backlog_reconciliation_does_not_initialize_database(database):
     assert co.backlog_reconciliation(database, recipient_label="iron-god")["status"] == "UNINITIALIZED"
     assert not database.exists()
+
+
+def _insert_legacy_row(database, legacy_id, *, recipient="claude-code"):
+    """Immutable history can hold dashed ids; the table forbids updates, so insert a stored legacy row directly."""
+    first = co.post_message(database, sender_label="chatgpt", recipient=recipient, kind="status",
+                            body="legacy", idempotency_key="seed")
+    with sqlite3.connect(database) as db:
+        columns = [r[1] for r in db.execute("PRAGMA table_info(messages)") if r[1] != "seq"]
+        row = dict(zip(columns, db.execute(
+            "SELECT " + ",".join(columns) + " FROM messages WHERE message_id=?",
+            (first["message_id"],)).fetchone()))
+        row.update(message_id=legacy_id, idempotency_key="legacy-" + legacy_id)
+        db.execute("INSERT INTO messages (" + ",".join(columns) + ") VALUES (" + ",".join("?" * len(columns)) + ")",
+                   [row[c] for c in columns])
+    return legacy_id
+
+
+def _writer(tmp_path, database, monkeypatch):
+    mcp_module = types.ModuleType("mcp")
+    server_module = types.ModuleType("mcp.server")
+    server_module.MCPServer = FakeMCPServer
+    monkeypatch.setitem(sys.modules, "mcp", mcp_module)
+    monkeypatch.setitem(sys.modules, "mcp.server", server_module)
+    return gateway.create_server(database=database, state_root=tmp_path, repo_root=tmp_path,
+                                 client_label="claude-code", allow_advisory_writes=True)
+
+
+def test_typed_ack_tool_accepts_hex_and_exact_legacy_dashed_ids_idempotently(tmp_path, database, monkeypatch):
+    """Reproduced 2026-12-10: a bridge checkout at 8f44af5 refused stored dashed ids as INVALID_MESSAGE_ID."""
+    writer = _writer(tmp_path, database, monkeypatch)
+    hex_id = co.post_message(database, sender_label="chatgpt", recipient="claude-code", kind="status",
+                             body="hex", idempotency_key="hex")["message_id"]
+    dashed = _insert_legacy_row(database, "77a5e8db-42e9-5155-8cfe-d51de2e80c56")
+    for stored in (hex_id, dashed):
+        first = writer.tools["ack_message"](stored)
+        again = writer.tools["ack_message"](stored)
+        assert first["message_id"] == stored and first["replayed"] is False and again["replayed"] is True
+        assert again["acknowledged_at_utc"] == first["acknowledged_at_utc"]
+    with sqlite3.connect(database) as db:  # exact stored key, never normalized or aliased
+        assert db.execute("SELECT COUNT(*) FROM receipts WHERE message_id=?", (dashed,)).fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM messages WHERE message_id=?", (dashed.replace("-", ""),)).fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("bad", [
+    "77A5E8DB-42E9-5155-8CFE-D51DE2E80C56",    # uppercase is not the stored form
+    "77a5e8db42e9" + "5155" + "8cfe" + "d51de2e80c5",  # 31 chars
+    "77a5e8db-42e9-5155-8cfe-d51de2e80c5",    # short last group
+    "../" + "a" * 29, "", "a" * 33,
+])
+def test_typed_ack_tool_refuses_malformed_ids_by_name_without_writing(tmp_path, database, monkeypatch, bad):
+    writer = _writer(tmp_path, database, monkeypatch)
+    _insert_legacy_row(database, "77a5e8db-42e9-5155-8cfe-d51de2e80c56")
+    with pytest.raises(ValueError, match="INVALID_MESSAGE_ID"):
+        writer.tools["ack_message"](bad)
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] == 0
+
+
+def test_typed_ack_tool_fails_closed_for_unknown_and_other_recipients(tmp_path, database, monkeypatch):
+    writer = _writer(tmp_path, database, monkeypatch)
+    dashed = _insert_legacy_row(database, "77a5e8db-42e9-5155-8cfe-d51de2e80c56", recipient="chatgpt")
+    with pytest.raises(ValueError, match="MESSAGE_NOT_FOUND"):
+        writer.tools["ack_message"]("0" * 32)
+    with pytest.raises(ValueError, match="RECIPIENT_MISMATCH"):
+        writer.tools["ack_message"](dashed)  # addressed to chatgpt, not claude-code
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] == 0
+
+
+def test_typed_post_tool_body_limit_is_exact_and_refusal_is_named_without_the_body(tmp_path, database, monkeypatch):
+    writer = _writer(tmp_path, database, monkeypatch)
+    ok = writer.tools["post_message"]("chatgpt", "status", "a" * co.MAX_MESSAGE_CHARS, "limit-ok")
+    assert ok["message_id"]
+    secret = "sk-" + "A" * 20
+    with pytest.raises(ValueError) as refused:
+        writer.tools["post_message"]("chatgpt", "status", "a" * co.MAX_MESSAGE_CHARS + secret, "limit-over")
+    assert str(refused.value) == "INVALID_MESSAGE_BODY" and secret not in str(refused.value)
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT COUNT(*) FROM messages WHERE idempotency_key='limit-over'").fetchone()[0] == 0

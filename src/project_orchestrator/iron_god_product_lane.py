@@ -513,6 +513,50 @@ def open_pr_paths(repo: str) -> list[str]:
     return sorted({f["path"] for pr in json.loads(proc.stdout or "[]") for f in pr.get("files", []) if f.get("path")})
 
 
+def milestone_worker_context(
+    plans: list[dict[str, Any]], item: dict[str, Any] | None, *, repository: str, base: str,
+) -> dict[str, Any] | None:
+    """Snapshot the existing parent contract for a real child worker.
+
+    Context is advisory provenance, not an additional grant, edit scope,
+    dependency completion receipt or substitute for canonical acceptance.
+    """
+    if item is None or item.get("repository") != repository:
+        return None
+    lineage = backlog.lineage_base(item["id"])
+    matches = []
+    for plan in plans:
+        parent = plan.get("parent_id")
+        if (plan.get("status") != "ACTIVE" or plan.get("repository") != repository
+                or not isinstance(parent, str) or not parent
+                or not isinstance(plan.get("subtasks"), list)):
+            continue
+        for sub in plan["subtasks"]:
+            if (isinstance(sub, dict) and isinstance(sub.get("key"), str)
+                    and lineage == f"{parent}-{sub['key']}"
+                    and item.get("roadmap_ref") == f"{plan.get('roadmap_ref')}.{sub['key']}"):
+                matches.append((plan, sub))
+    if len(matches) != 1:
+        return None
+    plan, sub = matches[0]
+    acceptance = plan.get("slice_acceptance")
+    dependencies = sub.get("depends_on")
+    if (not isinstance(plan.get("objective"), str)
+            or not isinstance(acceptance, list) or not acceptance
+            or not all(isinstance(x, str) for x in acceptance)
+            or not isinstance(dependencies, list)
+            or not all(isinstance(x, str) for x in dependencies)):
+        return None
+    return {
+        "parent_id": plan["parent_id"], "child_id": item["id"], "child_key": sub["key"],
+        "repository": repository, "roadmap_ref": plan["roadmap_ref"],
+        "parent_objective": plan["objective"], "parent_acceptance": list(acceptance),
+        "dependency_keys": list(dependencies),
+        "planned_at_head": plan.get("planned_at_head"), "dispatch_base": base,
+        "authority": "CONTEXT_ONLY",
+    }
+
+
 def build_product_packet(repo: str, *, packet_id: str, base: str, worktree: Path, branch: str,
                          roots: list[str], avoid: list[str], memory_text: str, project: str,
                          attempted: list[str] | None = None, item: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1782,6 +1826,16 @@ def advance_product_lane(
                                           "backlog_item": held.get("id"), "route": held_route.as_dict(),
                                           "work_waiting": by_memory})  # a calibration gap is not a memory stall
     repo = next_repository(lane, repos, busy, rng)
+    if mve is None and config.get("planning") == "backlog" and repo is not None:
+        focused = focused_milestone_candidate(
+            task_decomposer.load_plans(lane.root), repos, busy, approved, state,
+            max_level=select_level,
+            routable=(lambda task: model_routing.route(
+                task["level"], measured or {}, (free_gib or available_gib)(),
+                after_pressure=bool(pressure)).model is not None) if use_routing else None,
+        )
+        if focused is not None:
+            repo, items[focused[0]] = focused
     if repo is not None and local_drafter.drafting_in_progress(lane.root):
         # the single local model is planning a roadmap slice; start no builder beside it
         return _report(lane, {"status": "WAITING_FOR_LOCAL_DRAFT", "repository": repo})
@@ -1813,6 +1867,7 @@ def advance_product_lane(
         previous = items[repo]
         alternative = choose_failed_worker_alternative(
             repo, repos, busy, items, approved, state, max_level=select_level,
+            plans=task_decomposer.load_plans(lane.root),
             routable=(lambda task: model_routing.route(
                 task["level"], measured or {}, (free_gib or available_gib)(),
                 after_pressure=bool(pressure)).model is not None)
@@ -2020,19 +2075,127 @@ def clean_finished_worktrees(lane: ProductLane) -> None:
             key: report[key] for key in ("worktrees", "eligible", "removed", "left_for_next_run")})
 
 
+def focused_milestone_candidates(
+    plans: list[dict[str, Any]], repos: list[str], busy: set[str],
+    approved: list[dict[str, Any]], state: dict[str, Any], *, max_level: int,
+    routable: Callable[[dict[str, Any]], bool] | None = None,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Return all eligible children of the oldest ready active milestone.
+
+    Request authorability is not execution eligibility. In particular, an
+    admitted child may be PENDING without any live packet. Use the canonical
+    child revision and the backlog's own exclusion, not request readiness.
+    This is a read-only candidate projection, not a reservation or lease.
+    """
+    done = {item["id"] for item in approved if backlog.is_done(item, state)}
+    active = [p for p in plans if p.get("status") == "ACTIVE"
+              and isinstance(p.get("parent_id"), str) and p["parent_id"]
+              and p.get("repository") in repos and p["repository"] not in busy
+              and isinstance(p.get("subtasks"), list)]
+    for plan in sorted(active, key=lambda p: (str(p.get("created_at") or ""), p["parent_id"])):
+        repository = plan["repository"]
+        candidates = []
+        seen = set()
+        for sub in plan["subtasks"]:
+            if not isinstance(sub, dict) or not isinstance(sub.get("key"), str):
+                continue
+            base = f"{plan['parent_id']}-{sub['key']}"
+            if not isinstance(sub.get("depends_on"), list) or any(
+                not isinstance(dep, str)
+                or task_decomposer.child_slice_status(f"{plan['parent_id']}-{dep}", approved, state)[0] != "DONE"
+                for dep in sub["depends_on"]
+            ):
+                continue
+            status, latest_id = task_decomposer.child_slice_status(base, approved, state)
+            if status != "PENDING" or latest_id in seen:
+                continue
+            matches = [item for item in approved if item["id"] == latest_id
+                       and item["repository"] == repository
+                       and backlog.lineage_base(item["id"]) == base
+                       and item.get("roadmap_ref") == f"{plan.get('roadmap_ref')}.{sub['key']}"]
+            if len(matches) != 1:
+                continue
+            item = matches[0]
+            if backlog.exclusion(item, state, items=approved, done=done, max_level=max_level) is not None:
+                continue
+            if routable is None or routable(item):
+                candidates.append((repository, item))
+                seen.add(latest_id)
+        if candidates:
+            return candidates
+    return []
+
+
+def focused_milestone_candidate(
+    plans: list[dict[str, Any]], repos: list[str], busy: set[str],
+    approved: list[dict[str, Any]], state: dict[str, Any], *, max_level: int,
+    routable: Callable[[dict[str, Any]], bool] | None = None,
+) -> tuple[str, dict[str, Any]] | None:
+    """The single-worker lane consumes the first canonical sibling candidate."""
+    candidates = focused_milestone_candidates(
+        plans, repos, busy, approved, state, max_level=max_level, routable=routable,
+    )
+    return candidates[0] if candidates else None
+
+
+def disjoint_milestone_candidates(
+    candidates: list[tuple[str, dict[str, Any]]], *,
+    reserved_paths: set[str], capacity: int,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Conservative proposed batch; no live ownership or resource claim.
+
+    Missing file envelopes cannot be proven disjoint. Normalize Windows path
+    aliases and reject overlaps with existing reservations or selected peers.
+    Batches are single-repository. Capacity is supplied by the caller;
+    never silently raise a resource limit.
+    """
+    if type(capacity) is not int or capacity < 0:
+        raise ValueError("milestone candidate capacity must be a nonnegative integer")
+
+    def normalize(path: str) -> str:
+        return path.replace(chr(92), "/").casefold().rstrip("/")
+
+    held = {normalize(path) for path in reserved_paths}
+    selected = []
+    repository = candidates[0][0] if candidates else None
+    for repo, item in candidates:
+        if len(selected) >= capacity:
+            break
+        if repo != repository:
+            continue
+        paths = {normalize(path) for path in backlog.edit_files(item)}
+        if not paths or any(
+            not path or path.startswith("/") or ":" in path
+            or any(part in {"", ".", ".."} for part in path.split("/"))
+            or any(char in path for char in "*?[]")
+            or any(part.rstrip(" .") != part
+                   or re.fullmatch(r"(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])", part.split(".", 1)[0])
+                   for part in path.split("/"))
+            for path in paths
+        ):
+            continue
+        if any(path == other or path.startswith(other + "/") or other.startswith(path + "/")
+               for path in paths for other in held):
+            continue
+        selected.append((repo, item))
+        held.update(paths)
+    return selected
+
+
 def choose_failed_worker_alternative(
     selected_repo: str, repos: list[str], busy: set[str],
     chosen: dict[str, dict[str, Any]], approved: list[dict[str, Any]],
     state: dict[str, Any], *, max_level: int,
     routable: Callable[[dict[str, Any]], bool] | None = None,
+    plans: list[dict[str, Any]] | None = None,
 ) -> tuple[str, dict[str, Any], str] | None:
     """Use existing failure evidence to prefer one *different* eligible task.
 
     This is a single-cycle preference, not a second queue. A successful
     alternative launch is recorded against the exact failed packet in the
     existing backlog ledger, so restarting the supervisor cannot repeatedly
-    postpone the same failed task. Other repos are tried before other tasks
-    in the same repo; no new roadmap authority or test oracle is invented.
+    postpone the same failed task. Ready siblings of its active milestone
+    take precedence, then the existing portfolio fallback applies.
     """
     first = chosen.get(selected_repo)
     if first is None:
@@ -2049,6 +2212,30 @@ def choose_failed_worker_alternative(
         for repo in rotated
         if repo != selected_repo and repo not in busy and repo in chosen
     ]
+    # Keep the team on the same milestone after a worker failure if a
+    # genuinely independent sibling is ready. Do not select another revision
+    # of the failed child as a diversion; that would repeat the same work.
+    lineage = backlog.lineage_base(first["id"])
+    parent_plans = [
+        p for p in plans or []
+        if p.get("status") == "ACTIVE" and p.get("repository") == selected_repo
+        and isinstance(p.get("parent_id"), str) and p["parent_id"]
+        and isinstance(p.get("subtasks"), list)
+        and any(
+            isinstance(sub, dict) and isinstance(sub.get("key"), str)
+            and lineage == f"{p['parent_id']}-{sub['key']}"
+            and first.get("roadmap_ref") == f"{p.get('roadmap_ref')}.{sub['key']}"
+            for sub in p["subtasks"]
+        )
+    ]
+    if len(parent_plans) == 1:
+        sibling = focused_milestone_candidate(
+            parent_plans, repos, busy, approved, state, max_level=max_level,
+            routable=lambda task: backlog.lineage_base(task["id"]) != lineage
+            and (routable is None or routable(task)),
+        )
+        if sibling is not None:
+            candidates.insert(0, sibling)
     # Stay productive even when no other repository has an eligible slice.
     candidates.extend(
         (selected_repo, item) for item in approved
@@ -2056,6 +2243,8 @@ def choose_failed_worker_alternative(
         and backlog.exclusion(item, state, items=approved, done=done, max_level=max_level) is None
     )
     for repository, alternative in candidates:
+        if backlog.lineage_base(alternative["id"]) == lineage:
+            continue
         if routable is not None and not routable(alternative):
             continue
         action = stall_recovery.recovery_decision(
@@ -2824,6 +3013,9 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
                                   roots=roots, avoid=avoid, memory_text=working_memory.excerpt(lane.state_root, repo),
                                   attempted=working_memory.attempted_functions(lane.state_root, repo),
                                   project=memory_project(release_repo, repo), item=item)
+    milestone = milestone_worker_context(task_decomposer.load_plans(lane.root), item, repository=repo, base=base)
+    if milestone is not None:
+        packet["milestone_context"] = milestone
     if item is not None:
         try:
             prior = backlog.load_state(lane.root).get("items", {}).get(item["id"], {})
@@ -2853,6 +3045,8 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
                    "next_action": "RECONCILE_WORKER_IDENTITY_BEFORE_RETRY",
                    "launch_state": "SPAWN_UNCONFIRMED",
                    "model": f"ollama/{model}" if model else default_ollama_model(), "route": route}
+    if milestone is not None:
+        reservation["milestone_context"] = copy.deepcopy(milestone)
     atomic_json(lane.active_path, reservation)
     worker = spawn(release_repo, packet_path, handback_path, release_sha=release_sha,
                    log_path=lane.reports / f"{packet_id}-worker.log", **({"model": model} if model else {}))
