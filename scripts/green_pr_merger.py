@@ -108,10 +108,13 @@ def _review_time(raw):
     return stamp
 
 
-def authenticated_codex_summary(repo: str, number: int, head: str, comment: dict):
+def authenticated_codex_summary(repo: str, number: int, head: str, comment: dict, *,
+                                fetch_json=None, fetch_pages=None):
     """An editable summary alone is never acceptance. Require bot-only edit
     history, exact current SHA, and a later authenticated bot PR reaction.
     """
+    fetch_json = fetch_json if fetch_json is not None else gh_json
+    fetch_pages = fetch_pages if fetch_pages is not None else gh_paginated
     try:
         body = comment["body"]
         bot = comment["user"]
@@ -142,7 +145,7 @@ def authenticated_codex_summary(repo: str, number: int, head: str, comment: dict
         updated = _review_time(comment["updated_at"])
         if updated < created:
             return None
-        reactions = gh_paginated(f"repos/{repo}/issues/{number}/reactions?per_page=100")
+        reactions = fetch_pages(f"repos/{repo}/issues/{number}/reactions?per_page=100")
         thumbs = [_review_time(r["created_at"]) for r in reactions
                   if (r.get("user") or {}).get("node_id") == bot_id
                   and (r.get("user") or {}).get("login") == bot["login"]
@@ -151,7 +154,7 @@ def authenticated_codex_summary(repo: str, number: int, head: str, comment: dict
                   and r.get("content") == "+1"]
         if len(thumbs) != 1 or not updated < thumbs[0] <= datetime.now(UTC):
             return None
-        payload = gh_json(["api", "graphql", "-f", f"query={CODEX_COMMENT_QUERY}",
+        payload = fetch_json(["api", "graphql", "-f", f"query={CODEX_COMMENT_QUERY}",
                            "-f", f"id={comment['node_id']}"])
         node = payload["data"]["node"]
         if (payload.get("errors") or node["id"] != comment["node_id"]
@@ -181,9 +184,12 @@ def authenticated_codex_summary(repo: str, number: int, head: str, comment: dict
 
 def independent_exact_head_review(
     repo: str, number: int, head_sha: str, author_login: str,
-    reviews: list[dict[str, Any]], receipt_times: list[datetime] | None = None,
+    reviews: list[dict[str, Any]], receipt_times: list[datetime] | None = None, *,
+    fetch_json=None, fetch_pages=None,
 ) -> bool:
     """Require independently authenticated evidence on the current exact PR head."""
+    fetch_json = fetch_json if fetch_json is not None else gh_json
+    fetch_pages = fetch_pages if fetch_pages is not None else gh_paginated
     if not re.fullmatch(r"[0-9a-f]{40}", head_sha) or not author_login:
         return False
 
@@ -214,14 +220,15 @@ def independent_exact_head_review(
         return False
     authorized = any(state == "APPROVED" and reviewed_head == head_sha for _, state, reviewed_head in active.values())
 
-    comments = gh_paginated(f"repos/{repo}/issues/{number}/comments?per_page=100")
+    comments = fetch_pages(f"repos/{repo}/issues/{number}/comments?per_page=100")
     summaries = [c for c in comments if
                  (c.get("user") or {}).get("login") in CODEX_REVIEW_BOTS
                  and CODEX_SUMMARY_MARKER in str(c.get("body") or "")]
     if summaries:
         # A newer summary supersedes legacy clean comments; ambiguity fails closed.
         if len(summaries) == 1:
-            reviewed = authenticated_codex_summary(repo, number, head_sha, summaries[0])
+            reviewed = authenticated_codex_summary(repo, number, head_sha, summaries[0],
+                                                   fetch_json=fetch_json, fetch_pages=fetch_pages)
             if reviewed is not None:
                 authorized = True
                 if receipt_times is not None:
@@ -250,7 +257,7 @@ def independent_exact_head_review(
         if not head_sha.startswith(abbreviated):
             continue
         # Never treat a ten-character prefix as a full commit identity.
-        resolved = gh_json(["api", f"repos/{repo}/commits/{abbreviated}"])
+        resolved = fetch_json(["api", f"repos/{repo}/commits/{abbreviated}"])
         if str(resolved.get("sha") or "").lower() != head_sha:
             continue
         authorized = True

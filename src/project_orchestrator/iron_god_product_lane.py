@@ -354,7 +354,24 @@ def _approved_work_waiting(lane: ProductLane, release_repo: Path, config: dict[s
         approved = backlog.promote_by_roadmap(approved, verified_owner_roadmaps(lane, names))
         state = backlog.load_state(lane.root)
         level = int(config.get("development_level", 1))
-        return any(backlog.next_item(approved, state, name, max_level=level) is not None  # the backlog keys on "owner/repo"
+        target = minimum_delivery_target(config)
+        if target is not None or (config.get("planning") == "backlog" and config.get("roadmap_refill", True)):
+            # Runtime-admitted roadmap work is part of the dispatcher's queue,
+            # not just the static release backlog. Do not run a refill here.
+            approved = [*approved, *roadmap_refill.admitted_items(lane.root, approved)]
+        approved, _ = microtask_progress.filter_replay_conflicted_items(lane.root, approved, state)
+        if target is not None:
+            # The one-attempt commissioning path must not create a memory
+            # pressure signal for unrelated portfolio work.
+            matches = [item for item in approved if item["id"] == target["item_id"]
+                       and item["repository"] == target["repository"]]
+            if len(matches) != 1 or target["repository"] not in names:
+                return False
+            chosen = matches[0]
+            return (type(chosen.get("level")) is int and chosen["level"] == 1
+                    and isinstance(chosen.get("build"), dict)
+                    and final_backlog_exclusion(chosen, approved, state, max_level=min(level, 1)) is None)
+        return any(backlog.next_item(approved, state, name, max_level=level) is not None
                    for name in names)
     except Exception:  # noqa: BLE001 - unknown is not "work is waiting"
         return False
