@@ -979,6 +979,36 @@ def test_a_merged_capable_builder_pull_request_unlocks_the_next_dependent_slice(
     assert payload["capabilities"][0]["slices"][0]["state"] == "PLANNED"  # the input graph is untouched
 
 
+@pytest.mark.parametrize("suffix", ["", "-r1", "-cap"])
+def test_delivered_slice_supersedes_failed_local_history(suffix: str) -> None:
+    payload = graph(PORTFOLIO[0], slices=two_slices())
+    item = first_item_of(payload)
+    ident = item["id"]
+    state = {"items": {ident: {"attempts": 3, "outcome": "FAIL: SLICE_TESTS_FAILED"}}}
+    original_state = copy.deepcopy(state)
+    delivered = frozenset({ident + suffix})
+
+    projected = refill.with_lane_progress(PORTFOLIO[0], payload, [item], state, delivered)
+    row = projected["capabilities"][0]["slices"][0]
+    assert row["state"] == "VERIFIED_COMPLETE"
+    assert row["verification"] == [f"capable-builder pull request for {ident + suffix} merged on GitHub"]
+    derived = refill.derive(PORTFOLIO[0], HEAD, payload, SOURCE, items=[item], state=state,
+                            external_done=delivered)
+    assert [request["slice"] for request in derived["requests"]] == ["s2"]
+    assert state == original_state
+    assert payload["capabilities"][0]["slices"][0]["state"] == "PLANNED"
+
+
+@pytest.mark.parametrize("suffix", ["-report", "-r1-other", "-r0"])
+def test_delivered_prefix_lookalike_cannot_unlock_dependency(suffix: str) -> None:
+    payload = graph(PORTFOLIO[0], slices=two_slices())
+    item = first_item_of(payload)
+    for items in ([], [item]):
+        derived = refill.derive(PORTFOLIO[0], HEAD, payload, SOURCE, items=items, state={},
+                                external_done=frozenset({item["id"] + suffix}))
+        assert all(request["slice"] != "s2" for request in derived["requests"])
+
+
 @pytest.mark.parametrize("slices", [None, "oops", {"id": "s1"}, 7])
 def test_a_non_list_slice_collection_keeps_its_direction_request_instead_of_crashing(slices) -> None:
     """Review P2 on #606: the overlay raised TypeError on `"slices": null` before the compiler could answer."""
