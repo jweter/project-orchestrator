@@ -1782,6 +1782,16 @@ def advance_product_lane(
                                           "backlog_item": held.get("id"), "route": held_route.as_dict(),
                                           "work_waiting": by_memory})  # a calibration gap is not a memory stall
     repo = next_repository(lane, repos, busy, rng)
+    if mve is None and config.get("planning") == "backlog" and repo is not None:
+        focused = focused_milestone_candidate(
+            task_decomposer.load_plans(lane.root), repos, busy, approved, state,
+            max_level=select_level,
+            routable=(lambda task: model_routing.route(
+                task["level"], measured or {}, (free_gib or available_gib)(),
+                after_pressure=bool(pressure)).model is not None) if use_routing else None,
+        )
+        if focused is not None:
+            repo, items[focused[0]] = focused
     if repo is not None and local_drafter.drafting_in_progress(lane.root):
         # the single local model is planning a roadmap slice; start no builder beside it
         return _report(lane, {"status": "WAITING_FOR_LOCAL_DRAFT", "repository": repo})
@@ -2018,6 +2028,45 @@ def clean_finished_worktrees(lane: ProductLane) -> None:
     if report and (report["removed"] or report["left_for_next_run"]):
         roadmap_refill.log_event(lane.root, "WORKTREES_CLEANED", "<portfolio>", "", {
             key: report[key] for key in ("worktrees", "eligible", "removed", "left_for_next_run")})
+
+
+def focused_milestone_candidate(
+    plans: list[dict[str, Any]], repos: list[str], busy: set[str],
+    approved: list[dict[str, Any]], state: dict[str, Any], *, max_level: int,
+    routable: Callable[[dict[str, Any]], bool] | None = None,
+) -> tuple[str, dict[str, Any]] | None:
+    """Prefer ready siblings of the oldest active milestone, without a new queue.
+
+    The existing plan owns the parent and the backlog owns eligibility. This is
+    ordering only: unavailable siblings must never stall independent work.
+    """
+    done = {item["id"] for item in approved if backlog.is_done(item, state)}
+    active = [p for p in plans if p.get("status") == "ACTIVE"
+              and isinstance(p.get("parent_id"), str) and p["parent_id"]
+              and p.get("repository") in repos and p["repository"] not in busy
+              and isinstance(p.get("subtasks"), list)]
+    for plan in sorted(active, key=lambda p: (str(p.get("created_at") or ""), p["parent_id"])):
+        repository = plan["repository"]
+        for sub in plan["subtasks"]:
+            if not isinstance(sub, dict) or not isinstance(sub.get("key"), str):
+                continue
+            base = f"{plan['parent_id']}-{sub['key']}"
+            if not isinstance(sub.get("depends_on"), list) or any(
+                not isinstance(dep, str)
+                or task_decomposer.child_slice_status(f"{plan['parent_id']}-{dep}", approved, state)[0] != "DONE"
+                for dep in sub["depends_on"]
+            ):
+                continue
+            for item in approved:
+                if (item["repository"] != repository
+                        or backlog.lineage_base(item["id"]) != base
+                        or item.get("roadmap_ref") != f"{plan.get('roadmap_ref')}.{sub['key']}"):
+                    continue
+                if backlog.exclusion(item, state, items=approved, done=done, max_level=max_level) is not None:
+                    continue
+                if routable is None or routable(item):
+                    return repository, item
+    return None
 
 
 def choose_failed_worker_alternative(
