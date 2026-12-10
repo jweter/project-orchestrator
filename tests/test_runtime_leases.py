@@ -776,3 +776,57 @@ def test_lock_acquire_persistent_denial_times_out_without_stealing(tmp_path, mon
     assert len(calls) == 4
     assert lock.read_text(encoding="utf-8") == owner_payload
     assert not state.exists()
+
+
+@pytest.mark.parametrize("short_write", [False, True])
+def test_failed_lock_initialization_removes_only_its_own_incomplete_file(tmp_path, monkeypatch, short_write):
+    state = tmp_path / "leases.json"
+    lock = state.with_suffix(".json.lock")
+    pool = RuntimeLeasePool({"native-windows": 1}, state)
+    original = os.write
+    calls = []
+
+    def fail_once(fd, data):
+        if not calls:
+            calls.append(fd)
+            if short_write:
+                return original(fd, data[:1])
+            raise OSError(28, "simulated disk full")
+        return original(fd, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", fail_once)
+        with pytest.raises(OSError, match="SHORT_WRITE|disk full"):
+            pool.acquire("native-windows", "worker")
+    assert not lock.exists()
+    assert not state.exists()
+    lease = pool.acquire("native-windows", "worker")
+    assert pool.assert_fence("worker", lease.lease_id) == lease
+
+
+def test_failed_lock_initialization_does_not_delete_replacement(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    state = tmp_path / "leases.json"
+    lock = state.with_suffix(".json.lock")
+    pool = RuntimeLeasePool({"native-windows": 1}, state)
+    original_stat = Path.stat
+    replacement = tmp_path / "successor"
+    replacement.write_text('{"token": "successor"}', encoding="utf-8")
+    replacement_identity = replacement.stat()
+
+    def observed_replacement(path, *args, **kwargs):
+        if path == lock:
+            return replacement_identity
+        return original_stat(path, *args, **kwargs)
+
+    def fail_write(fd, data):
+        raise OSError(28, "simulated disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", fail_write)
+        patch.setattr(Path, "stat", observed_replacement)
+        with pytest.raises(RuntimeError, match="RUNTIME_LEASE_LOCK_INIT_CLEANUP_UNVERIFIED"):
+            pool.acquire("native-windows", "worker")
+    assert lock.exists()  # uncertain ownership is preserved, not removed
+    assert replacement.read_text(encoding="utf-8") == '{"token": "successor"}'
