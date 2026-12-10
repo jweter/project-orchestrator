@@ -728,3 +728,51 @@ def test_live_lock_release_retries_windows_sharing_violation(tmp_path, monkeypat
     assert len(denied) == 2 and denied[0] == denied[1]
     assert not lock.exists()
     assert pool.snapshot()["running"]["native-windows"] == 1
+
+
+def test_lock_acquire_retries_transient_exclusive_open_denial(tmp_path, monkeypatch):
+    state = tmp_path / "leases.json"
+    lock = state.with_suffix(".json.lock")
+    pool = RuntimeLeasePool({"native-windows": 1}, state)
+    original = os.open
+    denied = []
+
+    def sharing_violation(path, flags, *args, **kwargs):
+        if str(path) == str(lock) and flags & os.O_EXCL and len(denied) < 2:
+            denied.append(path)
+            raise PermissionError(13, "simulated Windows sharing violation", path)
+        return original(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", sharing_violation)
+    lease = pool.acquire("native-windows", "worker")
+    assert len(denied) == 2
+    assert pool.assert_fence("worker", lease.lease_id) == lease
+    assert not lock.exists()
+
+
+def test_lock_acquire_persistent_denial_times_out_without_stealing(tmp_path, monkeypatch):
+    state = tmp_path / "leases.json"
+    lock = state.with_suffix(".json.lock")
+    pool = RuntimeLeasePool({"native-windows": 1}, state)
+    original = os.open
+    now = [0.0]
+    calls = []
+    owner_payload = '{"token": "other-live-owner"}'
+    lock.write_text(owner_payload, encoding="utf-8")
+
+    def denied_open(path, flags, *args, **kwargs):
+        if str(path) == str(lock) and flags & os.O_EXCL:
+            calls.append(path)
+            raise PermissionError(13, "simulated persistent denial", path)
+        return original(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", denied_open)
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
+    with pytest.raises(RuntimeError, match="RUNTIME_LEASE_LOCK_TIMEOUT") as exc:
+        with pool._locked(timeout=0.05):
+            pytest.fail("denied lock must not be acquired")
+    assert isinstance(exc.value.__cause__, PermissionError)
+    assert len(calls) == 4
+    assert lock.read_text(encoding="utf-8") == owner_payload
+    assert not state.exists()
