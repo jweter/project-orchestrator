@@ -100,3 +100,58 @@ def test_record_does_not_invent_an_event_or_reassign_itself(tmp_path):
         tmp_path, "A", failed_packet_id="Z",
         alternative_packet_id="Z", alternative_item_id="A"
     )
+
+
+def _milestone(parent="M", repo="repo-a", created="2026-12-09"):
+    return {"status": "ACTIVE", "parent_id": parent, "repository": repo,
+            "roadmap_ref": "engineering/capability-graph.json#cap/slice",
+            "created_at": created,
+            "subtasks": [{"key": "t1", "depends_on": []},
+                         {"key": "t2", "depends_on": ["t1"]}]}
+
+
+def _child(plan, key, suffix=""):
+    task = item(f"{plan['parent_id']}-{key}{suffix}", plan["repository"])
+    task["roadmap_ref"] = f"{plan['roadmap_ref']}.{key}"
+    return task
+
+
+def _focus(plans, tasks, ledger=None, busy=None, routable=None):
+    return lane.focused_milestone_candidate(
+        plans, ["repo-a", "repo-b"], busy or set(), tasks, ledger or {},
+        max_level=1, routable=routable,
+    )
+
+
+def test_focus_prefers_active_milestone_over_unrelated_backlog():
+    plan = _milestone()
+    child = _child(plan, "t1")
+    assert _focus([plan], [item("A", "repo-a"), item("B", "repo-b"), child]) == ("repo-a", child)
+
+
+def test_focus_respects_dependency_and_exact_child_identity():
+    plan = _milestone()
+    first, second = _child(plan, "t1"), _child(plan, "t2", "-r1")
+    assert _focus([plan], [second]) is None
+    ledger = {"items": {first["id"]: {"outcome": "MERGED"}}}
+    assert _focus([plan], [first, second], ledger) == ("repo-a", second)
+    wrong = {**second, "roadmap_ref": "other"}
+    assert _focus([plan], [first, wrong], ledger) is None
+
+
+def test_focus_falls_back_when_sibling_cannot_be_admitted():
+    plan = _milestone()
+    child = _child(plan, "t1")
+    assert _focus([plan], [child], busy={"repo-a"}) is None
+    assert _focus([plan], [child], routable=lambda _: False) is None
+    assert _focus([plan], [{**child, "status": "proposed"}]) is None
+    assert _focus([plan], [child], {"items": {child["id"]: {"outcome": "DISPATCHED"}}}) is None
+    assert _focus([{**plan, "status": "DONE"}], [child]) is None
+
+
+def test_focus_chooses_oldest_ready_milestone_not_oldest_blocked_one():
+    old = _milestone("old", created="2026-12-01")
+    new = _milestone("new", repo="repo-b", created="2026-12-09")
+    first, second = _child(old, "t1"), _child(new, "t1")
+    assert _focus([new, old], [second, first]) == ("repo-a", first)
+    assert _focus([new, old], [second, first], busy={"repo-a"}) == ("repo-b", second)
