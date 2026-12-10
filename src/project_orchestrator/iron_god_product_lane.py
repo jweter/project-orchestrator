@@ -611,6 +611,15 @@ def build_product_packet(repo: str, *, packet_id: str, base: str, worktree: Path
     return packet
 
 
+def confirmed_worker_identity(worker: Any) -> bool:
+    """Only a positive PID and nonblank string identity fields confirm launch."""
+    return (isinstance(worker, dict)
+            and type(worker.get("pid")) is int and worker["pid"] > 0
+            and isinstance(worker.get("process_start_fingerprint"), str)
+            and bool(worker["process_start_fingerprint"].strip())
+            and isinstance(worker.get("host"), str) and bool(worker["host"].strip()))
+
+
 def spawn_product_worker(release_repo: Path, packet_path: Path, handback_path: Path, *, release_sha: str,
                          log_path: Path, model: str | None = None) -> dict[str, Any]:
     env = {**os.environ, "PYTHONPATH": str(Path(release_repo) / "src"), "IRON_GOD_ACCEPTED_SHA": release_sha}
@@ -1747,9 +1756,11 @@ def advance_product_lane(
             result = dispatch_repair(lane, release_repo, ledger, pid, publications, release_sha=release_sha,
                                      spawn=spawn, owned_paths=owned_paths, lease_id=lease.lease_id)
         except BaseException:
-            pool.release(WORKER_LEASE_ID, lease.lease_id)
+            reservation = lane.active()
+            if not reservation or reservation.get("lease_id") != lease.lease_id:
+                pool.release(WORKER_LEASE_ID, lease.lease_id)
             raise
-        if result["status"] != "DISPATCHED":
+        if result["status"] not in {"DISPATCHED", "WORKER_LAUNCH_UNCONFIRMED"}:
             pool.release(WORKER_LEASE_ID, lease.lease_id)
         return result
     repos = product_repositories(release_repo, config)
@@ -3050,8 +3061,7 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
     atomic_json(lane.active_path, reservation)
     worker = spawn(release_repo, packet_path, handback_path, release_sha=release_sha,
                    log_path=lane.reports / f"{packet_id}-worker.log", **({"model": model} if model else {}))
-    if not isinstance(worker, dict) or not (worker.get("pid") and
-            worker.get("process_start_fingerprint") and worker.get("host")):
+    if not confirmed_worker_identity(worker):
         # Record the claimed identity without treating an unverified process
         # as dead. The supervisor must not harvest it or launch a replacement.
         atomic_json(lane.active_path, {**reservation, "worker": worker if isinstance(worker, dict) else None})
@@ -3144,13 +3154,27 @@ def dispatch_repair(lane: ProductLane, release_repo: Path, ledger: dict[str, Any
     handback_path = lane.handbacks / f"{repair_id}.json"
     atomic_json(packet_path, packet)
     handback_path.unlink(missing_ok=True)
-    worker = spawn(release_repo, packet_path, handback_path, release_sha=release_sha,
-                   log_path=lane.reports / f"{repair_id}-worker.log")
-    atomic_json(lane.active_path, {"packet_id": repair_id, "repository": repo, "worker": worker,
-                                   "worktree": str(worktree), "dispatched_at_utc": _now(), "base_sha": head,
-                                   "lease_id": lease_id, "repair_of": publication_id})
+    # Same durable pre-spawn boundary as ordinary product workers. A
+    # review repair is not proof of non-execution if process launch fails.
+    reservation = {"packet_id": repair_id, "repository": repo, "branch": branch,
+                   "worktree": str(worktree), "dispatched_at_utc": _now(), "base_sha": head,
+                   "lease_id": lease_id, "repair_of": publication_id,
+                   "unfinished_criteria": list(packet["planning"]["acceptance_criteria"]),
+                   "launch_state": "SPAWN_UNCONFIRMED",
+                   "next_action": "RECONCILE_WORKER_IDENTITY_BEFORE_RETRY"}
+    atomic_json(lane.active_path, reservation)
     item.update(state="REPAIRING", repair_attempts=attempt, repair_packet=repair_id)
     _save_publications(lane, publications)
+    worker = spawn(release_repo, packet_path, handback_path, release_sha=release_sha,
+                   log_path=lane.reports / f"{repair_id}-worker.log")
+    if not confirmed_worker_identity(worker):
+        atomic_json(lane.active_path, {**reservation, "worker": worker if isinstance(worker, dict) else None})
+        return _report(lane, {"status": "WORKER_LAUNCH_UNCONFIRMED", "packet_id": repair_id,
+                              "repository": repo, "branch": branch, "repair_of": publication_id,
+                              "next_action": reservation["next_action"]})
+    atomic_json(lane.active_path, {**reservation, "worker": worker,
+                                   "launch_state": "SPAWN_CONFIRMED",
+                                   "next_action": "WAIT_FOR_WORKER_THEN_VERIFY_EXACT_HEAD"})
     working_memory.record(lane.state_root, repo, "REVIEW_REPAIR_DISPATCHED", packet_id=repair_id,
                           detail=f"attempt {attempt} for pull request #{item['pr']['number']}",
                           active={"packet_id": repair_id, "repository": repo, "worker_pid": worker["pid"],

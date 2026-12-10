@@ -1901,6 +1901,93 @@ def test_owner_takeover_during_a_repair_requeues_it_without_spending_an_attempt(
     assert step(env, runner, github)["status"] == "REPAIR_ACCEPTED"
 
 
+@pytest.mark.parametrize("failure", ["exception", "missing_fingerprint", "missing_host",
+                                    "non_dict", "zero_pid", "negative_pid", "bool_pid",
+                                    "string_pid", "whitespace_fingerprint"])
+def test_review_repair_launch_uncertainty_preserves_reservation(env, failure):
+    backlog_env(env, [backlog_item("RS-1", REPOS[1])])
+    runner, github = Runner(plan=never_plans, agent=build_then_repair_agent), FakeGitHub(("pass",))
+    publication_id, _item, head = published(env, runner, github)
+    github.threads = [review_thread("T1", head)]
+    step(env, runner, github, allow=False)
+    lane = pl.ProductLane(env.state)
+    seen = []
+
+    def uncertain_spawn(_release_repo, packet_path, _handback_path, **_kwargs):
+        packet = json.loads(packet_path.read_text(encoding="utf-8"))
+        reservation = lane.active()
+        assert reservation["launch_state"] == "SPAWN_UNCONFIRMED"
+        assert reservation["packet_id"] == packet["packet_id"]
+        assert reservation["repair_of"] == publication_id
+        assert reservation["base_sha"] == head
+        assert reservation["unfinished_criteria"] == packet["planning"]["acceptance_criteria"]
+        assert only_item(env)["state"] == "REPAIRING"
+        seen.append(reservation["packet_id"])
+        if failure == "exception":
+            raise RuntimeError("repair worker launch uncertain")
+        worker = {"pid": 142, "process_start_fingerprint": "windows:142", "host": "fake"}
+        changes = {"missing_fingerprint": {"process_start_fingerprint": ""},
+                   "missing_host": {"host": ""}, "zero_pid": {"pid": 0},
+                   "negative_pid": {"pid": -1}, "bool_pid": {"pid": True},
+                   "string_pid": {"pid": "142"},
+                   "whitespace_fingerprint": {"process_start_fingerprint": " "}}
+        return None if failure == "non_dict" else {**worker, **changes[failure]}
+
+    runner.spawn = uncertain_spawn
+    if failure == "exception":
+        with pytest.raises(RuntimeError, match="repair worker launch uncertain"):
+            step(env, runner, github)
+    else:
+        assert step(env, runner, github)["status"] == "WORKER_LAUNCH_UNCONFIRMED"
+    active = lane.active()
+    assert active["packet_id"] == seen[0]
+    assert active["launch_state"] == "SPAWN_UNCONFIRMED"
+    assert Path(active["worktree"]).is_dir()
+    assert env.pool.assert_fence(pl.WORKER_LEASE_ID, active["lease_id"])
+    replacement = Runner()
+    for authority in (PERMIT, DENY):
+        result = step(env, replacement, github, decision=authority)
+        assert result["status"] == "WORKER_LAUNCH_UNCONFIRMED"
+        assert result["packet_id"] == active["packet_id"]
+        assert replacement.spawned == 0
+        assert lane.active() == active
+        assert only_item(env)["repair_attempts"] == 1
+        assert env.pool.assert_fence(pl.WORKER_LEASE_ID, active["lease_id"])
+
+
+def test_repair_publication_save_failure_preserves_single_launch_reservation(env, monkeypatch):
+    backlog_env(env, [backlog_item("RS-1", REPOS[1])])
+    runner, github = Runner(plan=never_plans, agent=build_then_repair_agent), FakeGitHub(("pass",))
+    publication_id, _item, _head = published(env, runner, github)
+    github.threads = [review_thread("T1", _head)]
+    step(env, runner, github, allow=False)
+    lane = pl.ProductLane(env.state)
+    save = pl._save_publications
+
+    def fail_repair_save(target_lane, items):
+        if items.get(publication_id, {}).get("state") == "REPAIRING":
+            assert target_lane.active()["launch_state"] == "SPAWN_UNCONFIRMED"
+            raise OSError("injected publication persistence failure")
+        return save(target_lane, items)
+
+    count = runner.spawned
+    with monkeypatch.context() as patch:
+        patch.setattr(pl, "_save_publications", fail_repair_save)
+        with pytest.raises(OSError, match="injected publication persistence failure"):
+            step(env, runner, github)
+    active = lane.active()
+    assert active["repair_of"] == publication_id
+    assert active["launch_state"] == "SPAWN_UNCONFIRMED"
+    assert runner.spawned == count
+    assert only_item(env)["state"] == "REPAIR_PENDING"
+    assert env.pool.assert_fence(pl.WORKER_LEASE_ID, active["lease_id"])
+    replacement = Runner()
+    assert step(env, replacement, github)["status"] == "WORKER_LAUNCH_UNCONFIRMED"
+    assert replacement.spawned == 0
+    assert lane.active() == active
+    assert env.pool.assert_fence(pl.WORKER_LEASE_ID, active["lease_id"])
+
+
 def test_a_repair_whose_worker_vanished_is_reconciled_not_stranded(env):
     runner, github = Runner(), FakeGitHub(("pass",))
     packet_id, _item, _head = published(env, runner, github)
