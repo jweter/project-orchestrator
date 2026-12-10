@@ -377,9 +377,35 @@ def _append_event(ledger: dict[str, Any], event: dict[str, Any]) -> dict[str, An
     return _sealed(ledger)
 
 
+# Existing live transport states retain a child reservation until the
+# worker is harvested. Failed/parked/terminal attempts remain historical.
+_MILESTONE_LIVE_STATES = frozenset({"DISPATCHED", "IMPLEMENTING", "WAITING_FOR_SUPERVISOR",
+                                   "HANDED_BACK", "PREFLIGHT_UNVERIFIED"})
+
+
+def _milestone_identity(packet: dict[str, Any]) -> tuple[str, str, str] | None:
+    """Exact parent/child ownership key, independent of a child's repair revision."""
+    context = packet.get("milestone_context")
+    if context is None:
+        return None
+    if not isinstance(context, dict):
+        raise WorkerTransportError("invalid milestone context")
+    fields = ("parent_id", "child_id", "child_key", "repository", "roadmap_ref")
+    if any(not isinstance(context.get(key), str) or not context[key] for key in fields):
+        raise WorkerTransportError("incomplete milestone context")
+    parent, child, key = (context[k] for k in ("parent_id", "child_id", "child_key"))
+    if (context.get("authority") != "CONTEXT_ONLY"
+            or context["repository"] != packet.get("repository")
+            or context.get("dispatch_base") != packet.get("base_sha")
+            or not re.fullmatch(re.escape(f"{parent}-{key}") + r"(?:-r[1-9][0-9]*)*", child)):
+        raise WorkerTransportError("milestone context disagrees with packet identity")
+    return context["repository"], parent, key
+
+
 def dispatch_packet(ledger: dict[str, Any], packet: dict[str, Any], *, transport: str) -> dict[str, Any]:
     normalized = validate_ledger(ledger)
     work = validate_packet(packet)
+    milestone = _milestone_identity(work)
     if transport not in {"github_event", "n8n", "local_idle_worker"}:
         raise WorkerTransportError("unsupported transport")
     existing = normalized["packets"].get(work["packet_id"])
@@ -393,14 +419,20 @@ def dispatch_packet(ledger: dict[str, Any], packet: dict[str, Any], *, transport
         any(existing.get(field) != work.get(field) for field in REQUIRED_PACKET_FIELDS)
         or existing.get("planning") != work.get("planning")
         or existing.get("paths") != work.get("paths")
+        or existing.get("milestone_context") != work.get("milestone_context")
     ):
         raise WorkerTransportError("issued packet changed; require a new approved packet")
     if existing:
         if existing["state"] == "DISPATCHED" and existing.get("transport") == transport:
             return normalized  # idempotent request, never rewrites state or provenance
         raise WorkerTransportError("redispatch requires new ownership and a new packet")
+    if milestone is not None:
+        for record in normalized["packets"].values():
+            if (record["state"] in _MILESTONE_LIVE_STATES
+                    and _milestone_identity(record) == milestone):
+                raise WorkerTransportError("milestone child already has a live packet")
     normalized["packets"][work["packet_id"]] = {
-        **work,
+        **deepcopy(work),
         "state": "DISPATCHED",
         "transport": transport,
         "exact_head_sha": existing.get("exact_head_sha") if existing else None,
