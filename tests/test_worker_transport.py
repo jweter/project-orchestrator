@@ -454,3 +454,97 @@ def test_duplicate_request_preserves_existing_data_and_revision():
     with pytest.raises(WorkerTransportError, match="redispatch"):
         dispatch_packet(changed, packet(), transport="local_idle_worker")
     assert changed["revision"] == 2
+
+
+def milestone_packet(packet_id="pkt-1", key="t1", revision="", parent="M"):
+    work = packet()
+    work.update(packet_id=packet_id, branch=f"agent/{packet_id}")
+    work["milestone_context"] = {
+        "parent_id": parent, "child_key": key, "child_id": f"{parent}-{key}{revision}",
+        "repository": work["repository"], "roadmap_ref": "engineering/capability-graph.json#cap/slice",
+        "dispatch_base": work["base_sha"], "authority": "CONTEXT_ONLY",
+    }
+    return work
+
+
+def test_milestone_ledger_can_hold_two_independent_siblings():
+    first = milestone_packet()
+    second = milestone_packet("pkt-2", "t2")
+    ledger = dispatch_packet(empty_ledger(), first, transport="local_idle_worker")
+    ledger = dispatch_packet(ledger, second, transport="local_idle_worker")
+    assert set(ledger["packets"]) == {"pkt-1", "pkt-2"}
+    assert all(row["state"] == "DISPATCHED" for row in ledger["packets"].values())
+    assert validate_ledger(ledger) == ledger
+
+
+def test_milestone_live_child_revision_cannot_get_duplicate_packet():
+    ledger = dispatch_packet(empty_ledger(), milestone_packet(), transport="local_idle_worker")
+    with pytest.raises(WorkerTransportError, match="already has a live packet"):
+        dispatch_packet(ledger, milestone_packet("pkt-2", revision="-r1"), transport="local_idle_worker")
+    cancelled = transition_packet(ledger, "pkt-1", state="CANCELLED", evidence_ref="owner:cancel-approved")
+    next_ledger = dispatch_packet(cancelled, milestone_packet("pkt-2", revision="-r1"),
+                                  transport="local_idle_worker")
+    assert next_ledger["packets"]["pkt-1"]["state"] == "CANCELLED"
+    assert next_ledger["packets"]["pkt-2"]["state"] == "DISPATCHED"
+
+
+def test_milestone_context_replay_is_immutable_and_detached():
+    first = milestone_packet()
+    ledger = dispatch_packet(empty_ledger(), first, transport="local_idle_worker")
+    assert dispatch_packet(ledger, first, transport="local_idle_worker") == ledger
+    first["milestone_context"]["parent_id"] = "Other"
+    first["milestone_context"]["child_id"] = "Other-t1"
+    with pytest.raises(WorkerTransportError, match="issued packet changed"):
+        dispatch_packet(ledger, first, transport="local_idle_worker")
+    assert ledger["packets"]["pkt-1"]["milestone_context"]["parent_id"] == "M"
+
+
+@pytest.mark.parametrize("field,value", [("repository", "other/repo"), ("dispatch_base", SHA_B),
+                                         ("child_id", "M-t1-other"), ("authority", "GRANTED")])
+def test_milestone_context_never_changes_packet_identity_or_authority(field, value):
+    work = milestone_packet()
+    work["milestone_context"][field] = value
+    with pytest.raises(WorkerTransportError, match="milestone context disagrees"):
+        dispatch_packet(empty_ledger(), work, transport="local_idle_worker")
+
+
+@pytest.mark.parametrize("status", ["FAIL", "ENVIRONMENT_FAILURE"])
+def test_milestone_retry_cannot_compete_with_live_successor(status):
+    from project_orchestrator.worker_transport import retry_packet
+
+    first = dispatch_packet(empty_ledger(), milestone_packet(), transport="local_idle_worker")
+    failed = record_worker_result(first, "pkt-1", worker(status))
+    successor = dispatch_packet(failed, milestone_packet("pkt-2", revision="-r1"),
+                                transport="local_idle_worker")
+    assert requeueable_packets(successor) == []
+    with pytest.raises(WorkerTransportError, match="already has a live packet"):
+        retry_packet(successor, "pkt-1", expected_base_sha=SHA_A, remediation_evidence_ref="fix:verified")
+    assert successor["packets"]["pkt-1"]["attempt_count"] == 1
+    assert successor["packets"]["pkt-2"]["state"] == "DISPATCHED"
+    assert validate_ledger(successor) == successor
+
+
+def test_milestone_retry_allowed_without_live_peer():
+    from project_orchestrator.worker_transport import retry_packet
+
+    first = dispatch_packet(empty_ledger(), milestone_packet(), transport="local_idle_worker")
+    failed = record_worker_result(first, "pkt-1", worker("FAIL"))
+    sibling = dispatch_packet(failed, milestone_packet("pkt-2", key="t2"),
+                              transport="local_idle_worker")
+    assert [row["packet_id"] for row in requeueable_packets(sibling)] == ["pkt-1"]
+    retried = retry_packet(sibling, "pkt-1", expected_base_sha=SHA_A, remediation_evidence_ref="fix:verified")
+    assert retried["packets"]["pkt-1"]["state"] == "DISPATCHED"
+    assert retried["packets"]["pkt-1"]["attempt_count"] == 2
+    assert validate_ledger(retried) == retried
+
+
+def test_milestone_ledger_rejects_duplicate_live_child_projection():
+    from project_orchestrator import worker_transport as transport
+
+    first = dispatch_packet(empty_ledger(), milestone_packet(), transport="local_idle_worker")
+    second = dispatch_packet(first, milestone_packet("pkt-2", key="t2"), transport="local_idle_worker")
+    second["packets"]["pkt-2"]["milestone_context"] = dict(second["packets"]["pkt-1"]["milestone_context"])
+    # Even a self-consistent checksum cannot make duplicate ownership valid.
+    transport._sealed(second)
+    with pytest.raises(WorkerTransportError, match="already has a live packet"):
+        validate_ledger(second)
