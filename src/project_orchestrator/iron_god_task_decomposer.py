@@ -975,6 +975,8 @@ def ready_sibling_dag(
     It reports, never decides: nothing is written, leased, dispatched or reset, and completion is
     taken only from canonical backlog/ledger state through ``child_slice_status``. ``ready`` is true
     exactly when ``child_requests`` would emit that child (the regression tests assert this parity).
+    This is REQUEST readiness only: it says nothing about model-lease, resource admission, worker
+    capacity or an existing packet, so it must never be read as permission to launch anything.
     A numbered ``-rN`` revision is the same node as its base child, never a new sibling; the live
     revision is reported as ``latest_id``. Nodes keep plan order, which validation guarantees is
     topological, so a consumer can walk them without re-sorting.
