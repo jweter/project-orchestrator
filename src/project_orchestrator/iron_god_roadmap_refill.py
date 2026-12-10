@@ -158,8 +158,27 @@ def _strings(value: Any) -> list[str]:
     return [item for item in value if isinstance(item, str) and item.strip()] if isinstance(value, list) else []
 
 
+def revision_key(base_id: str, ident: Any) -> tuple[int, ...] | None:
+    """Canonical position of ``ident`` in ``base_id``'s revision chain, or None when it is not one of its revisions.
+
+    The base slice is ``(0,)`` and ``-rN`` is ``(N,)``. Only an exact id or a strictly numeric ``-rN`` suffix counts, so a
+    prefix lookalike (``-rework``, ``-r0``, ``-r01``, a longer base such as ``...-s10-r1``) is never a revision.
+    """
+    if not isinstance(ident, str):
+        return None
+    if ident == base_id:
+        return (0,)
+    match = re.fullmatch(re.escape(base_id) + r"((?:-r[1-9][0-9]*)+)", ident)
+    return tuple(int(n) for n in re.findall(r"-r([1-9][0-9]*)", match.group(1))) if match else None
+
+
 def revisions(base_id: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [item for item in items if item.get("id") == base_id or str(item.get("id", "")).startswith(base_id + "-r")]
+    """The slice's revision chain in canonical NUMERIC order (base, r1, r2, ... r10), never in list order.
+
+    Callers treat the last element as the live revision, so the order may not depend on how the backlog was loaded.
+    """
+    keyed = [(key, item) for item in items if (key := revision_key(base_id, item.get("id"))) is not None]
+    return [item for _key, item in sorted(keyed, key=lambda pair: pair[0])]  # stable for duplicate ids
 
 
 RE_AUTHORABLE = ("FAIL", "REVIEW_REQUIRED")  # outcomes of a worker that ended without delivering the slice
@@ -274,7 +293,8 @@ def _slice_status(base_id: str, items: list[dict[str, Any]], state: dict[str, An
     if failed and len(chain) >= MAX_ITEMS_PER_SLICE:
         return "EXHAUSTED", latest["id"]  # terminal failure must reach the durable owner-decision ledger
     if failed or latest.get("status") == "retired":
-        return "FAILED", f"{base_id}-r{len(chain)}"
+        # One past the highest existing revision. ``len(chain)`` re-proposed an existing id when a revision was missing.
+        return "FAILED", f"{base_id}-r{max(revision_key(base_id, item['id'])[0] for item in chain) + 1}"
     return "PENDING", latest["id"]
 
 

@@ -1494,3 +1494,44 @@ def test_level_one_draft_test_list_participates_in_scope_and_reservations():
     assert "FILE_RESERVED_BY_OPEN_WORK" in problems(draft, request, reserved={"tests/test_extra.py"})
     draft["tests"] = ["tests/test_extra.py", "tests/test_other.py"]
     assert "APPROVED_TEST_PATH_UNVERIFIABLE" in problems(draft, request)
+
+
+# --- canonical revision identity: numeric order, exact ids, next id past the highest revision ---------------------------
+
+
+def _chain(base: str, *suffixes: str) -> list[dict]:
+    return [{"id": base + suffix, "status": "approved"} for suffix in suffixes]
+
+
+def test_revisions_are_ordered_by_number_not_by_list_order() -> None:
+    base = "repo-cap-s1"
+    expected = [base, base + "-r1", base + "-r2", base + "-r10"]
+    for order in (("", "-r1", "-r2", "-r10"), ("-r10", "-r2", "-r1", ""), ("-r2", "", "-r10", "-r1")):
+        assert [i["id"] for i in refill.revisions(base, _chain(base, *order))] == expected  # r10 after r2
+
+
+@pytest.mark.parametrize("lookalike", ["-rework", "-r0", "-r01", "-r", "-r1x", "-cap", "-r1-other"])
+def test_a_prefix_lookalike_is_not_a_revision(lookalike: str) -> None:
+    base = "repo-cap-s1"
+    items = _chain(base, "", "-r1") + [{"id": base + lookalike, "status": "approved"},
+                                        {"id": "repo-cap-s10-r1", "status": "approved"}]
+    assert [i["id"] for i in refill.revisions(base, items)] == [base, base + "-r1"]
+
+
+@pytest.mark.parametrize("order", [("", "-r1"), ("-r1", "")])
+def test_the_latest_revision_decides_the_status_whatever_the_list_order(order) -> None:
+    base = refill.item_id(PORTFOLIO[0], "cap-a", "s1")
+    items = _chain(base, *order)
+    state = {"items": {base: {"attempts": 3, "outcome": "FAIL: SLICE_TESTS_FAILED"},
+                       base + "-r1": {"attempts": 0, "outcome": "DISPATCHED"}}}
+    assert refill._slice_status(base, items, state) == ("PENDING", base + "-r1")  # the live r1, never the spent base
+
+
+def test_the_next_revision_id_never_collides_with_an_existing_one() -> None:
+    base = refill.item_id(PORTFOLIO[0], "cap-a", "s1")
+    items = _chain(base, "", "-r2")  # r1 is missing: the old len(chain) rule proposed r2 again
+    state = {"items": {base + "-r2": {"attempts": 3, "outcome": "FAIL: SLICE_TESTS_FAILED"}}}
+    assert refill._slice_status(base, items, state) == ("FAILED", base + "-r3")
+    contiguous = _chain(base, "", "-r1")
+    state = {"items": {base + "-r1": {"attempts": 3, "outcome": "FAIL: SLICE_TESTS_FAILED"}}}
+    assert refill._slice_status(base, contiguous, state) == ("FAILED", base + "-r2")  # unchanged for a normal chain
