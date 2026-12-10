@@ -513,6 +513,50 @@ def open_pr_paths(repo: str) -> list[str]:
     return sorted({f["path"] for pr in json.loads(proc.stdout or "[]") for f in pr.get("files", []) if f.get("path")})
 
 
+def milestone_worker_context(
+    plans: list[dict[str, Any]], item: dict[str, Any] | None, *, repository: str, base: str,
+) -> dict[str, Any] | None:
+    """Snapshot the existing parent contract for a real child worker.
+
+    Context is advisory provenance, not an additional grant, edit scope,
+    dependency completion receipt or substitute for canonical acceptance.
+    """
+    if item is None or item.get("repository") != repository:
+        return None
+    lineage = backlog.lineage_base(item["id"])
+    matches = []
+    for plan in plans:
+        parent = plan.get("parent_id")
+        if (plan.get("status") != "ACTIVE" or plan.get("repository") != repository
+                or not isinstance(parent, str) or not parent
+                or not isinstance(plan.get("subtasks"), list)):
+            continue
+        for sub in plan["subtasks"]:
+            if (isinstance(sub, dict) and isinstance(sub.get("key"), str)
+                    and lineage == f"{parent}-{sub['key']}"
+                    and item.get("roadmap_ref") == f"{plan.get('roadmap_ref')}.{sub['key']}"):
+                matches.append((plan, sub))
+    if len(matches) != 1:
+        return None
+    plan, sub = matches[0]
+    acceptance = plan.get("slice_acceptance")
+    dependencies = sub.get("depends_on")
+    if (not isinstance(plan.get("objective"), str)
+            or not isinstance(acceptance, list) or not acceptance
+            or not all(isinstance(x, str) for x in acceptance)
+            or not isinstance(dependencies, list)
+            or not all(isinstance(x, str) for x in dependencies)):
+        return None
+    return {
+        "parent_id": plan["parent_id"], "child_id": item["id"], "child_key": sub["key"],
+        "repository": repository, "roadmap_ref": plan["roadmap_ref"],
+        "parent_objective": plan["objective"], "parent_acceptance": list(acceptance),
+        "dependency_keys": list(dependencies),
+        "planned_at_head": plan.get("planned_at_head"), "dispatch_base": base,
+        "authority": "CONTEXT_ONLY",
+    }
+
+
 def build_product_packet(repo: str, *, packet_id: str, base: str, worktree: Path, branch: str,
                          roots: list[str], avoid: list[str], memory_text: str, project: str,
                          attempted: list[str] | None = None, item: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -2901,6 +2945,9 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
                                   roots=roots, avoid=avoid, memory_text=working_memory.excerpt(lane.state_root, repo),
                                   attempted=working_memory.attempted_functions(lane.state_root, repo),
                                   project=memory_project(release_repo, repo), item=item)
+    milestone = milestone_worker_context(task_decomposer.load_plans(lane.root), item, repository=repo, base=base)
+    if milestone is not None:
+        packet["milestone_context"] = milestone
     if item is not None:
         try:
             prior = backlog.load_state(lane.root).get("items", {}).get(item["id"], {})
@@ -2930,6 +2977,8 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
                    "next_action": "RECONCILE_WORKER_IDENTITY_BEFORE_RETRY",
                    "launch_state": "SPAWN_UNCONFIRMED",
                    "model": f"ollama/{model}" if model else default_ollama_model(), "route": route}
+    if milestone is not None:
+        reservation["milestone_context"] = copy.deepcopy(milestone)
     atomic_json(lane.active_path, reservation)
     worker = spawn(release_repo, packet_path, handback_path, release_sha=release_sha,
                    log_path=lane.reports / f"{packet_id}-worker.log", **({"model": model} if model else {}))
