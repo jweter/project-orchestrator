@@ -1030,6 +1030,7 @@ def ready_sibling_dag(
                 "slice": plan.get("slice", ""),
                 "roadmap_ref": plan.get("roadmap_ref", ""),
                 "planned_at_head": plan.get("planned_at_head", ""),
+                "created_at": str(plan.get("created_at") or ""),  # lets a consumer order plans oldest-first
                 "replay_vetoed": vetoed,
                 "nodes": nodes,
             }

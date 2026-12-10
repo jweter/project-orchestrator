@@ -1676,6 +1676,8 @@ def test_sibling_dag_is_read_only_and_identical_after_restart(tmp_path: Path) ->
     assert _tree(lane) == before  # nothing written, leased or reset
     assert td.ready_sibling_dag(lane, REPO, [], {}) == first  # a fresh read from disk agrees
     assert td.ready_sibling_dag(lane, "someone/else", [], {}) == []
+    (plan,) = first
+    assert plan["created_at"] == td.load_plans(lane)[0]["created_at"] != ""  # oldest-first ordering is possible
 
 
 def test_a_numbered_revision_is_the_same_node_not_a_new_sibling(tmp_path: Path) -> None:
