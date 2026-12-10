@@ -288,7 +288,8 @@ def test_disjoint_milestone_batch_respects_existing_and_sibling_paths():
 
 def test_disjoint_milestone_batch_refuses_unknown_or_unsafe_scope():
     plan = _milestone()
-    for path in ("pkg/*.py", "../outside.py", "pkg/./a.py", "C:/outside.py", "pkg/a.py."):
+    for path in ("pkg/*.py", "../outside.py", "pkg/./a.py", "C:/outside.py", "pkg/a.py.",
+                 "pkg/AUX.py", "pkg/NUL.txt", "pkg/COM1.py", "pkg/lpt9.log", "pkg/com¹.txt"):
         task = _child(plan, "t1")
         task["interfaces"] = [path]
         assert lane.disjoint_milestone_candidates(
