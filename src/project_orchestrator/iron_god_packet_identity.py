@@ -2,7 +2,9 @@
 
 The repository and timestamp remain readable. The nonce sits inside the
 existing uppercase/hyphen identity segment, so historical packet validators
-and persisted receipts do not need a format migration. Allocation is not a
+and persisted receipts do not need a format migration. Packet names are opaque
+identifiers, not chronological sort keys; use recorded event timestamps for
+chronological ordering. Allocation is not a
 worker lease: the existing serialized dispatcher and atomic Git branch
 creation still own provisioning, and the transport ledger owns assignment.
 """
