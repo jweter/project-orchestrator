@@ -147,6 +147,7 @@ class RuntimeLeasePool:
                     raise RuntimeError("RUNTIME_LEASE_LOCK_TIMEOUT")
                 time.sleep(0.02)
             else:
+                fd_open=True
                 # Only this successful exclusive create may clean up a failed
                 # initialization. An unrelated empty lock is never stale proof.
                 try:
@@ -156,8 +157,8 @@ class RuntimeLeasePool:
                         if os.write(fd,data)!=len(data):
                             raise OSError("RUNTIME_LEASE_LOCK_SHORT_WRITE")
                     except OSError:
-                        owned_fd,fd=fd,None
-                        os.close(owned_fd)
+                        fd_open=False
+                        os.close(fd)
                         cleanup_deadline=time.monotonic()+timeout
                         while True:
                             try:
@@ -174,7 +175,7 @@ class RuntimeLeasePool:
                                 time.sleep(0.02)
                         raise
                 finally:
-                    if fd is not None:
+                    if fd_open:
                         os.close(fd)
                 break
         try:
