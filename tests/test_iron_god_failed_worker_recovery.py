@@ -16,13 +16,13 @@ def state(outcome="FAIL: SLICE_TESTS_FAILED", packet="PACKET-A"):
     }}
 
 
-def select(ledger, *, selected="repo-a", chosen=None, approved=None, busy=None, routable=None):
+def select(ledger, *, selected="repo-a", chosen=None, approved=None, busy=None, routable=None, plans=None):
     chosen = chosen if chosen is not None else {"repo-a": item("A", "repo-a"),
                                                  "repo-b": item("B", "repo-b")}
     approved = approved if approved is not None else list(chosen.values())
     return lane.choose_failed_worker_alternative(
         selected, ["repo-a", "repo-b"], busy or set(), chosen,
-        approved, ledger, max_level=1, routable=routable,
+        approved, ledger, max_level=1, routable=routable, plans=plans,
     )
 
 
@@ -155,3 +155,47 @@ def test_focus_chooses_oldest_ready_milestone_not_oldest_blocked_one():
     first, second = _child(old, "t1"), _child(new, "t1")
     assert _focus([new, old], [second, first]) == ("repo-a", first)
     assert _focus([new, old], [second, first], busy={"repo-a"}) == ("repo-b", second)
+
+
+def _recovery_world():
+    plan = _milestone()
+    plan["subtasks"].append({"key": "t3", "depends_on": []})
+    failed = _child(plan, "t1")
+    dependent = _child(plan, "t2")
+    sibling = _child(plan, "t3")
+    other = item("B", "repo-b")
+    ledger = {"items": {failed["id"]: {"outcome": "FAIL: SLICE_TESTS_FAILED",
+                                        "attempts": 1, "packets": ["PACKET-A"]}}}
+    chosen = {"repo-a": failed, "repo-b": other}
+    return plan, failed, dependent, sibling, other, ledger, chosen
+
+
+def test_recovery_prefers_independent_sibling_of_same_milestone():
+    plan, failed, dependent, sibling, other, ledger, chosen = _recovery_world()
+    approved = [failed, dependent, other, sibling]
+    assert select(ledger, chosen=chosen, approved=approved, plans=[plan]) == (
+        "repo-a", sibling, "PACKET-A"
+    )
+
+
+def test_recovery_falls_back_when_sibling_not_ready_or_routable():
+    plan, failed, dependent, sibling, other, ledger, chosen = _recovery_world()
+    approved = [failed, dependent, other, sibling]
+    assert select(ledger, chosen=chosen, approved=approved, plans=[plan],
+                  routable=lambda task: task["id"] != sibling["id"]) == ("repo-b", other, "PACKET-A")
+    assert select(ledger, chosen=chosen, approved=[failed, dependent, other],
+                  plans=[plan]) == ("repo-b", other, "PACKET-A")
+
+
+def test_recovery_does_not_count_failed_child_revision_as_independent_work():
+    plan, failed, dependent, sibling, other, ledger, chosen = _recovery_world()
+    revision = _child(plan, "t1", "-r1")
+    assert select(ledger, chosen={"repo-a": failed}, approved=[failed, revision],
+                  plans=[plan]) is None
+
+
+def test_recovery_requires_exact_parent_membership():
+    plan, failed, dependent, sibling, other, ledger, chosen = _recovery_world()
+    failed["roadmap_ref"] = "unrelated"
+    assert select(ledger, chosen=chosen, approved=[failed, sibling, other],
+                  plans=[plan]) == ("repo-b", other, "PACKET-A")
