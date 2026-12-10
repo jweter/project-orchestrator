@@ -114,8 +114,14 @@ class RuntimeLeasePool:
         while True:
             try:
                 fd=os.open(str(lock),os.O_CREAT|os.O_EXCL|os.O_WRONLY)
-                os.write(fd,(json.dumps(payload,sort_keys=True)+"\n").encode()); os.close(fd)
-                break
+            except PermissionError as exc:
+                # Windows can report a sharing violation while a contender
+                # closes or removes the lock. Retry only the exclusive open;
+                # never treat failed payload writes as lock contention.
+                if time.monotonic()>=deadline:
+                    raise RuntimeError("RUNTIME_LEASE_LOCK_TIMEOUT") from exc
+                time.sleep(0.02)
+                continue
             except FileExistsError:
                 stale=False
                 try:
@@ -140,6 +146,12 @@ class RuntimeLeasePool:
                 if time.monotonic()>=deadline:
                     raise RuntimeError("RUNTIME_LEASE_LOCK_TIMEOUT")
                 time.sleep(0.02)
+            else:
+                try:
+                    os.write(fd,(json.dumps(payload,sort_keys=True)+"\n").encode())
+                finally:
+                    os.close(fd)
+                break
         try:
             yield
         finally:
