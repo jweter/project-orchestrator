@@ -2146,7 +2146,8 @@ def disjoint_milestone_candidates(
 
     Missing file envelopes cannot be proven disjoint. Normalize Windows path
     aliases and reject overlaps with existing reservations or selected peers.
-    Capacity is supplied by the caller; never silently raise a resource limit.
+    Batches are single-repository. Capacity is supplied by the caller;
+    never silently raise a resource limit.
     """
     if type(capacity) is not int or capacity < 0:
         raise ValueError("milestone candidate capacity must be a nonnegative integer")
@@ -2167,7 +2168,8 @@ def disjoint_milestone_candidates(
             not path or path.startswith("/") or ":" in path
             or any(part in {"", ".", ".."} for part in path.split("/"))
             or any(char in path for char in "*?[]")
-            or any(part.rstrip(" .") != part or part in {"con", "prn", "aux", "nul"}
+            or any(part.rstrip(" .") != part
+                   or re.fullmatch(r"(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])", part.split(".", 1)[0])
                    for part in path.split("/"))
             for path in paths
         ):
