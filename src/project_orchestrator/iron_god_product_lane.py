@@ -1823,6 +1823,7 @@ def advance_product_lane(
         previous = items[repo]
         alternative = choose_failed_worker_alternative(
             repo, repos, busy, items, approved, state, max_level=select_level,
+            plans=task_decomposer.load_plans(lane.root),
             routable=(lambda task: model_routing.route(
                 task["level"], measured or {}, (free_gib or available_gib)(),
                 after_pressure=bool(pressure)).model is not None)
@@ -2074,14 +2075,15 @@ def choose_failed_worker_alternative(
     chosen: dict[str, dict[str, Any]], approved: list[dict[str, Any]],
     state: dict[str, Any], *, max_level: int,
     routable: Callable[[dict[str, Any]], bool] | None = None,
+    plans: list[dict[str, Any]] | None = None,
 ) -> tuple[str, dict[str, Any], str] | None:
     """Use existing failure evidence to prefer one *different* eligible task.
 
     This is a single-cycle preference, not a second queue. A successful
     alternative launch is recorded against the exact failed packet in the
     existing backlog ledger, so restarting the supervisor cannot repeatedly
-    postpone the same failed task. Other repos are tried before other tasks
-    in the same repo; no new roadmap authority or test oracle is invented.
+    postpone the same failed task. Ready siblings of its active milestone
+    take precedence, then the existing portfolio fallback applies.
     """
     first = chosen.get(selected_repo)
     if first is None:
@@ -2098,6 +2100,30 @@ def choose_failed_worker_alternative(
         for repo in rotated
         if repo != selected_repo and repo not in busy and repo in chosen
     ]
+    # Keep the team on the same milestone after a worker failure if a
+    # genuinely independent sibling is ready. Do not select another revision
+    # of the failed child as a diversion; that would repeat the same work.
+    lineage = backlog.lineage_base(first["id"])
+    parent_plans = [
+        p for p in plans or []
+        if p.get("status") == "ACTIVE" and p.get("repository") == selected_repo
+        and isinstance(p.get("parent_id"), str) and p["parent_id"]
+        and isinstance(p.get("subtasks"), list)
+        and any(
+            isinstance(sub, dict) and isinstance(sub.get("key"), str)
+            and lineage == f"{p['parent_id']}-{sub['key']}"
+            and first.get("roadmap_ref") == f"{p.get('roadmap_ref')}.{sub['key']}"
+            for sub in p["subtasks"]
+        )
+    ]
+    if len(parent_plans) == 1:
+        sibling = focused_milestone_candidate(
+            parent_plans, repos, busy, approved, state, max_level=max_level,
+            routable=lambda task: backlog.lineage_base(task["id"]) != lineage
+            and (routable is None or routable(task)),
+        )
+        if sibling is not None:
+            candidates.insert(0, sibling)
     # Stay productive even when no other repository has an eligible slice.
     candidates.extend(
         (selected_repo, item) for item in approved
@@ -2105,6 +2131,8 @@ def choose_failed_worker_alternative(
         and backlog.exclusion(item, state, items=approved, done=done, max_level=max_level) is None
     )
     for repository, alternative in candidates:
+        if backlog.lineage_base(alternative["id"]) == lineage:
+            continue
         if routable is not None and not routable(alternative):
             continue
         action = stall_recovery.recovery_decision(
