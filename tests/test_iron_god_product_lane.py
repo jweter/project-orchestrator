@@ -1901,6 +1901,52 @@ def test_owner_takeover_during_a_repair_requeues_it_without_spending_an_attempt(
     assert step(env, runner, github)["status"] == "REPAIR_ACCEPTED"
 
 
+@pytest.mark.parametrize("failure", ["exception", "missing_fingerprint"])
+def test_review_repair_launch_uncertainty_preserves_reservation(env, failure):
+    backlog_env(env, [backlog_item("RS-1", REPOS[1])])
+    runner, github = Runner(plan=never_plans, agent=build_then_repair_agent), FakeGitHub(("pass",))
+    publication_id, _item, head = published(env, runner, github)
+    github.threads = [review_thread("T1", head)]
+    step(env, runner, github, allow=False)
+    lane = pl.ProductLane(env.state)
+    seen = []
+
+    def uncertain_spawn(_release_repo, packet_path, _handback_path, **_kwargs):
+        packet = json.loads(packet_path.read_text(encoding="utf-8"))
+        reservation = lane.active()
+        assert reservation["launch_state"] == "SPAWN_UNCONFIRMED"
+        assert reservation["packet_id"] == packet["packet_id"]
+        assert reservation["repair_of"] == publication_id
+        assert reservation["base_sha"] == head
+        assert reservation["unfinished_criteria"] == packet["planning"]["acceptance_criteria"]
+        assert only_item(env)["state"] == "REPAIRING"
+        seen.append(reservation["packet_id"])
+        if failure == "exception":
+            raise RuntimeError("repair worker launch uncertain")
+        return {"pid": 142, "process_start_fingerprint": "", "host": "fake"}
+
+    runner.spawn = uncertain_spawn
+    if failure == "exception":
+        with pytest.raises(RuntimeError, match="repair worker launch uncertain"):
+            step(env, runner, github)
+    else:
+        assert step(env, runner, github)["status"] == "WORKER_LAUNCH_UNCONFIRMED"
+    active = lane.active()
+    assert active["packet_id"] == seen[0]
+    assert active["launch_state"] == "SPAWN_UNCONFIRMED"
+    assert Path(active["worktree"]).is_dir()
+    assert env.pool.assert_fence(pl.WORKER_LEASE_ID, active["lease_id"])
+    replacement = Runner()
+    for authority in (PERMIT, DENY):
+        result = step(env, replacement, github, decision=authority)
+        assert result["status"] == "WORKER_LAUNCH_UNCONFIRMED"
+        assert result["packet_id"] == active["packet_id"]
+        assert replacement.spawned == 0
+        assert lane.active() == active
+        assert only_item(env)["repair_attempts"] == 1
+        assert env.pool.assert_fence(pl.WORKER_LEASE_ID, active["lease_id"])
+
+
 def test_a_repair_whose_worker_vanished_is_reconciled_not_stranded(env):
     runner, github = Runner(), FakeGitHub(("pass",))
     packet_id, _item, _head = published(env, runner, github)
