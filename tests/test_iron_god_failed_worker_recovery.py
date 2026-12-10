@@ -236,3 +236,63 @@ def test_worker_context_refuses_unrelated_or_ambiguous_parent():
         ([{**plan, "slice_acceptance": []}], child, "repo-a"),
     ]:
         assert lane.milestone_worker_context(plans, task, repository=repo, base="b" * 40) is None
+
+
+def test_milestone_candidates_collect_ready_siblings_not_unrelated_plans():
+    plan = _milestone()
+    plan["subtasks"].append({"key": "t3", "depends_on": []})
+    other = _milestone("Other", repo="repo-b", created="2026-12-10")
+    first, dependent, sibling = (_child(plan, key) for key in ("t1", "t2", "t3"))
+    tasks = [first, dependent, sibling, _child(other, "t1")]
+    result = lane.focused_milestone_candidates(
+        [other, plan], ["repo-a", "repo-b"], set(), tasks, {}, max_level=1
+    )
+    assert result == [("repo-a", first), ("repo-a", sibling)]
+    assert _focus([plan], tasks) == result[0]
+
+
+def test_focus_selects_canonical_latest_admitted_revision_not_first():
+    plan = _milestone()
+    original, revision = _child(plan, "t1"), _child(plan, "t1", "-r1")
+    for tasks in ([original, revision], [revision, original]):
+        assert _focus([plan], tasks) == ("repo-a", revision)
+        assert _focus([plan], tasks,
+                      {"items": {revision["id"]: {"outcome": "DISPATCHED"}}}) is None
+
+
+def test_focus_skips_ambiguous_duplicate_latest_identity():
+    plan = _milestone()
+    child = _child(plan, "t1")
+    assert _focus([plan], [child, dict(child)]) is None
+
+
+def test_disjoint_milestone_batch_respects_existing_and_sibling_paths():
+    plan = _milestone()
+    first, overlap, second, unknown, reserved = (
+        _child(plan, key) for key in ("t1", "t2", "t3", "t4", "t5")
+    )
+    first["interfaces"] = ["pkg/alpha.py"]
+    overlap["interfaces"] = ["PKG\\ALPHA.py"]
+    second["interfaces"] = ["pkg/beta.py"]
+    reserved["interfaces"] = ["tests/reserved.py"]
+    candidates = [("repo-a", task) for task in (first, overlap, second, unknown, reserved)]
+    before = set(["TESTS/reserved.py"])
+    assert lane.disjoint_milestone_candidates(candidates, reserved_paths=before, capacity=19) == [
+        ("repo-a", first), ("repo-a", second)
+    ]
+    assert before == {"TESTS/reserved.py"}
+    assert lane.disjoint_milestone_candidates(candidates, reserved_paths=set(), capacity=1) == [
+        ("repo-a", first)
+    ]
+    assert lane.disjoint_milestone_candidates(candidates, reserved_paths=set(), capacity=0) == []
+
+
+def test_disjoint_milestone_batch_refuses_unknown_or_unsafe_scope():
+    plan = _milestone()
+    for path in ("pkg/*.py", "../outside.py", "pkg/./a.py", "C:/outside.py", "pkg/a.py.",
+                 "pkg/AUX.py", "pkg/NUL.txt", "pkg/COM1.py", "pkg/lpt9.log", "pkg/com¹.txt"):
+        task = _child(plan, "t1")
+        task["interfaces"] = [path]
+        assert lane.disjoint_milestone_candidates(
+            [("repo-a", task)], reserved_paths=set(), capacity=19
+        ) == []
