@@ -199,3 +199,40 @@ def test_recovery_requires_exact_parent_membership():
     failed["roadmap_ref"] = "unrelated"
     assert select(ledger, chosen=chosen, approved=[failed, sibling, other],
                   plans=[plan]) == ("repo-b", other, "PACKET-A")
+
+
+def _context_plan():
+    return {**_milestone(), "objective": "Deliver the shared feature",
+            "slice_acceptance": ["Integrated feature passes native tests"],
+            "planned_at_head": "a" * 40}
+
+
+def test_worker_context_preserves_parent_and_exact_child_revision():
+    plan = _context_plan()
+    child = _child(plan, "t2", "-r1")
+    context = lane.milestone_worker_context([plan], child, repository="repo-a", base="b" * 40)
+    assert context == {
+        "parent_id": "M", "child_id": "M-t2-r1", "child_key": "t2",
+        "repository": "repo-a", "roadmap_ref": plan["roadmap_ref"],
+        "parent_objective": plan["objective"], "parent_acceptance": plan["slice_acceptance"],
+        "dependency_keys": ["t1"], "planned_at_head": "a" * 40, "dispatch_base": "b" * 40,
+        "authority": "CONTEXT_ONLY",
+    }
+    plan["slice_acceptance"].append("later change")
+    plan["subtasks"][1]["depends_on"].append("t3")
+    assert context["parent_acceptance"] == ["Integrated feature passes native tests"]
+    assert context["dependency_keys"] == ["t1"]
+
+
+def test_worker_context_refuses_unrelated_or_ambiguous_parent():
+    plan = _context_plan()
+    child = _child(plan, "t1")
+    for plans, task, repo in [
+        ([plan], None, "repo-a"),
+        ([plan], child, "repo-b"),
+        ([plan], {**child, "roadmap_ref": "other"}, "repo-a"),
+        ([{**plan, "status": "DONE"}], child, "repo-a"),
+        ([plan, plan], child, "repo-a"),
+        ([{**plan, "slice_acceptance": []}], child, "repo-a"),
+    ]:
+        assert lane.milestone_worker_context(plans, task, repository=repo, base="b" * 40) is None
