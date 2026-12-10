@@ -68,6 +68,7 @@ from . import iron_god_owner_control as owner_controller
 from . import iron_god_roadmap_refill as roadmap_refill
 from . import iron_god_temp as engine_temp
 from .iron_god_workspace import product_workspace
+from .iron_god_packet_identity import allocate_product_packet_id
 from . import iron_god_working_memory as working_memory
 from . import iron_god_worktree_cleanup as worktree_cleanup
 from . import iron_god_storage_receipt as storage_receipt
@@ -2974,7 +2975,11 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
              item: dict[str, Any] | None = None, model: str | None = None,
              route: dict[str, Any] | None = None, expected_base: str | None = None) -> dict[str, Any]:
     name = repo.split("/", 1)[-1]
-    packet_id = f"PRODUCT-{name.upper()}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
+    packet_id = allocate_product_packet_id(
+        repo, occupied=ledger["packets"], packets=lane.packets,
+        handbacks=lane.handbacks, worktrees=lane.worktrees,
+        now=datetime.now(UTC),
+    )
     try:
         clone, base = sync(lane, repo)
         avoid = owned_paths(repo)
