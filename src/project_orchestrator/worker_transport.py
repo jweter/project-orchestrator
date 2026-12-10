@@ -331,6 +331,7 @@ def validate_ledger(payload: dict[str, Any]) -> dict[str, Any]:
 
     if set(packets) != set(latest) and packets:
         raise WorkerTransportError("ledger packet lacks dispatch history")
+    live_milestones: set[tuple[str, str, str]] = set()
     for packet_id, record in normalized["packets"].items():
         if not isinstance(record, dict) or record.get("packet_id") != packet_id:
             raise WorkerTransportError("ledger packet identity mismatch")
@@ -361,6 +362,11 @@ def validate_ledger(payload: dict[str, Any]) -> dict[str, Any]:
             or record.get("base_sha") != plan.get("source_head_sha")
         ):
             raise WorkerTransportError("ledger packet base mismatch with plan")
+        milestone = _milestone_identity(record)
+        if milestone is not None and record["state"] in _MILESTONE_LIVE_STATES:
+            if milestone in live_milestones:
+                raise WorkerTransportError("milestone child already has a live packet")
+            live_milestones.add(milestone)
     return normalized
 
 
@@ -402,10 +408,20 @@ def _milestone_identity(packet: dict[str, Any]) -> tuple[str, str, str] | None:
     return context["repository"], parent, key
 
 
+def _milestone_has_live_peer(ledger: dict[str, Any], packet: dict[str, Any]) -> bool:
+    identity = _milestone_identity(packet)
+    return identity is not None and any(
+        other["packet_id"] != packet["packet_id"]
+        and other["state"] in _MILESTONE_LIVE_STATES
+        and _milestone_identity(other) == identity
+        for other in ledger["packets"].values()
+    )
+
+
 def dispatch_packet(ledger: dict[str, Any], packet: dict[str, Any], *, transport: str) -> dict[str, Any]:
     normalized = validate_ledger(ledger)
     work = validate_packet(packet)
-    milestone = _milestone_identity(work)
+    _milestone_identity(work)
     if transport not in {"github_event", "n8n", "local_idle_worker"}:
         raise WorkerTransportError("unsupported transport")
     existing = normalized["packets"].get(work["packet_id"])
@@ -426,11 +442,8 @@ def dispatch_packet(ledger: dict[str, Any], packet: dict[str, Any], *, transport
         if existing["state"] == "DISPATCHED" and existing.get("transport") == transport:
             return normalized  # idempotent request, never rewrites state or provenance
         raise WorkerTransportError("redispatch requires new ownership and a new packet")
-    if milestone is not None:
-        for record in normalized["packets"].values():
-            if (record["state"] in _MILESTONE_LIVE_STATES
-                    and _milestone_identity(record) == milestone):
-                raise WorkerTransportError("milestone child already has a live packet")
+    if _milestone_has_live_peer(normalized, work):
+        raise WorkerTransportError("milestone child already has a live packet")
     normalized["packets"][work["packet_id"]] = {
         **deepcopy(work),
         "state": "DISPATCHED",
@@ -748,6 +761,8 @@ def retry_packet(
         raise WorkerTransportError("supervisor-parked questions require approved successor")
     if record["base_sha"] != expected_base_sha:
         raise WorkerTransportError("retry exact base mismatch")
+    if _milestone_has_live_peer(normalized, record):
+        raise WorkerTransportError("milestone child already has a live packet")
     evidence = _safe_handoff_text(remediation_evidence_ref, "remediation_evidence_ref")
     attempts = record.get("attempt_count", 1)
     if type(attempts) is not int or attempts >= 3:
@@ -777,6 +792,7 @@ def requeueable_packets(ledger: dict[str, Any]) -> list[dict[str, Any]]:
         and not record.get("supervisor_question")
         and type(record.get("attempt_count")) is int
         and record["attempt_count"] < 3
+        and not _milestone_has_live_peer(normalized, record)
     ]
 
 
