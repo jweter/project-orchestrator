@@ -1001,7 +1001,8 @@ def ready_sibling_dag(
             elif status == "DONE":
                 reason = "DONE"
             elif status == "PENDING":
-                reason = "IN_FLIGHT"
+                # Admitted and unfinished. This does NOT prove a live worker packet: use backlog.exclusion for that.
+                reason = "ADMITTED_PENDING"
             elif status in {"EXHAUSTED", "ENVIRONMENT_EXHAUSTED", "ENGINEERING_RECOVERY_REQUIRED"}:
                 reason = status
             elif drafting_exhausted(lane_root, ident, directed=sub.get("kind") == "edit"):

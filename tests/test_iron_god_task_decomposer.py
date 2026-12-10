@@ -1694,7 +1694,7 @@ def test_a_numbered_revision_is_the_same_node_not_a_new_sibling(tmp_path: Path) 
     assert _assert_parity(lane, [failed], state) == {"t1"}
 
 
-def test_exhausted_or_in_flight_siblings_are_not_ready_and_never_unlock_dependents(tmp_path: Path) -> None:
+def test_exhausted_or_admitted_pending_siblings_are_not_ready_and_never_unlock_dependents(tmp_path: Path) -> None:
     lane = tmp_path / "lane"
     active_plan(lane)
     t1 = PARENT["id"] + "-t1"
@@ -1706,7 +1706,7 @@ def test_exhausted_or_in_flight_siblings_are_not_ready_and_never_unlock_dependen
     assert _assert_parity(lane, chain, spent) == set()
     running = {"items": {t1: {"outcome": "RUNNING", "attempts": 1}}}
     nodes = _dag_nodes(lane, [{**base, "id": t1}], running)
-    assert nodes["t1"]["wait_reason"] == "IN_FLIGHT" and not nodes["t2"]["ready"]
+    assert nodes["t1"]["wait_reason"] == "ADMITTED_PENDING" and not nodes["t2"]["ready"]
     assert _assert_parity(lane, [{**base, "id": t1}], running) == set()
 
 
