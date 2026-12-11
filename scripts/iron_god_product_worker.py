@@ -28,6 +28,7 @@ import json
 import keyword
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.request
@@ -1552,13 +1553,33 @@ def execute_product_packet(
     foreign = stdlib_only_failure(worktree, module)
     if foreign:
         return finish("FAIL", f"STDLIB_GATE: {foreign}")
-    quick = quick_checks(worktree, module, test, check)
-    if quick.get("environment_unusable"):
-        # The repository's own test environment cannot even collect: not the model's failure, so no repair round
-        # (it would be asked to "fix" an ImportError it cannot influence) and no SLICE_TESTS_FAILED.
-        handback["verification"] = [quick]
-        return finish("ENVIRONMENT_FAILURE", "SLICE_TEST_ENVIRONMENT_UNUSABLE: "
-                      + " ".join(quick["output_tail"].split())[-220:])
+    def checked_slice() -> dict[str, Any]:
+        # Every test pass (including retries) may provision or verify the
+        # repository environment. Retain the diagnostic, not a lost handback.
+        try:
+            check()
+            result = quick_checks(worktree, module, test, check)
+            check()
+            return result
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            revoked = "EXECUTION_AUTHORITY_REVOKED" in str(exc) or not authority()
+            return {"command": "repository slice checks", "returncode": None, "ok": False,
+                    "output_tail": f"{type(exc).__name__}: {str(exc)[-220:]}",
+                    "environment_unusable": not revoked, "authority_revoked": revoked}
+
+    def interrupted_checks(result: dict[str, Any]) -> dict[str, Any] | None:
+        if result.get("authority_revoked"):
+            handback["verification"] = [result]
+            return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_DURING_SLICE_CHECKS")
+        if result.get("environment_unusable"):
+            handback["verification"] = [result]
+            return finish("ENVIRONMENT_FAILURE", "SLICE_TEST_ENVIRONMENT_UNUSABLE: "
+                          + " ".join(result["output_tail"].split())[-220:])
+        return None
+
+    quick = checked_slice()
+    if (interrupted := interrupted_checks(quick)) is not None:
+        return interrupted
     if not quick["ok"]:
         # One bounded repair: the model sees the exact failing assertions and may change only the module.
         handback["first_test_failure"] = quick["output_tail"][-1500:]
@@ -1575,8 +1596,10 @@ def execute_product_packet(
         foreign = stdlib_only_failure(worktree, module)
         if foreign:
             return finish("FAIL", f"STDLIB_GATE: {foreign}")
-        quick = quick_checks(worktree, module, test, check)
+        quick = checked_slice()
         handback["repaired"] = True
+        if (interrupted := interrupted_checks(quick)) is not None:
+            return interrupted
     if not quick["ok"] and "pytest" in quick["command"] and not approved:
         # Only non-authoritative, self-planned examples may be reconsidered.
         # The owner-approved backlog's literal tests are immutable.
@@ -1584,7 +1607,9 @@ def execute_product_packet(
         if corrected:
             handback["adjudicated_examples"] = corrected
             (worktree / test).write_text(render_tests(slice_plan), encoding="utf-8")
-            quick = quick_checks(worktree, module, test, check)
+            quick = checked_slice()
+            if (interrupted := interrupted_checks(quick)) is not None:
+                return interrupted
     handback["verification"] = [quick]
     if not quick["ok"]:
         return finish("FAIL", "SLICE_TESTS_FAILED")
