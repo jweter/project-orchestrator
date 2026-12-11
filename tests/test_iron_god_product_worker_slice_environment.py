@@ -106,3 +106,50 @@ def test_an_unusable_test_environment_ends_as_environment_failure_without_a_mode
     assert len(builds) == 1, "the model was asked to repair an ImportError it cannot influence"
     assert handback["verification"][0]["environment_unusable"] is True
     assert "first_test_failure" not in handback and "repaired" not in handback
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("ENVIRONMENT_INSTALL_FAILED: fixture install error", "SLICE_TEST_ENVIRONMENT_UNUSABLE: "),
+    ("EXECUTION_AUTHORITY_REVOKED", "EXECUTION_AUTHORITY_REVOKED_DURING_SLICE_CHECKS"),
+])
+def test_slice_provisioning_exception_is_preserved_in_handback(env, monkeypatch, message, expected):
+    builds = []
+
+    def counting_agent(worktree, prompt, files, check):
+        builds.append(prompt)
+        (worktree / "pkg" / "extra.py").write_text(GOOD_MODULE, encoding="utf-8")
+
+    def fail_environment(*_args, **_kwargs):
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(WORKER, "repository_environment", fail_environment)
+    step(env, Runner(agent=counting_agent))
+    handback = json.loads(next(pl.ProductLane(env.state).handbacks.glob("*.json")).read_text(encoding="utf-8"))
+    assert handback["status"] == "ENVIRONMENT_FAILURE"
+    assert handback["summary"].startswith(expected)
+    assert message in handback["verification"][0]["output_tail"]
+    assert len(builds) == 1
+    assert "first_test_failure" not in handback
+
+
+def test_environment_failure_after_model_repair_is_not_a_slice_failure(env, monkeypatch):
+    builds = []
+    attempts = []
+
+    def counting_agent(worktree, prompt, files, check):
+        builds.append(prompt)
+        (worktree / "pkg" / "extra.py").write_text(GOOD_MODULE, encoding="utf-8")
+
+    def checks(*_args, **_kwargs):
+        attempts.append(True)
+        if len(attempts) == 1:
+            return {"ok": False, "command": "python -m pytest", "output_tail": "AssertionError"}
+        raise OSError("fixture environment disappeared")
+
+    monkeypatch.setattr(WORKER, "slice_checks", checks)
+    step(env, Runner(agent=counting_agent))
+    handback = json.loads(next(pl.ProductLane(env.state).handbacks.glob("*.json")).read_text(encoding="utf-8"))
+    assert handback["status"] == "ENVIRONMENT_FAILURE"
+    assert handback["summary"].startswith("SLICE_TEST_ENVIRONMENT_UNUSABLE: ")
+    assert "fixture environment disappeared" in handback["verification"][0]["output_tail"]
+    assert len(builds) == 2 and len(attempts) == 2
