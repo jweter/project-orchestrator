@@ -28,6 +28,7 @@ import json
 import keyword
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.request
@@ -561,18 +562,34 @@ def transcript_tail(worktree: Path, limit: int = 6000) -> str:
     return text[-limit:]
 
 
-def quick_test(worktree: Path, test: str, timeout: int = 300) -> dict[str, Any]:
-    """Fail fast: the slice's own tests (seconds) before the repository's full preflight (minutes)."""
+CONFTEST_IMPORT_FAILURE = "ImportError while loading conftest"  # pytest's words; the builder cannot edit conftest.py
+
+
+def quick_test(worktree: Path, test: str, timeout: int = 300, *, python: str | None = None,
+               overrides: dict[str, str] | None = None) -> dict[str, Any]:
+    """Fail fast: the slice's own tests (seconds) before the repository's full preflight (minutes).
+
+    Run them in the repository's own environment (``python``/``overrides`` from ``repository_environment``), the same one
+    mypy, ruff and the preflight use. The orchestrator's interpreter does not have the repository's dev dependencies, so
+    a conftest that imports one (measured 2026-12-11: knowledge-engine-web imports playwright) fails at collection for
+    every slice no matter what the model wrote. ``environment_unusable`` marks that case so it is never mistaken for a
+    defect in the model's code.
+    """
     import subprocess
 
     temp = temp_dir(worktree.parent / f"{worktree.name}.quick.tmp")
-    env = private_temp_env({**os.environ, "PYTHONPATH": os.pathsep.join([str(worktree / "src"), str(worktree)]),
+    env = private_temp_env({**os.environ, **(overrides or {}),
+                            "PYTHONPATH": os.pathsep.join([str(worktree / "src"), str(worktree)]),
                             "PYTHONDONTWRITEBYTECODE": "1"}, temp)  # leave nothing behind in the worktree
     try:
-        proc = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", test], cwd=worktree,
-                              env=env, capture_output=True, text=True, check=False, timeout=timeout)
-        return {"command": f"python -m pytest -q {test}", "returncode": proc.returncode, "ok": proc.returncode == 0,
-                "output_tail": _tail(proc.stdout + "\n" + proc.stderr)}
+        proc = subprocess.run([python or sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", test],
+                              cwd=worktree, env=env, capture_output=True, text=True, check=False, timeout=timeout)
+        output = _tail(proc.stdout + "\n" + proc.stderr)
+        result: dict[str, Any] = {"command": f"python -m pytest -q {test}", "returncode": proc.returncode,
+                                  "ok": proc.returncode == 0, "output_tail": output}
+        if proc.returncode != 0 and CONFTEST_IMPORT_FAILURE in output:
+            result["environment_unusable"] = True
+        return result
     except subprocess.TimeoutExpired:
         return {"command": f"python -m pytest -q {test}", "returncode": None, "ok": False, "output_tail": "TIMEOUT"}
     finally:
@@ -739,7 +756,8 @@ def lint_check(worktree: Path, files: list[str], check: Callable[[], None]) -> d
 
 def slice_checks(worktree: Path, module: str, test: str, check: Callable[[], None]) -> dict[str, Any]:
     """Fail fast on the slice itself: its generated tests, then the repository's type checker and linter."""
-    tests = quick_test(worktree, test)
+    environment = repository_environment(worktree, check)
+    tests = quick_test(worktree, test, python=environment["python"], overrides=environment["overrides"])
     if not tests["ok"]:
         return tests
     types = type_check(worktree, [module, test], check)
@@ -1535,7 +1553,33 @@ def execute_product_packet(
     foreign = stdlib_only_failure(worktree, module)
     if foreign:
         return finish("FAIL", f"STDLIB_GATE: {foreign}")
-    quick = quick_checks(worktree, module, test, check)
+    def checked_slice() -> dict[str, Any]:
+        # Every test pass (including retries) may provision or verify the
+        # repository environment. Retain the diagnostic, not a lost handback.
+        try:
+            check()
+            result = quick_checks(worktree, module, test, check)
+            check()
+            return result
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            revoked = "EXECUTION_AUTHORITY_REVOKED" in str(exc) or not authority()
+            return {"command": "repository slice checks", "returncode": None, "ok": False,
+                    "output_tail": f"{type(exc).__name__}: {str(exc)[-220:]}",
+                    "environment_unusable": not revoked, "authority_revoked": revoked}
+
+    def interrupted_checks(result: dict[str, Any]) -> dict[str, Any] | None:
+        if result.get("authority_revoked"):
+            handback["verification"] = [result]
+            return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_DURING_SLICE_CHECKS")
+        if result.get("environment_unusable"):
+            handback["verification"] = [result]
+            return finish("ENVIRONMENT_FAILURE", "SLICE_TEST_ENVIRONMENT_UNUSABLE: "
+                          + " ".join(result["output_tail"].split())[-220:])
+        return None
+
+    quick = checked_slice()
+    if (interrupted := interrupted_checks(quick)) is not None:
+        return interrupted
     if not quick["ok"]:
         # One bounded repair: the model sees the exact failing assertions and may change only the module.
         handback["first_test_failure"] = quick["output_tail"][-1500:]
@@ -1552,8 +1596,10 @@ def execute_product_packet(
         foreign = stdlib_only_failure(worktree, module)
         if foreign:
             return finish("FAIL", f"STDLIB_GATE: {foreign}")
-        quick = quick_checks(worktree, module, test, check)
+        quick = checked_slice()
         handback["repaired"] = True
+        if (interrupted := interrupted_checks(quick)) is not None:
+            return interrupted
     if not quick["ok"] and "pytest" in quick["command"] and not approved:
         # Only non-authoritative, self-planned examples may be reconsidered.
         # The owner-approved backlog's literal tests are immutable.
@@ -1561,7 +1607,9 @@ def execute_product_packet(
         if corrected:
             handback["adjudicated_examples"] = corrected
             (worktree / test).write_text(render_tests(slice_plan), encoding="utf-8")
-            quick = quick_checks(worktree, module, test, check)
+            quick = checked_slice()
+            if (interrupted := interrupted_checks(quick)) is not None:
+                return interrupted
     handback["verification"] = [quick]
     if not quick["ok"]:
         return finish("FAIL", "SLICE_TESTS_FAILED")
