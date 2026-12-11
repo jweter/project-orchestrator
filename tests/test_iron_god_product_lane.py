@@ -338,6 +338,50 @@ def test_spawn_uncertainty_survives_supervisor_restart_without_duplicate_worker(
         assert lane.active() == first
 
 
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_post_launch_bookkeeping_failure_retains_worker_lease(env, monkeypatch, corrupt):
+    lane = pl.ProductLane(env.state)
+    runner = Runner()
+    recorded = []
+    advance = pl._advance_cursor
+
+    def fail_after_confirmation(target, repo, packet_id):
+        active = target.active()
+        if active and active.get("launch_state") == "SPAWN_CONFIRMED":
+            recorded.append(active)
+            if corrupt:
+                target.active_path.write_text("{invalid", encoding="utf-8")
+            raise OSError("injected post-launch bookkeeping failure")
+        return advance(target, repo, packet_id)
+
+    monkeypatch.setattr(pl, "_advance_cursor", fail_after_confirmation)
+    with pytest.raises(OSError, match="injected post-launch bookkeeping failure"):
+        step(env, runner)
+    assert runner.spawned == 1 and len(recorded) == 1
+    assert env.pool.assert_fence(pl.WORKER_LEASE_ID, recorded[0]["lease_id"])
+    if corrupt:
+        assert lane.active_path.read_text(encoding="utf-8") == "{invalid"
+        replacement = Runner()
+        assert step(env, replacement)["status"] == "ACTIVE_WORKER_STATE_UNVERIFIED"
+        assert replacement.spawned == 0
+    else:
+        assert lane.active() == recorded[0]
+
+
+def test_dispatch_failure_before_reservation_releases_unused_lease(env, monkeypatch):
+    def fail_before_reservation(*_args, **_kwargs):
+        raise OSError("injected pre-launch failure")
+
+    monkeypatch.setattr(pl, "dispatch", fail_before_reservation)
+    runner = Runner()
+    with pytest.raises(OSError, match="injected pre-launch failure"):
+        step(env, runner)
+    assert runner.spawned == 0
+    assert not pl.ProductLane(env.state).active_path.exists()
+    lease = env.pool.acquire(pl.WORKER_LEASE_RUNTIME, pl.WORKER_LEASE_ID, owner_pid=os.getpid())
+    env.pool.release(pl.WORKER_LEASE_ID, lease.lease_id)
+
+
 def test_orphaned_ledger_packet_blocks_replacement_when_active_record_missing(env):
     runner = Runner()
     first = step(env, runner)

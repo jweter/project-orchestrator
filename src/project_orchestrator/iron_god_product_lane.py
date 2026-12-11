@@ -1757,9 +1757,7 @@ def advance_product_lane(
             result = dispatch_repair(lane, release_repo, ledger, pid, publications, release_sha=release_sha,
                                      spawn=spawn, owned_paths=owned_paths, lease_id=lease.lease_id)
         except BaseException:
-            reservation = lane.active()
-            if not reservation or reservation.get("lease_id") != lease.lease_id:
-                pool.release(WORKER_LEASE_ID, lease.lease_id)
+            release_failed_dispatch(lane, pool, lease.lease_id)
             raise
         if result["status"] not in {"DISPATCHED", "WORKER_LAUNCH_UNCONFIRMED"}:
             pool.release(WORKER_LEASE_ID, lease.lease_id)
@@ -1982,11 +1980,7 @@ def advance_product_lane(
                           route=decision.as_dict() if decision is not None else None,
                           **({"expected_base": mve["base_sha"]} if mve is not None else {}))
     except BaseException:
-        # A worker can have started immediately before its PID handback
-        # failed. Preserve the model lease while launch certainty is unknown.
-        reservation = lane.active()
-        if not reservation or reservation.get("launch_state") != "SPAWN_UNCONFIRMED":
-            pool.release(WORKER_LEASE_ID, lease.lease_id)
+        release_failed_dispatch(lane, pool, lease.lease_id)
         raise
     if result["status"] not in {"DISPATCHED", "WORKER_LAUNCH_UNCONFIRMED"}:
         pool.release(WORKER_LEASE_ID, lease.lease_id)
@@ -3195,3 +3189,26 @@ def _release(pool: RuntimeLeasePool, active: dict[str, Any]) -> None:
             pool.release(WORKER_LEASE_ID, lease_id)
         except Exception:
             pass  # A stale generation is reclaimed by the pool's dead-owner recovery.
+
+
+
+def release_failed_dispatch(lane: ProductLane, pool: RuntimeLeasePool, lease_id: str) -> None:
+    """A bookkeeping exception is not evidence that a launched worker is gone."""
+    try:
+        reservation = lane.active()
+        if reservation is not None:
+            owner = reservation.get("lease_id")
+            if not isinstance(owner, str) or not owner or owner == lease_id:
+                return
+        else:
+            # active() intentionally maps malformed/unreadable JSON to None.
+            # Only a genuinely absent reservation permits releasing here.
+            try:
+                lane.active_path.stat()
+            except FileNotFoundError:
+                pass
+            else:
+                return
+    except (OSError, ValueError, TypeError):
+        return  # uncertain ownership: leave the fence intact for reconciliation
+    _release(pool, {"lease_id": lease_id})
