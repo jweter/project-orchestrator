@@ -38,7 +38,7 @@ from test_local_dispatch_outcome_reconciliation import (
 )
 from tests.owner_authority import grant_owner_authority, revoke_owner_authority
 
-AUTHORIZED_BY = "jeremyweter@gmail.com"
+AUTHORIZED_BY = "authorizer@example.invalid"
 
 
 def recover(demo, claim, **overrides):
