@@ -475,6 +475,22 @@ def recover_local_ollama(client: OllamaClient, model: str, check: Callable[[], N
         raise
 
 
+def _current_admission(gate: Gate, directory: Path | None) -> tuple[bool, str]:
+    """Honor a pressure event that appeared after the initial memory sample."""
+    if recent_pressure(directory):
+        gate.start_gib = None
+    return gate.admit()
+
+
+def _recheck_before_inference(name: str, gate: Gate, directory: Path | None) -> None:
+    # Inventory, service startup, and resident-model eviction can block.
+    # The earlier admission sample must not authorize a later inference start.
+    admitted, why = _current_admission(gate, directory)
+    if not admitted:
+        _record("MEMORY", name, False, why, gate)
+        raise ModelNotAdmitted(why)
+
+
 def guarded_generate(prompt: str, *, requested: str | None = None, num_ctx: int, num_predict: int, json_mode: bool = False,
                      timeout: float = 1800.0, wait_s: float = 900.0, temperature: float = 0.2,
                      client: OllamaClient | None = None, probes: dict[str, Any] | None = None,
@@ -499,9 +515,7 @@ def guarded_generate(prompt: str, *, requested: str | None = None, num_ctx: int,
             ensure_authority()
             name, gate = choose_model(requested, **(probes or {}))
             gate.pressure_file = pressure_file(directory)
-            if recent_pressure(directory):  # memory ran out recently: wait for the comfortable level
-                gate.start_gib = None
-            admitted, why = gate.admit()
+            admitted, why = _current_admission(gate, directory)
             ensure_authority()
             _record("ADMITTED" if admitted else "MEMORY" if why.startswith("MEMORY") else "REFUSED", name, admitted, why, gate)
             if admitted:
@@ -515,9 +529,7 @@ def guarded_generate(prompt: str, *, requested: str | None = None, num_ctx: int,
             # local slot prevents simultaneous engine recovery launches.
             def check_recovery() -> None:
                 ensure_authority()
-                admitted, why = gate.admit()
-                if not admitted:
-                    raise ModelNotAdmitted(why)
+                _recheck_before_inference(name, gate, directory)
 
             try:
                 loaded = ollama.loaded()
@@ -532,6 +544,10 @@ def guarded_generate(prompt: str, *, requested: str | None = None, num_ctx: int,
             ensure_authority()
             if not ollama.unload(other):  # an unconfirmed eviction would leave two models resident
                 raise ModelNotAdmitted(f"STRAY_MODEL_RESIDENT: {other} could not be unloaded")
+
+        ensure_authority()
+        _recheck_before_inference(name, gate, directory)
+        ensure_authority()
 
         def combined_abort() -> str | None:
             owner_reason = should_abort() if should_abort else None
@@ -566,10 +582,8 @@ def guarded_session(model: str | None = None, *, wait_s: float = 900.0, client: 
     with _slot_reported(wait_s, directory, poll_s, model):
         name, gate = choose_model(model, **(probes or {}))
         gate.pressure_file = pressure_file(directory)
-        if recent_pressure(directory):  # memory ran out recently: wait for the comfortable level, Dev Mode helps
-            gate.start_gib = None
         while True:
-            admitted, why = gate.admit()
+            admitted, why = _current_admission(gate, directory)
             _record("ADMITTED" if admitted else "MEMORY" if why.startswith("MEMORY") else "REFUSED", name, admitted, why, gate)
             if admitted:
                 break
@@ -579,6 +593,7 @@ def guarded_session(model: str | None = None, *, wait_s: float = 900.0, client: 
         for other in [m for m in ollama.loaded() if m != name]:
             if not ollama.unload(other):
                 raise ModelNotAdmitted(f"STRAY_MODEL_RESIDENT: {other} could not be unloaded")
+        _recheck_before_inference(name, gate, directory)
         try:
             yield gate
         finally:
