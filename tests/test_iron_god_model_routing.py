@@ -87,6 +87,22 @@ def test_the_highest_level_available_now_follows_memory() -> None:
     assert routing.max_level_now(MEASURED, None, hardware=HW) == 0
 
 
+def test_after_a_pressure_cancel_a_level_1_task_falls_back_to_the_3b_that_fits() -> None:
+    """The one memory-driven model change in the ladder (owner decision 2026-11-08 keeps it OUT of the first attempt, see
+    ``test_tight_memory_does_not_push_work_to_a_smaller_model``): after a real pressure cancel the 7B waits for its comfortable
+    5.3 GiB, and a task the 3B has demonstrated (level 1) may run on it once the 3B's own 3.9 GiB is free. Harder tasks
+    keep waiting: the 4B needs 6.1 GiB, more than the 7B, so it never helps."""
+    for free in (3.91, 4.5, 5.2):
+        decision = routing.route(1, MEASURED, free, hardware=HW, after_pressure=True)
+        assert decision.model == "qwen2.5-coder:3b", decision.reason
+        assert decision.reason.startswith("CONSTRAINED_FALLBACK") and decision.required_gib == pytest.approx(3.9)
+    waiting = routing.route(1, MEASURED, 3.85, hardware=HW, after_pressure=True)
+    assert waiting.model is None and waiting.reason.startswith("WAITING_FOR_MEMORY")
+    assert routing.route(1, MEASURED, 5.31, hardware=HW, after_pressure=True).model == "qwen2.5-coder:7b"
+    for free in (3.91, 5.2):
+        assert routing.route(2, MEASURED, free, hardware=HW, after_pressure=True).model is None
+
+
 def test_best_profile_answers_can_any_local_model_ever_do_this() -> None:
     assert routing.best_profile(MEASURED, hardware=HW)["model"] == "ollama/qwen2.5-coder:7b"
     assert routing.best_profile({"ollama/qwen2.5-coder:3b": profile("qwen2.5-coder:3b", 1)}, hardware=HW)["max_passing_level"] == 1
