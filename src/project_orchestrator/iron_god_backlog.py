@@ -67,6 +67,10 @@ LOCAL_OLLAMA_REFUSAL = "ENVIRONMENT_FAILURE: LOCAL_OLLAMA_REFUSED_BEFORE_FIRST_M
 LOCAL_OLLAMA_RETRY_COOLDOWN_SECONDS = 300  # avoid rapid redispatch while the local service is offline
 CORE_DEPENDENCY_BLOCK = "ENVIRONMENT_FAILURE: CORE_FIXTURE_DEPENDENCY_BLOCKED_BEFORE_BUILD:"
 CORE_DEPENDENCY_RETRY_COOLDOWN_SECONDS = 300  # let dependency provisioning/recovery finish before another attempt
+# The repository's own test environment could not even collect the slice's tests (e.g. a conftest importing a dev
+# dependency that is not installed). The model's code was never judged, so the packet is refunded like other environment
+# faults (same bound). Emitted by scripts/iron_god_product_worker.py.
+TEST_ENVIRONMENT_UNUSABLE = "SLICE_TEST_ENVIRONMENT_UNUSABLE:"
 MAX_TEXT = 1100  # Canon bounds handoff text at 1200 characters; the packet adds an id prefix
 BUILDABLE_LEVELS = {1, 2}  # the levels the local product worker can build (measured)
 DIRECT_ATTEMPTS = 1  # measured: a repeated directed edit re-emits the same answer; a failure goes back to planning
@@ -278,7 +282,7 @@ def _record_item_unlocked(lane_root: Path, item_id: str, *, packet_id: str, outc
     # memory brake cancelled, is refunded the same way (same bound).
     if outcome.startswith("ENVIRONMENT_FAILURE") and (
         "AUTHORITY_REVOKED" in outcome or _memory_wait(outcome) or outcome == LOCAL_OLLAMA_REFUSAL
-        or outcome.startswith(CORE_DEPENDENCY_BLOCK)
+        or outcome.startswith(CORE_DEPENDENCY_BLOCK) or TEST_ENVIRONMENT_UNUSABLE in outcome
     ):
         environmental.append(packet_id)
     row["environment_packets"] = environmental

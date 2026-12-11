@@ -72,3 +72,32 @@ def test_real_exhaustion_retains_existing_classification(tmp_path):
         _record(tmp_path, f"failure-{n}", "FAIL: SLICE_TESTS_FAILED")
     state = backlog.load_state(tmp_path)
     assert backlog.exclusion(item, state, items=[item], done=set(), max_level=1)[0] == "ATTEMPTS_EXHAUSTED"
+
+
+UNUSABLE = "ENVIRONMENT_FAILURE: SLICE_TEST_ENVIRONMENT_UNUSABLE: ImportError while loading conftest ... No module named 'playwright'"
+
+
+def test_an_unusable_repository_test_environment_does_not_spend_an_attempt(tmp_path: Path) -> None:
+    """2026-12-11: knowledge-engine-web's conftest imports a dev dependency the worker's interpreter lacked, so no slice
+    could even be collected. The model's code was never judged; four such packets must not exhaust the item."""
+    for n in range(4):
+        _record(tmp_path, f"u{n}", "DISPATCHED")
+        row = _record(tmp_path, f"u{n}", UNUSABLE)
+    assert row["attempts"] == 0 and len(row["packets"]) == 4  # every packet is still recorded as evidence
+
+
+def test_an_unusable_environment_refund_is_bounded_and_does_not_hide_a_real_failure(tmp_path: Path) -> None:
+    for n in range(backlog.MAX_ENVIRONMENT_RETRIES + 2):
+        _record(tmp_path, f"u{n}", "DISPATCHED")
+        row = _record(tmp_path, f"u{n}", UNUSABLE)
+    assert row["attempts"] == 2  # a persistent fault still cannot loop forever
+    _record(tmp_path, "real", "DISPATCHED")
+    row = _record(tmp_path, "real", "FAIL: SLICE_TESTS_FAILED")
+    assert row["attempts"] == 3  # and a genuine failure afterwards is counted in full
+
+
+def test_a_replayed_unusable_environment_report_is_refunded_once(tmp_path: Path) -> None:
+    _record(tmp_path, "u1", "DISPATCHED")
+    _record(tmp_path, "u1", UNUSABLE)
+    row = _record(tmp_path, "u1", UNUSABLE)  # the same packet reported twice
+    assert row["attempts"] == 0 and row["environment_packets"] == ["u1"]
