@@ -89,7 +89,9 @@ class Door:
 
 def test_after_a_pressure_cancel_the_7b_waits_for_its_comfortable_level_then_starts_low_again(tmp_path: Path) -> None:
     slot = tmp_path / "slot"
-    readings = iter([3.0, 3.0, 0.4, 0.3, 0.3, 0.3])
+    # Selection, initial admission and the inference-boundary recheck must all pass;
+    # only then simulate the in-flight pressure drop that this test exercises.
+    readings = iter([3.0, 3.0, 3.0, 0.4, 0.3, 0.3, 0.3])
     with pytest.raises(lm.ModelCancelled, match="MEMORY_PRESSURE"):
         lm.guarded_generate("p", num_ctx=1, num_predict=1, wait_s=0.0, client=Door(), directory=slot,
                             probes={"available": lambda: next(readings, 0.3)})

@@ -478,3 +478,54 @@ def test_optional_owner_guard_cancels_inflight_generation_and_unloads_model(tmp_
     assert len(fake.calls) == 1
     assert fake.unloaded == ["qwen2.5-coder:7b"]
     assert not (tmp_path / "slot").exists()
+
+
+@pytest.mark.parametrize("entry", ["generate", "session"])
+@pytest.mark.parametrize("change", ["memory_drop", "pressure_event"])
+def test_model_admission_is_rechecked_after_resident_inventory(tmp_path, entry, change):
+    slot = tmp_path / "slot"
+    free = [6.5]
+    fake = FakeDoor()
+
+    def inventory():
+        if change == "memory_drop":
+            free[0] = 0.5
+        else:
+            free[0] = 4.5
+            lm.note_pressure("MEMORY_PRESSURE: test fixture", lm.pressure_file(slot))
+        return []
+
+    fake.loaded = inventory
+    probes = {"available": lambda: free[0]}
+    with pytest.raises(lm.ModelNotAdmitted, match="MEMORY:"):
+        if entry == "generate":
+            lm.guarded_generate("p", num_ctx=1, num_predict=1, wait_s=0,
+                                client=fake, probes=probes, directory=slot)
+        else:
+            with lm.guarded_session(wait_s=0, client=fake, probes=probes, directory=slot):
+                pytest.fail("stale admission must not launch the external builder")
+    assert fake.calls == [] and fake.unloaded == [] and not slot.exists()
+
+
+def test_external_session_applies_new_pressure_event_during_memory_wait(tmp_path, monkeypatch):
+    slot = tmp_path / "slot"
+    free = [0.5]
+    fake = FakeDoor()
+    slept = []
+
+    def sample():
+        return free[0]
+
+    def sleep(_seconds):
+        slept.append(True)
+        if len(slept) == 1:
+            free[0] = 4.5
+            lm.note_pressure("MEMORY_PRESSURE: test fixture", lm.pressure_file(slot))
+        else:
+            free[0] = 6.5
+
+    monkeypatch.setattr(lm.time, "sleep", sleep)
+    with lm.guarded_session(wait_s=5, client=fake, probes={"available": sample}, directory=slot) as gate:
+        assert len(slept) == 2
+        assert gate.last_free == 6.5
+        assert gate.start_gib is None
