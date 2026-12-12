@@ -1447,6 +1447,25 @@ def execute_product_packet(
             remove_tree(dependency_temp)
         if problem is not None:
             return finish("ENVIRONMENT_FAILURE", f"CORE_FIXTURE_DEPENDENCY_BLOCKED_BEFORE_BUILD: {problem}")
+    elif any((worktree / name).is_file() for name in ("poetry.lock", "uv.lock")):
+        # A locked repository's environment is a prerequisite, not model work.
+        # The Core-fixture branch above already provisions it. Retain all
+        # ordinary targeted checks and final exact-head preflight after edits.
+        try:
+            check()
+            repository_environment(worktree, check)
+            check()
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            revoked = "EXECUTION_AUTHORITY_REVOKED" in str(exc) or not authority()
+            handback["verification"] = [{
+                "command": "repository environment before build", "returncode": None,
+                "ok": False, "output_tail": f"{type(exc).__name__}: {str(exc)[-220:]}",
+                "environment_unusable": not revoked, "authority_revoked": revoked,
+            }]
+            if revoked:
+                return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_BEFORE_BUILD")
+            return finish("ENVIRONMENT_FAILURE", "SLICE_TEST_ENVIRONMENT_UNUSABLE: "
+                          + " ".join(str(exc).split())[-220:])
 
     repair = packet.get("repair")
     if repair:  # a bounded review repair of an open pull request's module, on its exact head
