@@ -616,6 +616,23 @@ def repeated_failed_source(row: dict[str, Any]) -> bool:
     return len(fingerprints) != len(set(fingerprints))
 
 
+MAIN_PRESENCE = "IMPLEMENTATION_ALREADY_ON_MAIN"
+FAILED_REASONS = frozenset({"ATTEMPTS_EXHAUSTED", "ENVIRONMENT_ATTEMPTS_EXHAUSTED", "NEEDS_DIFFERENT_CAPABILITY",
+                            "REPEATED_FAILED_SOURCE", "DIRECTED_ATTEMPT_SPENT"})
+
+
+def _failed_reason(item: dict[str, Any], reason: str, detail: str) -> tuple[str, str]:
+    """A spent/failed verdict, relabelled when the lane observed the slice's files already on main.
+
+    ``main_presence`` is a per-pass annotation (never stored): it explains an exclusion that already holds,
+    it does not mark the item complete, grant an attempt, or unblock dependents.
+    """
+    presence = item.get("main_presence")
+    if reason in FAILED_REASONS and isinstance(presence, dict) and isinstance(presence.get("detail"), str):
+        return MAIN_PRESENCE, f"{presence['detail']} (was {reason}: {detail})"[:500]
+    return reason, detail
+
+
 def exclusion(item: dict[str, Any], state: dict[str, Any], *, items: list[dict[str, Any]], done: set[str],
               max_level: int, _plan_recovery: bool = False) -> tuple[str, str] | None:
     """Why ``item`` may not be dispatched now, as (reason code, detail), or None when it may.
@@ -648,8 +665,8 @@ def exclusion(item: dict[str, Any], state: dict[str, Any], *, items: list[dict[s
         # Keep the same hard cap. Environmental exhaustion is not evidence
         # that a stronger model would succeed, and must not feed offload.
         if outcome.startswith("ENVIRONMENT_FAILURE"):
-            return "ENVIRONMENT_ATTEMPTS_EXHAUSTED", f"{attempts} of {MAX_ITEM_ATTEMPTS}: {outcome}"
-        return "ATTEMPTS_EXHAUSTED", f"{attempts} of {MAX_ITEM_ATTEMPTS}: {outcome}"
+            return _failed_reason(item, "ENVIRONMENT_ATTEMPTS_EXHAUSTED", f"{attempts} of {MAX_ITEM_ATTEMPTS}: {outcome}")
+        return _failed_reason(item, "ATTEMPTS_EXHAUSTED", f"{attempts} of {MAX_ITEM_ATTEMPTS}: {outcome}")
     if outcome == LOCAL_OLLAMA_REFUSAL or outcome.startswith(CORE_DEPENDENCY_BLOCK):
         # Do not repeatedly launch a builder into a confirmed pre-build outage.
         # The next pass must still satisfy owner, lease, capability and RAM gates.
@@ -678,13 +695,14 @@ def exclusion(item: dict[str, Any], state: dict[str, Any], *, items: list[dict[s
         if datetime.now(UTC) < retry_at:
             return "WAITING_FOR_TEST_ENVIRONMENT", f"Test environment unavailable; retry after {retry_at.isoformat()}"
     if row.get("outcome") not in IN_FLIGHT and lineage_capped(state, item["id"]):
-        return "NEEDS_DIFFERENT_CAPABILITY", f"{lineage_test_failures(state, item['id'])} slice-test failures across {lineage_base(item['id'])}"
+        return _failed_reason(item, "NEEDS_DIFFERENT_CAPABILITY",
+                              f"{lineage_test_failures(state, item['id'])} slice-test failures across {lineage_base(item['id'])}")
     if repeated_failed_source(row):
-        return "REPEATED_FAILED_SOURCE", outcome  # byte-identical failed source: a new revision must change the source
+        return _failed_reason(item, "REPEATED_FAILED_SOURCE", outcome)  # byte-identical failed source: a new revision must change the source
     # a directed slice that the model failed is not retried: it needs decomposition (an interrupted or
     # environment-failed attempt is not a model failure)
     if item.get("direct") and attempts >= DIRECT_ATTEMPTS and not outcome.startswith("ENVIRONMENT_FAILURE"):
-        return "DIRECTED_ATTEMPT_SPENT", outcome
+        return _failed_reason(item, "DIRECTED_ATTEMPT_SPENT", outcome)
     # An existing dispatched packet retains ownership until it is harvested.
     # Never dispatch it again after an active-worker record is lost or restarted.
     if row.get("outcome") in IN_FLIGHT:

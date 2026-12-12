@@ -44,6 +44,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from . import iron_god_main_presence as main_presence
 from . import iron_god_backlog as backlog
 from . import iron_god_recovery_launch as recovery_launch
 from . import iron_god_external_acceptance as external_acceptance
@@ -1799,6 +1800,7 @@ def advance_product_lane(
                          "model": config.get("capable_builder_model")},
                 record_progress=config.get("roadmap_progress", True) is True, release=(release_repo, release_sha),
                 draft_locally=config.get("local_draft_author", True) is True, lease_pool=pool)
+        approved = annotate_main_presence(lane, approved, state, sync, max_level=level)
         approved, replay_vetoed_ids = microtask_progress.filter_replay_conflicted_items(
             lane.root, approved, state,
         )
@@ -2890,6 +2892,33 @@ def harvest_existing_planning_jobs(lane: ProductLane, *, release: tuple[Path, st
         except Exception as exc:  # observing GitHub is best-effort; the attempt cap still bounds retries
             working_memory.record(lane.state_root, "<portfolio>", "CAPABLE_RECONCILE_FAILED", outcome="SKIPPED",
                                   blocker=f"{type(exc).__name__}: {str(exc)[:200]}")
+
+
+def annotate_main_presence(lane: ProductLane, approved: list[dict[str, Any]], state: dict[str, Any],
+                           sync: Callable[[ProductLane, str], tuple[Path, str]], *, max_level: int,
+                           ) -> list[dict[str, Any]]:
+    """Make spent/failed exclusions truthful: say so when the slice's module and test are already on main.
+
+    Best effort and read-only: a repository that cannot be fetched keeps its original reason. It never
+    marks work complete, restores attempts or dispatches anything.
+    """
+    try:
+        wanted = main_presence.repositories_to_check(approved, state, max_level=max_level)
+    except Exception:  # an odd backlog row must not stop the lane
+        return approved
+    head_files: dict[str, frozenset[str]] = {}
+    for name in sorted(wanted):
+        try:
+            clone, head = sync(lane, name)
+            listed = _git(clone, "ls-tree", "-r", "--name-only", head)
+            if listed.returncode == 0:
+                head_files[name] = frozenset(listed.stdout.splitlines())
+        except Exception as exc:
+            working_memory.record(lane.state_root, name, "MAIN_PRESENCE_CHECK_FAILED", outcome="SKIPPED",
+                                  blocker=f"{type(exc).__name__}: {str(exc)[:200]}")
+    if not head_files:
+        return approved
+    return main_presence.annotate_failed_slices(approved, state, head_files, max_level=max_level)
 
 
 def refill_from_roadmaps(lane: ProductLane, repos: list[str], busy: set[str], static: list[dict[str, Any]],
