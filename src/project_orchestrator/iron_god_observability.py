@@ -14,6 +14,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .failure_envelope import packet_failure_evidence, worker_failure_reason
+
 SCHEMA_VERSION = 1
 FRESH_SECONDS = 900
 MAX_JSON_BYTES = 3_000_000
@@ -117,6 +119,11 @@ def _source(state_root: Path, name: str, now: datetime) -> tuple[dict[str, Any],
             data["worker_summary"] = ("CANONICAL_PREFLIGHT_FAILED"
                                       if raw.get("worker_summary") == "canonical preflight failed"
                                       else None)
+            code, detail = worker_failure_reason(raw.get("worker_summary"))
+            data["failure_code"] = code or None
+            data["failure_detail"] = detail or None
+            data["failure_evidence"] = (packet_failure_evidence(filename.parent, raw.get("packet_id"))
+                                        or None) if code else None
         if name == "eligibility":
             items = raw.get("items")
             reasons: dict[str, int] = {}
