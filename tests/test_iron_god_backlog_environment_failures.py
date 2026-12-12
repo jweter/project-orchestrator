@@ -101,3 +101,28 @@ def test_a_replayed_unusable_environment_report_is_refunded_once(tmp_path: Path)
     _record(tmp_path, "u1", UNUSABLE)
     row = _record(tmp_path, "u1", UNUSABLE)  # the same packet reported twice
     assert row["attempts"] == 0 and row["environment_packets"] == ["u1"]
+
+
+def test_late_environment_report_cannot_replace_newer_worker_state(tmp_path: Path) -> None:
+    _record(tmp_path, "old", "DISPATCHED")
+    _record(tmp_path, "old", "FAIL: SLICE_TESTS_FAILED")
+    for current in ("DISPATCHED", "ACCEPTED_LOCAL", "PR_BLOCKED"):
+        before = _record(tmp_path, "new", current)
+        for stale in (UNUSABLE, "ENVIRONMENT_FAILURE: TIMEOUT",
+                      "ENVIRONMENT_FAILURE: EXECUTION_AUTHORITY_REVOKED_BEFORE_COMMIT", "DISPATCHED"):
+            assert _record(tmp_path, "old", stale) == before
+            assert backlog.load_state(tmp_path)["items"]["KEC-1"] == before
+    assert before["attempts"] == 2
+
+
+def test_late_dispatch_cannot_undo_current_environment_refund(tmp_path: Path) -> None:
+    _record(tmp_path, "p1", "DISPATCHED")
+    before = _record(tmp_path, "p1", UNUSABLE)
+    assert before["attempts"] == 0
+    assert _record(tmp_path, "p1", "DISPATCHED") == before
+    assert backlog.load_state(tmp_path)["items"]["KEC-1"] == before
+    # A distinct packet can still be dispatched under the ordinary gates.
+    current = _record(tmp_path, "p2", "DISPATCHED")
+    assert current["outcome"] == "DISPATCHED"
+    assert current["attempts"] == 1
+    assert current["environment_packets"] == ["p1"]
