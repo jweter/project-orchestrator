@@ -78,3 +78,13 @@ def test_blank_ci_log_remains_unknown_without_autofix():
     assert envelope["first_meaningful_diagnostic"] == (
         "UNKNOWN: no meaningful failure line found"
     )
+
+
+def test_worker_failure_reason_splits_code_and_redacts_detail():
+    from project_orchestrator.failure_envelope import worker_failure_reason
+
+    assert worker_failure_reason("STDLIB_GATE: NON_STDLIB_IMPORT: numpy")[0] == "STDLIB_GATE"
+    code, detail = worker_failure_reason(r"see C:\Users\bob\f.py password=hunter2")
+    assert code == "UNCLASSIFIED" and "bob" not in detail and "hunter2" not in detail
+    assert worker_failure_reason(None) == ("", "")
+    assert len(worker_failure_reason("A_B_C " + "x" * 999)[1]) <= 200

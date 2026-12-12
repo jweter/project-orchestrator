@@ -83,3 +83,22 @@ def build_failure_envelope(
         "environment_identity": environment_identity,
         "retryability": retryability_for(classification),
     }
+
+
+_CODE = re.compile(r"^[A-Z][A-Z0-9_]{2,63}")
+
+
+def worker_failure_reason(summary: object, limit: int = 200) -> tuple[str, str]:
+    """Split a worker handback summary into a stable code and a redacted detail.
+
+    The code is the leading UPPER_SNAKE token (``SLICE_TESTS_FAILED`` or
+    ``STDLIB_GATE`` from ``STDLIB_GATE: NON_STDLIB_IMPORT: numpy``); anything
+    else is ``UNCLASSIFIED``. The detail is path- and secret-redacted and
+    bounded, so it is safe to put in an inbox or a diagnostics report.
+    """
+    text = summary if isinstance(summary, str) else ""
+    if not text.strip():
+        return "", ""
+    match = _CODE.match(text.strip())
+    code = match.group(0) if match else "UNCLASSIFIED"
+    return code, sanitize_diagnostic(text, limit)

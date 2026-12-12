@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import mcp_coordination
+from .failure_envelope import worker_failure_reason
 from . import iron_god_structured_handoff as structured_handoff
 from . import mcp_coordination_accountability as accountability
 from .state_io import atomic_json
@@ -86,9 +87,16 @@ def _lane_event(source: str, path: Path) -> dict[str, str] | None:
     repo = _safe(source_data.get("repository"), _REPO)
     packet = _safe(source_data.get("packet_id"), _TOKEN)
     worker = _safe(source_data.get("worker_status"), _TOKEN)
-    # Do not expose arbitrary report data, grant tokens, paths or secrets.
-    return {"source": source, "status": status, "repository": repo,
-            "packet_id": packet, "worker_status": worker}
+    event = {"source": source, "status": status, "repository": repo,
+             "packet_id": packet, "worker_status": worker}
+    # Say WHY a worker failed. Only the redacted, bounded summary is exposed;
+    # grant tokens, paths, secrets and other report data are still never forwarded.
+    if worker and worker != "PASS":
+        code, detail = worker_failure_reason(source_data.get("worker_summary"))
+        if code:
+            event["failure_code"] = code
+            event["failure_detail"] = detail
+    return event
 
 
 def _publication_events(path: Path, *, after_packet: str = "") -> tuple[list[dict[str, str]], str]:

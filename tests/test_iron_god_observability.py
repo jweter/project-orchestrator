@@ -552,3 +552,11 @@ def test_unrecognized_insert_suppressor_trigger_is_rejected(tmp_path):
         obs.record_supervisor_pass(tmp_path, now=now)
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT * FROM development_events").fetchall() == original
+
+
+def test_diagnostics_expose_product_failure_code_and_detail(tmp_path):
+    now = datetime.now(UTC)
+    _state(tmp_path, now)
+    product = obs.snapshot(tmp_path, now=now)["lanes"]["product"]
+    assert product["failure_code"] == "UNCLASSIFIED"
+    assert product["failure_detail"] == "canonical preflight failed"
