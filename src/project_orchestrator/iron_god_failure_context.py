@@ -94,6 +94,12 @@ def observe(lane_root: Path, row: Mapping[str, Any]) -> dict:
     prompts or test names. No writes, model invocation or schema migration.
     """
     category = engineering_failure_category(row.get("outcome"))
+    legacy_web = (
+        row.get("repository") == "jweter/knowledge-engine-web"
+        and row.get("outcome") == "FAIL: SLICE_TESTS_FAILED"
+    )
+    if legacy_web:
+        category = "LEGACY_WEB_TEST_FAILURE"
     if not category:
         return {"status": "NOT_APPLICABLE", "retry_authorized": False}
     pid = row.get("packet_id")
@@ -116,7 +122,24 @@ def observe(lane_root: Path, row: Mapping[str, Any]) -> dict:
                 or not isinstance(handback.get("summary"), str)
                 or f"FAIL: {handback['summary']}" != row["outcome"]):
             raise ValueError("FAILURE_ATTEMPT_BINDING_MISMATCH")
-        stage, symptom = _symptom(category, handback)
+        if legacy_web:
+            checks = handback.get("verification")
+            check = checks[0] if isinstance(checks, list) and len(checks) == 1 else None
+            output = check.get("output_tail") if isinstance(check, dict) else None
+            command = check.get("command") if isinstance(check, dict) else None
+            if not (
+                head == base and isinstance(check, dict) and check.get("ok") is False
+                and type(check.get("returncode")) is int and check["returncode"] == 4
+                and isinstance(command, str) and command.startswith("python -m pytest ")
+                and isinstance(output, str) and "ImportError while loading conftest" in output
+                and "ModuleNotFoundError: No module named 'playwright'" in output
+            ):
+                return {"status": "NOT_APPLICABLE", "retry_authorized": False}
+            category = "LEGACY_TEST_ENVIRONMENT_UNUSABLE"
+            stage = "PYTEST_INITIALIZATION"
+            symptom = {"code": "CONFTEST_MISSING_PLAYWRIGHT", "exit_code": 4}
+        else:
+            stage, symptom = _symptom(category, handback)
         if category == "INVALID_ADMITTED_PLAN" and (head != base or handback.get("changed_paths") != []):
             raise ValueError("FAILURE_PREBUILD_IDENTITY_MISMATCH")
         symptom_digest = (_digest(_canonical([repo, stage, category, symptom]))
