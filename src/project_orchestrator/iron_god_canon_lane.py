@@ -563,7 +563,8 @@ def harvest(lane: Lane, policy: dict[str, Any], ledger: dict[str, Any], active: 
     if current["packets"][packet_id]["state"] == "DISPATCHED":
         current = transition_packet(current, packet_id, state="IMPLEMENTING")
     current = record_worker_result(current, packet_id, handback)
-    outcome: dict[str, Any] = {"packet_id": packet_id, "worker_status": handback["status"],
+    outcome: dict[str, Any] = {"packet_id": packet_id, "repository": packet["repository"],
+                               "worker_status": handback["status"],
                                "worker_summary": handback.get("summary"), "head_sha": handback["head_sha"]}
     if handback["status"] == "PASS":
         head = handback["head_sha"]
