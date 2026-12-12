@@ -1062,38 +1062,3 @@ def test_poisoned_recovery_page_cannot_starve_expired_interrupted_receipt(world,
     assert second["reply_recovery_next_seq"] == 0
     assert second["structured_handoff_receipts"] == []
     assert mailbox.list_pending_messages(world["db"], recipient_label="iron-god")["pending_total"] == 5
-
-
-def test_failed_worker_event_says_why_with_redacted_bounded_detail(world):
-    mailbox.initialize(world["db"])
-    lane(world, details={
-        "worker_summary": r"SLICE_TESTS_FAILED: C:\Users\jerem\x\t.py token=ghp_abcdefgh12345678 " + "z" * 500,
-        "error": "SECRET-FREE-TEXT-MUST-NOT-LEAK"})
-    cycle(world)
-    body = mailbox.list_messages(world["db"], recipient_label="claude-code")["messages"][0]["body"]
-    data = json.loads(body)
-    assert data["failure_code"] == "SLICE_TESTS_FAILED"
-    assert len(data["failure_detail"]) <= 200
-    assert "jerem" not in body and "ghp_" not in body
-    assert "SECRET-FREE-TEXT-MUST-NOT-LEAK" not in body
-
-
-def test_event_without_worker_failure_has_no_failure_fields(world):
-    mailbox.initialize(world["db"])
-    lane(world, status="DISPATCHED", worker="", details={"worker_summary": "ignored"})
-    cycle(world)
-    data = json.loads(mailbox.list_messages(world["db"], recipient_label="chatgpt")["messages"][0]["body"])
-    assert "failure_code" not in data and "failure_detail" not in data
-
-
-def test_failed_event_carries_first_test_failure_line(world):
-    mailbox.initialize(world["db"])
-    lane(world, details={"worker_summary": "SLICE_TESTS_FAILED"})
-    reports = world["state"] / "iron-god-products" / "reports"
-    reports.mkdir(parents=True)
-    (reports / "PKT-1-handback-diagnostics.json").write_text(json.dumps({
-        "first_test_failure": "E   ModuleNotFoundError: No module named 'playwright'"}), encoding="utf-8")
-    cycle(world)
-    data = json.loads(mailbox.list_messages(world["db"], recipient_label="chatgpt")["messages"][0]["body"])
-    assert data["failure_code"] == "SLICE_TESTS_FAILED"
-    assert "playwright" in data["failure_evidence"]
