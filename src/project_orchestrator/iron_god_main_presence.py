@@ -1,0 +1,67 @@
+"""Detect a backlog slice whose deliverable is already on the repository's main.
+
+The product lane keeps retrying (and failing, and exhausting attempts on) slices
+whose module was meanwhile merged by hand. A measured sample of the live backlog
+found most exhausted slices already had their implementation file on main.
+Attempts spent there are pure waste and the report reads as "failed" when the
+work exists.
+
+This module is a pure decision: given a slice request and a way to ask "does this
+path exist at the repository head", say whether the slice is superseded. It reads
+nothing itself, so the lane supplies the head tree and the decision is testable.
+It is deliberately conservative: a slice counts as present only when every
+concrete implementation path exists AND at least one concrete test path exists.
+It never marks work complete; it explains an exclusion so the engine can rotate.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from typing import Any
+
+REASON = "IMPLEMENTATION_ALREADY_ON_MAIN"
+_GLOB = ("*", "?", "[")
+
+
+def _concrete(path: object) -> str | None:
+    if not isinstance(path, str):
+        return None
+    text = path.strip().replace("\\", "/")
+    if not text or text.startswith(("/", "../")) or ".." in text.split("/"):
+        return None
+    if any(ch in text for ch in _GLOB):
+        return None
+    return text
+
+
+def _is_test(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return path.startswith("tests/") or "/tests/" in path or name.startswith("test_")
+
+
+def _is_doc(path: str) -> bool:
+    return path.startswith("docs/") or path.lower().endswith((".md", ".rst", ".txt"))
+
+
+def already_on_main(
+    request: Mapping[str, Any], exists_at_head: Callable[[str], bool],
+) -> tuple[str, str] | None:
+    """Return ``(REASON, detail)`` when the slice's files are already at head, else None."""
+    implementation: list[str] = []
+    tests: list[str] = []
+    for raw in request.get("allowed_paths") or []:
+        path = _concrete(raw)
+        if path is None or _is_doc(path):
+            continue
+        (tests if _is_test(path) else implementation).append(path)
+    if not implementation or not tests:
+        return None
+    try:
+        if not all(exists_at_head(p) for p in implementation):
+            return None
+        present_tests = [p for p in tests if exists_at_head(p)]
+    except Exception:  # an unreadable tree is "unknown", never "present"
+        return None
+    if not present_tests:
+        return None
+    return REASON, f"{', '.join(implementation)} and {present_tests[0]} already exist at repository head"
