@@ -115,3 +115,13 @@ def test_lane_step_annotates_from_the_fetched_tree_and_survives_a_failed_fetch(t
 
     kept = lane_mod.annotate_main_presence(lane, [item], state, broken, max_level=1)
     assert kept == [item]
+
+
+def test_level_one_test_path_in_top_level_tests_counts_as_the_deliverable_test():
+    item = _spent_item(build={"module_path": IMPL}, tests=[TEST])
+    assert presence.deliverable_request(item) == {"allowed_paths": [IMPL, TEST]}
+    state = _state()
+    out = presence.annotate_failed_slices([item], state, {"repo": frozenset({IMPL, TEST})}, max_level=1)
+    assert backlog.exclusion(out[0], state, items=out, done=set(), max_level=1)[0] == backlog.MAIN_PRESENCE
+    # a higher-level slice's `tests` list is not the canonical destination
+    assert presence.deliverable_request({**item, "level": 2}) == {"allowed_paths": [IMPL]}

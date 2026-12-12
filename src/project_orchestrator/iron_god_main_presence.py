@@ -73,6 +73,9 @@ def deliverable_request(item: Mapping[str, Any]) -> dict[str, list[str]]:
     for spec in (item.get("build"), item.get("direct")):
         if isinstance(spec, Mapping):
             paths += [str(spec[key]) for key in ("module_path", "test_path") if spec.get(key)]
+    tests = item.get("tests")
+    if item.get("level") == 1 and isinstance(tests, list):  # canonical level-one test destination (worker plan)
+        paths += [path for path in tests if isinstance(path, str)]
     return {"allowed_paths": paths}
 
 
