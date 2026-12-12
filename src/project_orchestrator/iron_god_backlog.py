@@ -245,6 +245,18 @@ def _record_item_unlocked(lane_root: Path, item_id: str, *, packet_id: str, outc
             row["terminal_outcome_conflict"] = True
             atomic_json(state_path(lane_root), state)
         return row
+    # A known historical packet cannot change the current outcome or refund
+    # a newer packet's attempt. Reconciliation of historical evidence needs
+    # its own verified transaction, not a delayed worker status.
+    if packet_id in row["packets"]:
+        if row["packets"][-1] != packet_id and (
+            outcome == "DISPATCHED" or outcome.startswith("ENVIRONMENT_FAILURE")
+        ):
+            return row
+        if outcome == "DISPATCHED" and row.get("outcome") not in {
+            "DISPATCHED", ENGINEERING_RECOVERY_RESERVED
+        }:
+            return row
     # A replayed pre-build outage cannot extend its cooldown, change its
     # diagnostic, or overwrite a newer packet's outcome.
     if (outcome == LOCAL_OLLAMA_REFUSAL or outcome.startswith(CORE_DEPENDENCY_BLOCK)) and packet_id in row["packets"]:
