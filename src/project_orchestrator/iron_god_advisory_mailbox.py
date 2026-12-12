@@ -123,7 +123,10 @@ def _failure_projection(source_data: Mapping[str, Any], lane_path: Path, *, sour
     checks = handback.get("verification")
     if not isinstance(checks, list) or not checks:
         return result
-    check = checks[-1]
+    # Canon runs the whole verification sequence even after a failure.
+    # Product's final targeted check can supersede an earlier repaired failure.
+    check = (next((row for row in checks if isinstance(row, dict) and row.get("ok") is False), None)
+             if source == "canon" else checks[-1])
     if not isinstance(check, dict) or check.get("ok") is not False:
         return result
     command = check.get("command")
