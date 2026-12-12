@@ -96,9 +96,9 @@ def _failure_projection(source_data: Mapping[str, Any], lane_path: Path) -> dict
         elif summary == "canonical preflight failed":
             code = "CANONICAL_PREFLIGHT_FAILED"
     if source_data.get("verification_passed") is False:
-        code = "SUPERVISOR_RECHECK_FAILED"
+        return {"failure_code": "SUPERVISOR_RECHECK_FAILED", "failure_evidence": "LANE_STATUS_ONLY"}
     result = {"failure_code": code, "failure_evidence": "LANE_STATUS_ONLY"}
-    packet = _safe(source_data.get("packet_id"), _PACKET)
+    packet = _safe(source_data.get("packet_id"), re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$"))
     repo = _safe(source_data.get("repository"), _REPO)
     head = _safe(source_data.get("head_sha"), _SHA)
     if not packet or not repo or not head:
