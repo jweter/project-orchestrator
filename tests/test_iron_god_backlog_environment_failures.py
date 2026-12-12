@@ -1,5 +1,6 @@
 """An owner takeover (ENVIRONMENT_FAILURE) must not spend an item's build attempts."""
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from project_orchestrator import iron_god_backlog as backlog
@@ -126,3 +127,38 @@ def test_late_dispatch_cannot_undo_current_environment_refund(tmp_path: Path) ->
     assert current["outcome"] == "DISPATCHED"
     assert current["attempts"] == 1
     assert current["environment_packets"] == ["p1"]
+
+
+def test_unusable_environment_cooldown_rotates_to_other_work(tmp_path):
+    item = {"id": "KEC-1", "repository": "repo", "status": "approved",
+            "assignee": backlog.AGENT_ID, "level": 1, "depends_on": []}
+    other = {**item, "id": "KEC-2"}
+    items = [item, other]
+    _record(tmp_path, "p1", "DISPATCHED")
+    _record(tmp_path, "p1", UNUSABLE)
+    state = backlog.load_state(tmp_path)
+    assert backlog.exclusion(item, state, items=items, done=set(), max_level=1)[0] == (
+        "WAITING_FOR_TEST_ENVIRONMENT")
+    assert backlog.next_item(items, state, "repo", max_level=1) == other
+    row = state["items"]["KEC-1"]
+    row["updated_at_utc"] = (datetime.now(UTC) - timedelta(
+        seconds=backlog.TEST_ENVIRONMENT_RETRY_COOLDOWN_SECONDS + 1)).isoformat()
+    assert backlog.exclusion(item, state, items=items, done=set(), max_level=1) is None
+    row["updated_at_utc"] = "invalid"
+    assert backlog.exclusion(item, state, items=items, done=set(), max_level=1)[0] == (
+        "TEST_ENVIRONMENT_OUTAGE_TIME_UNVERIFIED")
+    row["updated_at_utc"] = "2026-12-12T10:00:00"
+    assert backlog.exclusion(item, state, items=items, done=set(), max_level=1)[0] == (
+        "TEST_ENVIRONMENT_OUTAGE_TIME_UNVERIFIED")
+
+
+def test_replayed_test_environment_failure_does_not_extend_deadline(tmp_path):
+    _record(tmp_path, "p1", "DISPATCHED")
+    _record(tmp_path, "p1", UNUSABLE)
+    state = backlog.load_state(tmp_path)
+    row = state["items"]["KEC-1"]
+    row["updated_at_utc"] = "2026-01-01T00:00:00+00:00"
+    backlog.atomic_json(backlog.state_path(tmp_path), state)
+    assert _record(tmp_path, "p1", UNUSABLE) == row
+    assert _record(tmp_path, "p1", UNUSABLE + " additional diagnostic") == row
+    assert backlog.load_state(tmp_path)["items"]["KEC-1"] == row

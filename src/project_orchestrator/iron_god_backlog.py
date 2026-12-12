@@ -71,6 +71,8 @@ CORE_DEPENDENCY_RETRY_COOLDOWN_SECONDS = 300  # let dependency provisioning/reco
 # dependency that is not installed). The model's code was never judged, so the packet is refunded like other environment
 # faults (same bound). Emitted by scripts/iron_god_product_worker.py.
 TEST_ENVIRONMENT_UNUSABLE = "SLICE_TEST_ENVIRONMENT_UNUSABLE:"
+TEST_ENVIRONMENT_BLOCK = "ENVIRONMENT_FAILURE: " + TEST_ENVIRONMENT_UNUSABLE
+TEST_ENVIRONMENT_RETRY_COOLDOWN_SECONDS = 300
 MAX_TEXT = 1100  # Canon bounds handoff text at 1200 characters; the packet adds an id prefix
 BUILDABLE_LEVELS = {1, 2}  # the levels the local product worker can build (measured)
 DIRECT_ATTEMPTS = 1  # measured: a repeated directed edit re-emits the same answer; a failure goes back to planning
@@ -271,6 +273,12 @@ def _record_item_unlocked(lane_root: Path, item_id: str, *, packet_id: str, outc
         # handback cannot replace another result for the same packet.
         if outcome.startswith(CORE_DEPENDENCY_BLOCK) and previous != "DISPATCHED":
             return row
+    # A repeated handback for the same test-environment outage is not a new
+    # observation and must not slide the retry deadline indefinitely.
+    if (outcome.startswith(TEST_ENVIRONMENT_BLOCK) and packet_id in row["packets"]
+            and str(row.get("outcome", "")).startswith(TEST_ENVIRONMENT_BLOCK)
+            and packet_id in row.get("environment_packets", [])):
+        return row
     # Capture only the latest legacy outcome before changing the packet list.
     # Once migrated, explicit evidence is authoritative even when empty.
     if "engineering_failure_packets" not in row:
@@ -659,6 +667,16 @@ def exclusion(item: dict[str, Any], state: dict[str, Any], *, items: list[dict[s
             reason = "WAITING_FOR_CORE_DEPENDENCY" if dependency else "WAITING_FOR_LOCAL_OLLAMA"
             detail = "Core fixture dependency blocked" if dependency else "Local Ollama refused the connection"
             return reason, f"{detail}; retry after {retry_at.isoformat()}"
+    if outcome.startswith(TEST_ENVIRONMENT_BLOCK):
+        try:
+            observed = datetime.fromisoformat(str(row["updated_at_utc"]).replace("Z", "+00:00"))
+            if observed.tzinfo is None:
+                raise ValueError("timestamp has no UTC offset")
+        except (KeyError, TypeError, ValueError):
+            return "TEST_ENVIRONMENT_OUTAGE_TIME_UNVERIFIED", "Cannot establish safe retry time"
+        retry_at = observed + timedelta(seconds=TEST_ENVIRONMENT_RETRY_COOLDOWN_SECONDS)
+        if datetime.now(UTC) < retry_at:
+            return "WAITING_FOR_TEST_ENVIRONMENT", f"Test environment unavailable; retry after {retry_at.isoformat()}"
     if row.get("outcome") not in IN_FLIGHT and lineage_capped(state, item["id"]):
         return "NEEDS_DIFFERENT_CAPABILITY", f"{lineage_test_failures(state, item['id'])} slice-test failures across {lineage_base(item['id'])}"
     if repeated_failed_source(row):
