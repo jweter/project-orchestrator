@@ -1084,3 +1084,16 @@ def test_event_without_worker_failure_has_no_failure_fields(world):
     cycle(world)
     data = json.loads(mailbox.list_messages(world["db"], recipient_label="chatgpt")["messages"][0]["body"])
     assert "failure_code" not in data and "failure_detail" not in data
+
+
+def test_failed_event_carries_first_test_failure_line(world):
+    mailbox.initialize(world["db"])
+    lane(world, details={"worker_summary": "SLICE_TESTS_FAILED"})
+    reports = world["state"] / "iron-god-products" / "reports"
+    reports.mkdir(parents=True)
+    (reports / "PKT-1-handback-diagnostics.json").write_text(json.dumps({
+        "first_test_failure": "E   ModuleNotFoundError: No module named 'playwright'"}), encoding="utf-8")
+    cycle(world)
+    data = json.loads(mailbox.list_messages(world["db"], recipient_label="chatgpt")["messages"][0]["body"])
+    assert data["failure_code"] == "SLICE_TESTS_FAILED"
+    assert "playwright" in data["failure_evidence"]

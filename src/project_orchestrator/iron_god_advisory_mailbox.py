@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import mcp_coordination
-from .failure_envelope import worker_failure_reason
+from .failure_envelope import packet_failure_evidence, worker_failure_reason
 from . import iron_god_structured_handoff as structured_handoff
 from . import mcp_coordination_accountability as accountability
 from .state_io import atomic_json
@@ -96,6 +96,9 @@ def _lane_event(source: str, path: Path) -> dict[str, str] | None:
         if code:
             event["failure_code"] = code
             event["failure_detail"] = detail
+            evidence = packet_failure_evidence(path.parent, packet)
+            if evidence:
+                event["failure_evidence"] = evidence
     return event
 
 

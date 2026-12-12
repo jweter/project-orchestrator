@@ -560,3 +560,19 @@ def test_diagnostics_expose_product_failure_code_and_detail(tmp_path):
     product = obs.snapshot(tmp_path, now=now)["lanes"]["product"]
     assert product["failure_code"] == "UNCLASSIFIED"
     assert product["failure_detail"] == "canonical preflight failed"
+
+
+def test_diagnostics_name_first_test_failure_from_packet_report(tmp_path):
+    now = datetime.now(UTC)
+    _state(tmp_path, now)
+    reports = tmp_path / "iron-god-products" / "reports"
+    reports.mkdir(parents=True)
+    failure = chr(10).join([
+        "ImportError while loading conftest",
+        "tests/conftest.py:22: in <module>",
+        "E   ModuleNotFoundError: No module named 'playwright'",
+    ])
+    (reports / "PRODUCT-TEST1-handback-diagnostics.json").write_text(
+        json.dumps({"first_test_failure": failure}), encoding="utf-8")
+    product = obs.snapshot(tmp_path, now=now)["lanes"]["product"]
+    assert product["failure_evidence"] == "E ModuleNotFoundError: No module named 'playwright'"
