@@ -88,3 +88,30 @@ def test_worker_failure_reason_splits_code_and_redacts_detail():
     assert code == "UNCLASSIFIED" and "bob" not in detail and "hunter2" not in detail
     assert worker_failure_reason(None) == ("", "")
     assert len(worker_failure_reason("A_B_C " + "x" * 999)[1]) <= 200
+
+
+def test_worker_failure_reason_redacts_bare_provider_tokens():
+    from project_orchestrator.failure_envelope import worker_failure_reason
+
+    bare = [
+        "FAILED: Authorization: Bearer ghp_abcdefghijklmnopqrstuvwxyz1234567890",
+        "FAILED: ghp_abcdefghijklmnopqrstuvwxyz1234567890",
+        "FAILED: github_pat_11ABCDEFG0abcdefghijklmnop_qrstuvwxyz0123456789",
+        "FAILED: gho_abcdefghijklmnopqrstuvwxyz1234567890",
+        "FAILED: AKIAABCDEFGHIJKLMNOP",
+        "FAILED: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk",
+        "FAILED: " + "A1b2C3d4" * 6,
+    ]
+    for text in bare:
+        code, detail = worker_failure_reason(text)
+        assert code == "FAILED"
+        secret = text.split(": ", 1)[1].split()[-1]
+        assert secret not in detail, text
+        assert "<REDACTED>" in detail
+
+
+def test_worker_failure_reason_keeps_git_object_ids():
+    from project_orchestrator.failure_envelope import worker_failure_reason
+
+    sha = "0e960d55c34c0007f240192a41a21c0727433b42"
+    assert sha in worker_failure_reason("HEAD_MISMATCH: " + sha)[1]

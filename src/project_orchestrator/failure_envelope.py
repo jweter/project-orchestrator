@@ -9,8 +9,13 @@ from typing import Any
 from .repair import SAFE_CLASSES, fingerprint_failure
 
 _SECRET_PATTERNS = (
-    re.compile(r"(?i)\b(?:ghp|github_pat|sk-proj|sk)-[A-Za-z0-9_\-]{8,}\b"),
+    re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=\-]{8,}"),
+    re.compile(r"(?i)\b(?:ghp|gho|ghu|ghs|ghr|github_pat|sk-proj|sk)[-_][A-Za-z0-9_\-]{8,}\b"),
+    re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{12,}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}(?:\.[A-Za-z0-9_\-]*)?"),
     re.compile(r"(?i)\b(?:token|password|secret|api[_-]?key)\s*[=:]\s*[^\s]+"),
+    # Long opaque strings that are not plain git object ids (all-hex 40/64).
+    re.compile(r"\b(?![0-9a-f]{40}\b|[0-9a-f]{64}\b)[A-Za-z0-9+/_\-]{40,}={0,2}(?![A-Za-z0-9])"),
 )
 _USER_PATHS = (
     re.compile(r"(?i)\b[A-Z]:\\Users\\[^\\\s]+"),
