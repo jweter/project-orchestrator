@@ -232,6 +232,12 @@ def test_forbidden_path_change_is_refused_by_the_worker_and_blocked(engine):
     blocked = step(engine, runner)
     assert blocked["worker_status"] == "REVIEW_REQUIRED" and blocked["status"] == "BLOCKED"
     assert "CHANGES_OUTSIDE_ALLOWED_PATHS" in blocked["worker_summary"]
+    from project_orchestrator.iron_god_advisory_mailbox import _lane_event
+
+    event = _lane_event("canon", lane_mod.Lane(engine.state).root / "lane-status.json")
+    assert event["repository"] == blocked["repository"] == "jweter/project-orchestrator"
+    assert event["failure_evidence"] == "MATCHED_HANDBACK"
+    assert event["failure_code"] == "CHANGES_OUTSIDE_ALLOWED_PATHS"
 
 
 def test_the_temp_root_is_applied_before_this_lane_can_start_a_worker_and_only_with_authority(engine, monkeypatch):
