@@ -85,7 +85,7 @@ _BLOCKED_STATES = frozenset({
 })
 
 
-def _failure_projection(source_data: Mapping[str, Any], lane_path: Path) -> dict[str, str]:
+def _failure_projection(source_data: Mapping[str, Any], lane_path: Path, *, source: str) -> dict[str, str]:
     """Bounded diagnostic codes only; never publish raw worker text or paths."""
     summary = source_data.get("worker_summary")
     code = "UNCLASSIFIED"
@@ -93,6 +93,8 @@ def _failure_projection(source_data: Mapping[str, Any], lane_path: Path) -> dict
         prefix = summary.split(":", 1)[0]
         if prefix in _FAILURE_CODES:
             code = prefix
+        elif summary == "worker verification failed":
+            code = "CANON_WORKER_VERIFICATION_FAILED"
         elif summary == "canonical preflight failed":
             code = "CANONICAL_PREFLIGHT_FAILED"
     if source_data.get("verification_passed") is False:
@@ -112,7 +114,8 @@ def _failure_projection(source_data: Mapping[str, Any], lane_path: Path) -> dict
         handback = json.loads(handback_path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         return result
-    if (not isinstance(handback, dict) or handback.get("packet_id") != packet
+    identity_field = "probe_id" if source == "canon" else "packet_id"
+    if (not isinstance(handback, dict) or handback.get(identity_field) != packet
             or handback.get("repository") != repo or handback.get("head_sha") != head
             or handback.get("status") != source_data.get("worker_status")):
         return result
@@ -164,7 +167,7 @@ def _lane_event(source: str, path: Path) -> dict[str, str] | None:
     event = {"source": source, "status": status, "repository": repo,
              "packet_id": packet, "worker_status": worker}
     if status in _BLOCKED_STATES:
-        event.update(_failure_projection(source_data, path))
+        event.update(_failure_projection(source_data, path, source=source))
     return event
 
 
