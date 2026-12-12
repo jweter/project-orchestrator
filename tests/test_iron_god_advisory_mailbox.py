@@ -1126,3 +1126,29 @@ def test_admission_blockers_are_announced(world, status):
     assert len(cycle(world)["published"]) == 2
     payload = json.loads(mailbox.list_messages(world["db"], recipient_label="chatgpt")["messages"][0]["body"])
     assert payload["status"] == status
+
+
+def test_canon_failed_pytest_is_not_hidden_by_later_passing_ruff(world):
+    mailbox.initialize(world["db"])
+    head = "a" * 40
+    lane(world, source="canon", repo="jweter/project-orchestrator", details={
+        "worker_summary": "worker verification failed", "head_sha": head,
+    })
+    folder = world["state"] / "iron-god-canon" / "handbacks"
+    folder.mkdir()
+    (folder / "PKT-1.json").write_text(json.dumps({
+        "probe_id": "PKT-1", "repository": "jweter/project-orchestrator",
+        "head_sha": head, "status": "FAIL",
+        "verification": [
+            {"ok": False, "returncode": 1, "command": "python -m pytest -q tests/test_x.py",
+             "output_tail": "assertion failed"},
+            {"ok": True, "returncode": 0, "command": "python -m ruff check tests/test_x.py",
+             "output_tail": "All checks passed!"},
+        ],
+    }), encoding="utf-8")
+    cycle(world)
+    data = json.loads(mailbox.list_messages(world["db"], recipient_label="chatgpt")["messages"][0]["body"])
+    assert data["failure_code"] == "CANON_WORKER_VERIFICATION_FAILED"
+    assert data["failure_evidence"] == "MATCHED_HANDBACK"
+    assert data["failed_stage"] == "PYTEST"
+    assert data["exit_code"] == "1"
