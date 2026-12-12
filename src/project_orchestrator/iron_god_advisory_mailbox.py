@@ -28,7 +28,8 @@ _LANE_STATUSES = frozenset({
     "PUBLISH_PENDING", "AWAITING_CI", "ACCEPTED_LOCAL", "MERGED", "FAILED",
     "IDLE_NO_APPROVED_BACKLOG_ITEM", "IDLE_NO_READY_SLICE",
     "ORPHANED_PRODUCT_WORKER_OWNERSHIP", "ACTIVE_WORKER_STATE_UNVERIFIED",
-    "WORKER_LAUNCH_UNCONFIRMED",
+    "WORKER_LAUNCH_UNCONFIRMED", "WAITING_FOR_MEMORY", "WAITING_FOR_CALIBRATION",
+    "WAITING_FOR_RESOURCES", "WAITING_FOR_RUNTIME_LEASE", "PARKED",
 })
 # The lane adapter reads only a few fields from canonical state files. It
 # NEVER forwards their arbitrary free-text error/details into assistant inboxes.
@@ -71,6 +72,79 @@ def _mailbox_path(state_root: Path, local_appdata: str | None) -> Path | None:
     return base / "ExponentialEngine" / "mailbox" / "coordination.sqlite"
 
 
+
+_FAILURE_CODES = frozenset({
+    "SLICE_TESTS_FAILED", "SLICE_TEST_ENVIRONMENT_UNUSABLE",
+    "WORKER_EXITED_WITHOUT_HANDBACK", "EXECUTION_AUTHORITY_DENIED_BEFORE_START",
+    "EXECUTION_AUTHORITY_REVOKED_DURING_SLICE_CHECKS",
+    "PLAN_REJECTED", "BACKLOG_SLICE_INVALID", "PLAN_ALREADY_ATTEMPTED",
+    "CHANGES_OUTSIDE_ALLOWED_PATHS", "SUPERVISOR_RECHECK_FAILED",
+})
+_BLOCKED_STATES = frozenset({
+    "BLOCKED", "FAILED", "REPAIR_PENDING", "PARKED",
+})
+
+
+def _failure_projection(source_data: Mapping[str, Any], lane_path: Path) -> dict[str, str]:
+    """Bounded diagnostic codes only; never publish raw worker text or paths."""
+    summary = source_data.get("worker_summary")
+    code = "UNCLASSIFIED"
+    if isinstance(summary, str):
+        prefix = summary.split(":", 1)[0]
+        if prefix in _FAILURE_CODES:
+            code = prefix
+        elif summary == "canonical preflight failed":
+            code = "CANONICAL_PREFLIGHT_FAILED"
+    if source_data.get("verification_passed") is False:
+        code = "SUPERVISOR_RECHECK_FAILED"
+    result = {"failure_code": code, "failure_evidence": "LANE_STATUS_ONLY"}
+    packet = _safe(source_data.get("packet_id"), _PACKET)
+    repo = _safe(source_data.get("repository"), _REPO)
+    head = _safe(source_data.get("head_sha"), _SHA)
+    if not packet or not repo or not head:
+        return result
+    # Only this exact packet's handback; no worker-supplied path or stale check.
+    # A strict packet regex excludes separators and traversal.
+    handback_path = lane_path.parent / "handbacks" / (packet + ".json")
+    try:
+        if not handback_path.is_file() or handback_path.stat().st_size > 128_000:
+            return result
+        handback = json.loads(handback_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return result
+    if (not isinstance(handback, dict) or handback.get("packet_id") != packet
+            or handback.get("repository") != repo or handback.get("head_sha") != head
+            or handback.get("status") != source_data.get("worker_status")):
+        return result
+    result["failure_evidence"] = "MATCHED_HANDBACK"
+    checks = handback.get("verification")
+    if not isinstance(checks, list) or not checks:
+        return result
+    check = checks[-1]
+    if not isinstance(check, dict) or check.get("ok") is not False:
+        return result
+    command = check.get("command")
+    output = check.get("output_tail")
+    if not isinstance(command, str) or not isinstance(output, str):
+        return result
+    if command.startswith("python -m pytest "):
+        result["failed_stage"] = "PYTEST"
+        if "ImportError while loading conftest" in output:
+            result["failure_code"] = "PYTEST_CONFTEST_IMPORT_FAILURE"
+            if repo == "jweter/knowledge-engine-web" and "ModuleNotFoundError: No module named 'playwright'" in output:
+                result["missing_dependency"] = "playwright"
+    elif command.startswith("python -m mypy "):
+        result["failed_stage"] = "MYPY"
+    elif command.startswith("python -m ruff "):
+        result["failed_stage"] = "RUFF"
+    returncode = check.get("returncode")
+    if type(returncode) is int and -255 <= returncode <= 255:
+        result["exit_code"] = str(returncode)
+    elif returncode is None and output == "TIMEOUT":
+        result["failure_code"] = "CHECK_TIMEOUT"
+    return result
+
+
 def _lane_event(source: str, path: Path) -> dict[str, str] | None:
     try:
         if not path.is_file() or path.stat().st_size > 128_000:
@@ -87,8 +161,11 @@ def _lane_event(source: str, path: Path) -> dict[str, str] | None:
     packet = _safe(source_data.get("packet_id"), _TOKEN)
     worker = _safe(source_data.get("worker_status"), _TOKEN)
     # Do not expose arbitrary report data, grant tokens, paths or secrets.
-    return {"source": source, "status": status, "repository": repo,
-            "packet_id": packet, "worker_status": worker}
+    event = {"source": source, "status": status, "repository": repo,
+             "packet_id": packet, "worker_status": worker}
+    if status in _BLOCKED_STATES:
+        event.update(_failure_projection(source_data, path))
+    return event
 
 
 def _publication_events(path: Path, *, after_packet: str = "") -> tuple[list[dict[str, str]], str]:
