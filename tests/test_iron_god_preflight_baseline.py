@@ -159,3 +159,15 @@ def test_missing_or_reordered_prior_native_gate_cannot_be_excused(tmp_path: Path
         ],
     }), encoding="utf-8")
     assert run(repo, fake)["verdict"] == "PRIOR_GATES_UNVERIFIED"
+
+
+def test_later_pytest_safety_gate_cannot_be_excused(tmp_path: Path, monkeypatch) -> None:
+    safety = {"id": "exact_head_fence", "argv": PYTEST}
+    monkeypatch.setitem(globals(), "CHECKS", [*CHECKS[:2], safety, *CHECKS[2:]])
+    repo = make_repo(tmp_path)
+    fake = Fake(tmp_path, ("tests/a.py::known",), ("tests/a.py::known",))
+    result = run(repo, fake)
+    assert not result["ok"]
+    assert result["checks"][-1]["id"] == "exact_head_fence"
+    assert result["checks"][-1]["baseline"] == "UNEXCUSABLE_FAILURE"
+    assert sum(cwd == fake.base_dir for _, cwd in fake.calls) == 1
