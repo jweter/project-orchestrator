@@ -117,6 +117,9 @@ def continue_preflight(worktree: Path, base: Path, run: Runner, *, clean: Callab
             code, _ = run(list(check["argv"]), worktree, int(check.get("timeout_seconds", 3600)))
             if code == 0:
                 verdict = {"id": check.get("id"), "baseline": "PASSED", "ok": True}
+            elif check.get("id") in UNEXCUSABLE_IDS:
+                verdict = {"id": check.get("id"), "baseline": "UNEXCUSABLE_FAILURE",
+                           "ok": False, "returncode": code}
             elif is_pytest(list(check["argv"])):
                 verdict = judge_pytest(check, worktree, base, run)
             else:
