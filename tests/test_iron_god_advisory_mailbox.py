@@ -1062,3 +1062,67 @@ def test_poisoned_recovery_page_cannot_starve_expired_interrupted_receipt(world,
     assert second["reply_recovery_next_seq"] == 0
     assert second["structured_handoff_receipts"] == []
     assert mailbox.list_pending_messages(world["db"], recipient_label="iron-god")["pending_total"] == 5
+
+
+def test_failure_notification_reports_exact_handback_without_raw_output(world):
+    mailbox.initialize(world["db"])
+    head = "a" * 40
+    packet = "PRODUCT-WEB-1"
+    lane(world, packet=packet, repo="jweter/knowledge-engine-web", details={
+        "worker_summary": "SLICE_TESTS_FAILED", "head_sha": head,
+    })
+    folder = world["state"] / "iron-god-products" / "handbacks"
+    folder.mkdir()
+    handback = {
+        "packet_id": packet, "repository": "jweter/knowledge-engine-web",
+        "head_sha": head, "status": "FAIL",
+        "verification": [{"ok": False, "returncode": 4, "command": "python -m pytest -q tests/test_x.py",
+                          "output_tail": "ImportError while loading conftest PRIVATE_PATH\\n"
+                                         "ModuleNotFoundError: No module named 'playwright'"}],
+    }
+    path = folder / (packet + ".json")
+    path.write_text(json.dumps(handback), encoding="utf-8")
+    cycle(world)
+    for recipient in ("chatgpt", "claude-code"):
+        msg = mailbox.list_messages(world["db"], recipient_label=recipient)["messages"][0]
+        payload = json.loads(msg["body"])
+        assert payload["failure_code"] == "PYTEST_CONFTEST_IMPORT_FAILURE"
+        assert payload["failed_stage"] == "PYTEST"
+        assert payload["missing_dependency"] == "playwright"
+        assert payload["exit_code"] == "4"
+        assert payload["failure_evidence"] == "MATCHED_HANDBACK"
+        assert "PRIVATE_PATH" not in msg["body"]
+        assert "tests/test_x.py" not in msg["body"]
+    assert all(row["replayed"] for row in cycle(world)["published"])
+
+
+def test_failure_notification_refuses_mismatched_handback_and_arbitrary_summary(world):
+    mailbox.initialize(world["db"])
+    lane(world, details={"worker_summary": "PRIVATE_SECRET: arbitrary text", "head_sha": "a" * 40})
+    folder = world["state"] / "iron-god-products" / "handbacks"
+    folder.mkdir()
+    (folder / "PKT-1.json").write_text(json.dumps({
+        "packet_id": "PKT-1", "repository": "jweter/knowledge-engine-core",
+        "head_sha": "b" * 40, "status": "FAIL",
+        "verification": [{"ok": False, "returncode": 4, "command": "python -m pytest -q test.py",
+                          "output_tail": "ImportError while loading conftest"}],
+    }), encoding="utf-8")
+    cycle(world)
+    msg = mailbox.list_messages(world["db"], recipient_label="chatgpt")["messages"][0]
+    payload = json.loads(msg["body"])
+    assert payload["failure_code"] == "UNCLASSIFIED"
+    assert payload["failure_evidence"] == "LANE_STATUS_ONLY"
+    assert "failed_stage" not in payload
+    assert "PRIVATE_SECRET" not in msg["body"]
+
+
+@pytest.mark.parametrize("status", [
+    "WAITING_FOR_MEMORY", "WAITING_FOR_CALIBRATION", "WAITING_FOR_RESOURCES",
+    "WAITING_FOR_RUNTIME_LEASE", "PARKED",
+])
+def test_admission_blockers_are_announced(world, status):
+    mailbox.initialize(world["db"])
+    lane(world, status=status)
+    assert len(cycle(world)["published"]) == 2
+    payload = json.loads(mailbox.list_messages(world["db"], recipient_label="chatgpt")["messages"][0]["body"])
+    assert payload["status"] == status
