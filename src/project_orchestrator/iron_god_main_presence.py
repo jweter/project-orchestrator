@@ -65,3 +65,52 @@ def already_on_main(
     if not present_tests:
         return None
     return REASON, f"{', '.join(implementation)} and {present_tests[0]} already exist at repository head"
+
+
+def deliverable_request(item: Mapping[str, Any]) -> dict[str, list[str]]:
+    """The slice's own module and test (its deliverable), not every interface it may touch."""
+    paths: list[str] = []
+    for spec in (item.get("build"), item.get("direct")):
+        if isinstance(spec, Mapping):
+            paths += [str(spec[key]) for key in ("module_path", "test_path") if spec.get(key)]
+    tests = item.get("tests")
+    if item.get("level") == 1 and isinstance(tests, list):  # canonical level-one test destination (worker plan)
+        paths += [path for path in tests if isinstance(path, str)]
+    return {"allowed_paths": paths}
+
+
+def annotate_failed_slices(
+    items: list[dict[str, Any]], state: dict[str, Any], head_files: Mapping[str, frozenset[str] | set[str]],
+    *, max_level: int,
+) -> list[dict[str, Any]]:
+    """Copies of ``items`` where an already spent/failed slice whose deliverable is on main carries ``main_presence``.
+
+    Only an item the scheduler already excludes as failed is touched, so this can never remove work from the
+    queue or add work to it; it makes the reported reason truthful. ``head_files`` maps repository to the file
+    set at its fetched main; a repository missing from it is left alone.
+    """
+    from . import iron_god_backlog as backlog  # local import: backlog does not depend on this module
+
+    done = {item["id"] for item in items if backlog.is_done(item, state)}
+    out: list[dict[str, Any]] = []
+    for item in items:
+        files = head_files.get(item.get("repository"))
+        verdict = (backlog.exclusion(item, state, items=items, done=done, max_level=max_level)
+                   if files is not None else None)
+        found = None
+        if verdict is not None and verdict[0] in backlog.FAILED_REASONS:
+            found = already_on_main(deliverable_request(item), files.__contains__)
+        out.append({**item, "main_presence": {"detail": found[1]}} if found else item)
+    return out
+
+
+def repositories_to_check(
+    items: list[dict[str, Any]], state: dict[str, Any], *, max_level: int,
+) -> set[str]:
+    """Repositories holding at least one spent/failed slice (only those need a fetched main)."""
+    from . import iron_god_backlog as backlog
+
+    done = {item["id"] for item in items if backlog.is_done(item, state)}
+    return {item["repository"] for item in items
+            if (verdict := backlog.exclusion(item, state, items=items, done=done, max_level=max_level)) is not None
+            and verdict[0] in backlog.FAILED_REASONS}
