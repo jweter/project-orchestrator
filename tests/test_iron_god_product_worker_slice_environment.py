@@ -153,3 +153,51 @@ def test_environment_failure_after_model_repair_is_not_a_slice_failure(env, monk
     assert handback["summary"].startswith("SLICE_TEST_ENVIRONMENT_UNUSABLE: ")
     assert "fixture environment disappeared" in handback["verification"][0]["output_tail"]
     assert len(builds) == 2 and len(attempts) == 2
+
+
+@pytest.mark.parametrize("lock_name", ["poetry.lock", "uv.lock"])
+@pytest.mark.parametrize("revoked", [False, True])
+def test_locked_environment_failure_precedes_any_model_work(tmp_path, monkeypatch, lock_name, revoked):
+    from tests.test_iron_god_product_lane import git
+
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    git(worktree, "init", "-q", "-b", "main")
+    git(worktree, "config", "user.name", "Fixture")
+    git(worktree, "config", "user.email", "fixture@example.com")
+    (worktree / lock_name).write_text("# fixture lock\n", encoding="utf-8")
+    git(worktree, "add", ".")
+    git(worktree, "commit", "-qm", "base")
+    base = git(worktree, "rev-parse", "HEAD")
+    packet = {"packet_id": "PRODUCT-LOCK-TEST", "project": "fixture",
+              "repository": "jweter/knowledge-engine-web", "branch": "main",
+              "base_sha": base, "worktree": str(worktree)}
+    allowed = True
+
+    def fail_environment(path, check):
+        nonlocal allowed
+        assert path == worktree
+        check()
+        if revoked:
+            allowed = False
+            check()
+        raise RuntimeError("ENVIRONMENT_INSTALL_FAILED: missing locked dependency")
+
+    def never_model(*_args, **_kwargs):
+        pytest.fail("model work started despite unusable environment")
+
+    monkeypatch.setattr(WORKER, "repository_environment", fail_environment)
+    result = WORKER.execute_product_packet(
+        packet, authority=lambda: allowed, plan=never_model, run_agent=never_model,
+        generate=never_model,
+    )
+    assert result["status"] == "ENVIRONMENT_FAILURE"
+    if revoked:
+        assert result["summary"] == "EXECUTION_AUTHORITY_REVOKED_BEFORE_BUILD"
+        assert result["verification"][0]["authority_revoked"] is True
+    else:
+        assert result["summary"].startswith("SLICE_TEST_ENVIRONMENT_UNUSABLE:")
+        assert result["verification"][0]["environment_unusable"] is True
+        assert "missing locked dependency" in result["verification"][0]["output_tail"]
+    assert result["plan"] is None and result["head_sha"] == base
+    assert git(worktree, "status", "--porcelain") == ""
