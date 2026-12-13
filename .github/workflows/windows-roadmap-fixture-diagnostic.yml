@@ -37,6 +37,7 @@ jobs:
           $root = [IO.Path]::GetPathRoot($env:RUNNER_TEMP)
           $scratch = Join-Path $root 'Users\sample\AppData\Local\Temp\ig-12345678\main'
           Write-Host "Git longpaths: $(git config --get core.longpaths)"
+          New-Item -ItemType Directory -Force (Split-Path -Parent $scratch) | Out-Null
           Write-Host "Scratch length: $($scratch.Length)"
           python -m pytest -q --basetemp "$scratch" tests/test_iron_god_product_lane.py::test_an_empty_backlog_is_refilled_from_the_roadmap_and_the_item_merges_through_the_normal_gates
           exit $LASTEXITCODE
