@@ -600,7 +600,7 @@ def generation_handoff_status(state:Path,*,process_instance_id:str,worker_pool:P
     if (request.get("status")!="TAKEOVER_REQUESTED"
             or request.get("predecessor_process_instance_id")!=process_instance_id):
         return None
-    active_workers=worker_pool.snapshot()["running_total"]
+    active_workers=_supervisor_runtime.resident_worker_count(state,worker_pool)
     status="WAITING_FOR_WORKERS" if active_workers else "DRAINING_FOR_TAKEOVER"
     atomic(state/"supervisor-generation-handoff.json",{
         "schema_version":1,"status":status,"process_instance_id":process_instance_id,
@@ -721,7 +721,7 @@ def main()->int:
                 authorized,activation_reason,products,stale_products=evolution_authorized(repo,workspace,state)
             else:
                 activation_reason=refresh_reason
-        products=_supervisor_runtime.authorized_dispatch_products(state,products if authorized else [],supervisor=instance_lock["worker"],release_sha=loaded_actor_revision); products=_supervisor_runtime.commissioning_products(state,repo,products,supervisor=instance_lock["worker"],release_sha=loaded_actor_revision); capability_authority_compilation=_authority.compile_runtime_capability_authority(workspace,state) if products else {"schema_version":1,"repositories":{}}
+        products=_supervisor_runtime.authorized_dispatch_products(state,products if authorized else [],supervisor=instance_lock["worker"],release_sha=loaded_actor_revision); products=_supervisor_runtime.commissioning_products(state,repo,products,supervisor=instance_lock["worker"],release_sha=loaded_actor_revision,draining=revision_rollover["requested"]); capability_authority_compilation=_authority.compile_runtime_capability_authority(workspace,state) if products else {"schema_version":1,"repositories":{}}
         issue_frontier=reconcile_issue_cycle(state, portfolio_path=repo/"engineering"/"portfolio.json") if products else {"status":"NO_AUTHORIZED_PRODUCTS"}; frontier_replenishment=replenish_frontiers(workspace,state,compile_fn=_authority.compile_runtime_capability_authority,load_slice_fn=load_execution_slice) if products else {"status":"NO_AUTHORIZED_PRODUCTS"}
         parallel_results=harvest_parallel_builders(worker_pool,state)
         # Harvest first, then reclaim dead-owner leases plus only this supervisor
@@ -873,6 +873,8 @@ def main()->int:
         delay=continuation_delay(lifecycle_advanced=lifecycle_advanced,
             liveness_reacquire=liveness_reacquire,builder_ok=builder_ok,
             builder_status=builder_status,normal_seconds=a.builder_seconds)
+        if _supervisor_runtime.resident_worker_count(state,worker_pool)>pool_snapshot["running_total"]:
+            delay=min(delay, 5)  # revisit product handoffs promptly; these workers are separate processes
         record=record_continuation_pass(state,builder_status=builder_status,delay_seconds=delay,
             lifecycle_advanced=lifecycle_advanced,liveness_reacquire=liveness_reacquire,burst_id=burst_id,
             process_instance_id=process_instance_id)
