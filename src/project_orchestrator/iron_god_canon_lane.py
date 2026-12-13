@@ -348,6 +348,7 @@ def advance_commissioning_lane(
     resources: Callable[[], dict[str, Any]] = default_resources,
     lease_pool: RuntimeLeasePool | None = None,
     capability: Callable[[dict[str, Any]], str | None] | None = None,
+    draining: bool = False,
 ) -> dict[str, Any]:
     """Advance the single-worker Canon cycle by one fail-closed step."""
     pool = lease_pool if lease_pool is not None else default_lease_pool()
@@ -391,6 +392,16 @@ def advance_commissioning_lane(
         result = harvest(lane, policy, ledger, active, memory_root=memory_root)
         _release_lease(pool, active)
         return result
+    if draining:
+        return _report(lane, {"status": "WAITING_FOR_SUPERVISOR_GENERATION_DRAIN"})
+    from .iron_god_product_slots import active_count, slot_limit
+    cfg = policy.get("portfolio_rotation") or {}
+    if "development_slots" in cfg:
+        try:
+            if active_count(state_root / "iron-god-products") >= slot_limit(cfg):
+                return _report(lane, {"status": "WAITING_FOR_PRODUCT_SLOT"})
+        except (OSError, ValueError):
+            return _report(lane, {"status": "PRODUCT_SLOT_STATE_UNVERIFIED"})
     ledger = retire_superseded(lane, policy, ledger)
     retry, awaiting = retryable_packet(lane, ledger, release_sha)
     spec = None if retry else next_ready_slice(policy, ledger)
