@@ -249,6 +249,8 @@
   ],
   "portfolio_rotation": {
     "enabled": true,
+    "development_slots": 19,
+    "development_slots_decision": "2026-12-13: one resident supervisor and up to 19 logical development slots; refill while exact-head preflight runs. Existing Ollama and native preflight admissions stay separate.",
     "owner_decision": "2026-10-26: open Iron God to every portfolio product repository, random first pick then round-robin; start from GitHub main; publish by pull request, CI green, squash merge",
     "exclude": [
       "jweter/project-orchestrator"
