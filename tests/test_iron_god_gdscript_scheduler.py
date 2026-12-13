@@ -190,7 +190,7 @@ def test_product_rotation_calls_godot_scheduler_and_harvest(monkeypatch):
     src = inspect.getsource(product.refill_from_roadmaps)
     assert "harvest_existing_planning_jobs(lane" in src
     harvest = inspect.getsource(product.harvest_existing_planning_jobs)
-    assert "harvest_godot_jobs(lane, lease_pool)" in harvest
+    assert "harvest_godot_jobs(lane, lease_pool, release_sha=release[1])" in harvest
     assert "build_godot_requests(lane, name, report, clone, head, release, lease_pool)" in src
     assert "build_native_requests(lane, name, report, clone, head, release)" in src
 
@@ -687,7 +687,7 @@ def test_godot_preflight_checkpoint_is_pinned_and_reused(tmp_path, monkeypatch, 
         return {"pid": 7, "host": "fixture", "process_start_fingerprint": "start"}
     def step(may_start=True):
         return gd.advance(root, req, base=base, clone=repo, may_start=may_start, reserve=lambda: "lease", release=lambda _: None,
-                          spawn=spawn, liveness=lambda _: "DEAD")
+                          spawn=spawn, liveness=lambda _: "DEAD", authorized=lambda: True)
     assert step()["status"] == "STARTED"
     if mode not in {"valid", "waiting", "worker_green", "worker_repair", "worker_revoked"}:
         assert "_resume_checkpoint" not in launched[0]
@@ -744,7 +744,7 @@ def test_godot_preflight_checkpoint_is_pinned_and_reused(tmp_path, monkeypatch, 
         assert git("rev-parse", "HEAD") == base
 
 
-@pytest.mark.parametrize("mode", ["dirty", "staged", "committed", "outside", "oracle", "denied", "unknown", "replay"])
+@pytest.mark.parametrize("mode", ["dirty", "staged", "committed", "outside", "oracle", "denied", "unknown", "replay", "exhausted", "snapshot_error"])
 def test_interrupted_godot_attempt_snapshots_only_reserved_worktree(tmp_path, monkeypatch, mode):
     import subprocess
     repo = tmp_path / "repo"
@@ -794,7 +794,26 @@ def test_interrupted_godot_attempt_snapshots_only_reserved_worktree(tmp_path, mo
     if mode == "unknown":
         assert step(False)["status"] == "RUNNING" and len(launched) == 1
         return
-    assert step(False)["status"] == "FAILED"
+    if mode == "exhausted":
+        job["attempts"] = gd.MAX_ATTEMPTS
+        atomic_json(gd.job_path(state, req), job)
+    if mode == "snapshot_error":
+        with monkeypatch.context() as patch:
+            def unavailable(*args, **kw):
+                raise OSError("fixture snapshot unavailable")
+            patch.setattr(gd, "interrupted_checkpoint", unavailable)
+            failed = step(False)
+            assert failed["status"] == "FAILED" and failed["reason"].startswith("CHECKPOINT_PRESERVATION_DEFERRED")
+            assert not gd.in_progress(state)
+    else:
+        assert step(False)["status"] == "FAILED"
+    if mode in {"dirty", "staged", "committed", "exhausted", "replay"}:
+        saved = gd.read_job(state, req)["preserved_checkpoint"]
+        assert saved["attempt_token"] == token and gd.verify_resume(req, repo, saved["checkpoint"])
+    if mode == "exhausted":
+        assert step()["status"] == "ATTEMPTS_EXHAUSTED" and len(launched) == 1
+        assert git(repo, "rev-parse", saved["checkpoint"]["ref"]) == saved["checkpoint"]["head_sha"]
+        return
     if mode == "replay":
         failed = gd.read_job(state, req)
         first = gd.interrupted_checkpoint(req, repo, failed, fence=lambda: True)

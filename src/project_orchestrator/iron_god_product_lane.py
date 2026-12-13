@@ -3019,7 +3019,7 @@ def godot_job_outcome(lane: ProductLane, request: dict[str, Any], outcome: dict[
     )
 
 
-def harvest_godot_jobs(lane: ProductLane, lease_pool: Any) -> None:
+def harvest_godot_jobs(lane: ProductLane, lease_pool: Any, *, release_sha: str | None = None) -> None:
     """Harvest on *every* pass, even when the roadmap's 10-minute refill is not due."""
     if lease_pool is None:
         return
@@ -3033,6 +3033,8 @@ def harvest_godot_jobs(lane: ProductLane, lease_pool: Any) -> None:
                 lane.root, request, base=str(job["base"]), clone=lane.clone(request["repository"]),
                 may_start=False, reserve=lambda: None, release=release, spawn=lambda *_args: None,
                 liveness=worker_liveness,
+                authorized=lambda: release_sha is not None and owner_controller.evaluate(
+                    owner_controller.control_root(lane.state_root), release_sha=release_sha).permitted is True,
             )
             if result["status"] == "BUILT":
                 result = gdscript_lane.finalize(
@@ -3286,7 +3288,7 @@ def harvest_existing_planning_jobs(lane: ProductLane, *, release: tuple[Path, st
                                    reconcile_capable: bool) -> None:
     """Observe existing jobs and settle their exact leases without starting new work."""
     if release is not None:
-        harvest_godot_jobs(lane, lease_pool)
+        harvest_godot_jobs(lane, lease_pool, release_sha=release[1])
     for failure in roadmap_progress.harvest(lane.workspaces / "progress", release=runtime_lease(lease_pool)[1]
                                             if lease_pool is not None else None):
         # every turn, before any repository is synced: a finished or hung preflight must not hold the lease and the

@@ -239,14 +239,14 @@ def interrupted_checkpoint(request: dict, clone: Path, job: dict, *, fence: Call
             "failure": "Confirmed dead worker; Godot parse, tests and full preflight unverified."}
 
 
-def preflight_checkpoint(request: dict, clone: Path, job: dict) -> dict | None:
+def preflight_checkpoint(request: dict, clone: Path, job: dict, *, fence: Callable[[], bool]) -> dict | None:
     """Pin only the previous author's exact scoped full-preflight failure.
 
     This is local incomplete evidence, never a successful publication. Missing
     native evidence or an interrupted/infrastructure check is not eligible.
     """
     result = job.get("result") or {}
-    if job.get("state") != "FAILED" or result.get("status") != "FAILED" or result.get("reason") != "CANONICAL_FULL_PREFLIGHT_NOT_GREEN":
+    if not fence() or job.get("state") != "FAILED" or result.get("status") != "FAILED" or result.get("reason") != "CANONICAL_FULL_PREFLIGHT_NOT_GREEN":
         return None
     base, head = request["exact_head"], result.get("head")
     preflight = result.get("preflight") or {}
@@ -260,7 +260,9 @@ def preflight_checkpoint(request: dict, clone: Path, job: dict) -> dict | None:
             or not checkpoint_scope(request, clone, base, head)):
         return None
     branch_head = _git(clone, "rev-parse", "--verify", "refs/heads/" + branch)
-    if branch_head.returncode or branch_head.stdout.strip() != head:
+    if branch_head.returncode or branch_head.stdout.strip() != head or not fence():
+        return None
+    if job.get("attempt_token") and branch != attempt_branch(request, job["attempt_token"]):
         return None
     ref = checkpoint_ref(request, head)
     pinned = _git(clone, "update-ref", ref, head, "0" * 40)
@@ -312,6 +314,27 @@ def advance(
                 and all(isinstance(worker.get(k), str) and worker[k] for k in ("host", "process_start_fingerprint"))
                 and liveness(worker) == "DEAD")
 
+    def preserve_failed_attempt() -> dict | None:
+        # Checkpoint retention is independent of scheduling a further model turn.
+        # A terminal attempt still owns useful evidence even when retries are exhausted.
+        if job.get("state") != "FAILED" or not authorized():
+            return None
+        token = job.get("attempt_token")
+        saved = job.get("preserved_checkpoint")
+        if isinstance(saved, dict) and saved.get("attempt_token") == token:
+            checkpoint = saved.get("checkpoint")
+            if not isinstance(checkpoint, dict) or not verify_resume(request, clone, checkpoint):
+                raise ValueError("GODOT_PRESERVED_CHECKPOINT_INVALID")
+            return checkpoint
+        checkpoint = preflight_checkpoint(request, clone, job, fence=authorized)
+        if checkpoint is None and token:
+            checkpoint = interrupted_checkpoint(request, clone, job, fence=lambda: authorized() and confirmed_dead())
+        if checkpoint is not None and authorized():
+            job["preserved_checkpoint"] = {"attempt_token": token, "checkpoint": checkpoint}
+            atomic_json(path, job)
+            return checkpoint
+        return None
+
     def finish_release() -> dict[str, Any]:
         # Persist the disposition before touching the generation-fenced lease.
         # Replay after a crash is safe: release() cannot remove a replacement lease.
@@ -325,6 +348,12 @@ def advance(
         job.pop("release_target", None)
         job.pop("lease_id", None)
         atomic_json(path, job)
+        # Do not retain the shared lease merely because snapshotting fails. The
+        # FAILED record is already durable; an authorized later pass can retry.
+        try:
+            preserve_failed_attempt()
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return {"status": target, "id": request["id"], "reason": "CHECKPOINT_PRESERVATION_DEFERRED: " + str(exc)[:160]}
         return {"status": target, "id": request["id"], "reason": job.get("reason", "")}
 
     if job.get("state") == "RELEASE_PENDING":
@@ -361,17 +390,17 @@ def advance(
         return finish_release()
     if job.get("state") in {"BUILT", "PUBLISHED"}:
         return {"status": job["state"], "id": request["id"]}
+    # Try the evidence-only operation before any retry-budget or toolchain gate.
+    # A revoked owner can still release the lease but cannot create checkpoints.
+    resume = preserve_failed_attempt()
     if job.get("state") == "FAILED" and int(job.get("attempts", 0)) >= MAX_ATTEMPTS:
-        return {"status": "ATTEMPTS_EXHAUSTED", "id": request["id"]}
+        return {"status": "ATTEMPTS_EXHAUSTED", "id": request["id"], "checkpoint_preserved": resume is not None}
     if not may_start or in_progress(root):
         return {"status": "WAITING_FOR_OTHER_LOCAL_WORK"}
     if int(job.get("attempts", 0)) >= MAX_ATTEMPTS:
         return {"status": "ATTEMPTS_EXHAUSTED"}
     if builder.validate(request, clone) or builder.toolchain_problems():
         return {"status": "NOT_READY", "reason": "GDSCRIPT_SCOPE_OR_TOOLCHAIN_UNVERIFIED"}
-    resume = preflight_checkpoint(request, clone, job)
-    if resume is None and job.get("attempt_token"):
-        resume = interrupted_checkpoint(request, clone, job, fence=lambda: authorized() and confirmed_dead())
     if resume is None and job.get("state") in {"WAITING", "FAILED"} and job.get("resume_checkpoint") is not None:
         resume = job["resume_checkpoint"]
         if not isinstance(resume, dict) or not verify_resume(request, clone, resume):
@@ -391,11 +420,12 @@ def advance(
             "worker_result": job.get("result"),
             "independent_failure": job.get("reason"),
             "interruption": job.get("interruption"),
+            "preserved_checkpoint": job.get("preserved_checkpoint"),
         })
         job["prior_results"] = prior[:MAX_ATTEMPTS]
     # State is durable *before* Popen. A crash here requires owner-safe
     # reconciliation instead of creating a second potentially live worker.
-    for stale in ("result", "reason", "interruption", "released_lease_id"):
+    for stale in ("result", "reason", "interruption", "released_lease_id", "preserved_checkpoint"):
         job.pop(stale, None)
     token = uuid4().hex[:12]
     job.update(state="STARTING", base=base, lease_id=lease_id, attempt_token=token,
