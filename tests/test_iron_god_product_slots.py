@@ -87,12 +87,15 @@ def install_milestone(env, monkeypatch, n, *, conflicting=False):
     return items
 
 
-def commit_ready(env):
+def commit_ready(env, *, with_oracle=False):
     packet = env.launches[-1]
     active = env.product.active()
     tree = Path(packet["worktree"])
     source = tree / packet["slice"]["build"]["module_path"]
     source.write_text("def add_two(value):\n    return value + 2\n", encoding="utf-8")
+    if with_oracle:
+        test = tree / packet["slice"]["tests"][0]
+        test.write_text("from pkg.module_00 import add_two\ndef test_value():\n    assert add_two(1) == 3\n", encoding="utf-8")
     git(tree, "add", ".")
     git(tree, "-c", "user.name=Fixture", "-c", "user.email=f@example.com", "commit", "-qm", "Implement helper")
     head = git(tree, "rev-parse", "HEAD")
@@ -231,10 +234,10 @@ def test_generation_drain_harvests_without_dispatching_new_slices(world, monkeyp
     assert len(world.launches) == 1
 
 
-def fail_committed_preflight(world, monkeypatch, *, wrong_head=False, dirty=False):
+def fail_committed_preflight(world, monkeypatch, *, wrong_head=False, dirty=False, with_oracle=False):
     install_milestone(world, monkeypatch, 1)
     assert world.step()["status"] == "DISPATCHED"
-    packet, active, head = commit_ready(world)
+    packet, active, head = commit_ready(world, with_oracle=with_oracle)
     assert world.step()["status"] == "VERIFYING_PRODUCT_SLOTS"
     # Simulate the native failure handback with a real nonzero process exit.
     proc = subprocess.run([sys.executable, "-c", "raise SystemExit(1)"],
@@ -338,9 +341,9 @@ def test_corrupt_checkpoint_pin_never_releases_crashed_reservation(world, monkey
     assert world.product.occupied() == 1 and len(world.launches) == 1 and not world.github.pushed
 
 
-def checkpoint_commissioning(world, monkeypatch, *, interrupted=False):
+def checkpoint_commissioning(world, monkeypatch, *, interrupted=False, with_oracle=False, real_git=False):
     from project_orchestrator import iron_god_resident_checkpoints as cp
-    packet, active, head = fail_committed_preflight(world, monkeypatch)
+    packet, active, head = fail_committed_preflight(world, monkeypatch, with_oracle=with_oracle)
     world.step(draining=True)  # preserve, release old worker; no publication on a generation drain
     calls = []
     world.policy["portfolio_rotation"]["checkpoint_publication"] = True
@@ -350,6 +353,8 @@ def checkpoint_commissioning(world, monkeypatch, *, interrupted=False):
         assert row["head_sha"] == head and row["packet_id"] == packet["packet_id"]
         assert world.product.occupied() == 0
         calls.append(row["head_sha"])
+        if real_git:
+            cp.transport.create_branch(clone, cp.transport.branch_name(row["packet_id"]), head)
         if interrupted and len(calls) == 1:
             raise OSError("simulated response lost")
         return {"number": 42, "url": f"https://github.com/{row['repository']}/pull/42",
@@ -419,3 +424,153 @@ def test_checkpoint_commissioning_does_not_run_when_protection_is_missing(world,
     monkeypatch.setattr(cp, "protection_ready", lambda _: False)
     world.step()
     assert not calls and packet["packet_id"] not in world.product.publications()["items"]
+
+
+@pytest.mark.parametrize("mode", ["complete", "test_tamper", "no_change", "outside", "failed_preflight", "stale_preflight", "baseline_match"])
+def test_checkpoint_worker_resumes_exact_code_and_preserves_oracle(world, monkeypatch, mode):
+    import copy
+    from scripts import iron_god_product_worker as worker
+    packet, _, head = fail_committed_preflight(world, monkeypatch, with_oracle=True)
+    world.step(draining=True)
+    clone = world.product.clone(packet["repository"])
+    branch = "checkpoint-test-" + mode
+    tree = world.tmp / "ct"
+    git(clone, "worktree", "add", "-b", branch, str(tree), head)
+    resumed = copy.deepcopy(packet)
+    resumed.update(packet_id="CONTINUATION-1", base_sha=head, branch=branch, worktree=str(tree))
+    resumed["planning"]["source_head_sha"] = head
+    resumed["continuation"] = {"original_base_sha": packet["base_sha"], "checkpoint_packet_id": packet["packet_id"],
+        "head_sha": head, "failure_tail": "fixture native check failure", "pr": {"number": 42,
+        "branch": "iron-god/checkpoint/" + packet["packet_id"].lower(), "head_sha": head, "is_draft": True,
+        "url": f"https://github.com/{packet['repository']}/pull/42"}}
+    module = resumed["slice"]["build"]["module_path"]
+    test = resumed["slice"]["tests"][0]
+    oracle = (tree / test).read_bytes()
+    checks = []
+    def agent(ws, prompt, files, check):
+        check()
+        assert files == [module] and "fixture native check failure" in prompt
+        if mode != "no_change":
+            with (ws / module).open("a", encoding="utf-8") as f:
+                f.write("\n# corrected candidate\n")
+        if mode == "test_tamper":
+            (ws / test).write_text("# replaced oracle", encoding="utf-8")
+        if mode == "outside":
+            (ws / "unauthorized.py").write_text("# out of scope", encoding="utf-8")
+    def gate(ws, base, paths):
+        assert base == packet["base_sha"] and set(paths) == {module, test}
+        checks.append(base)
+    def native(ws, check, timeout):
+        check()
+        ok = mode != "failed_preflight"
+        return {"command": "python engineering/preflight.py", "head_sha": head if mode == "stale_preflight" else git(ws, "rev-parse", "HEAD"),
+                "ok": ok, "returncode": 0 if ok else 1, "baseline_match": mode == "baseline_match",
+                "output_tail": "fixture"}
+    result = worker.execute_product_packet(resumed, authority=lambda: True, run_agent=agent, gates=gate,
+        preflight=native, format_files=lambda *_: "unchanged", directed_tests=lambda *_: {"ok": True})
+    expected = {"complete": "PASS", "test_tamper": "REVIEW_REQUIRED", "outside": "REVIEW_REQUIRED",
+                "no_change": "FAIL", "failed_preflight": "FAIL", "stale_preflight": "ENVIRONMENT_FAILURE",
+                "baseline_match": "ENVIRONMENT_FAILURE"}[mode]
+    assert result["status"] == expected, result
+    if mode in {"complete", "failed_preflight"}:
+        assert result["head_sha"] != head and checks == [packet["base_sha"]]
+        assert (tree / test).read_bytes() == oracle
+        assert git(tree, "rev-parse", "HEAD^") == head
+        assert result["verification"][-1]["head_sha"] == result["head_sha"]
+    elif mode in {"stale_preflight", "baseline_match"}:
+        assert result["head_sha"] != head and checks == [packet["base_sha"]]
+        assert "CHECKPOINT_NATIVE_EVIDENCE_UNVERIFIED" in result["summary"]
+    else:
+        assert git(tree, "rev-parse", "HEAD") == head and not checks
+
+
+def test_resident_repeated_continuation_of_same_draft_until_completion(world, monkeypatch):
+    from scripts import iron_god_product_worker as worker
+    cp, packet, _, head, creates = checkpoint_commissioning(world, monkeypatch, with_oracle=True, real_git=True)
+    pid = packet["packet_id"]
+    world.step()
+    draft = world.product.publications()["items"][pid]["pr"]
+    updated = []
+    ready = []
+    def observe(clone, repo, pid, pr):
+        assert cp.transport.remote_head(clone, pr["branch"]) == pr["head_sha"]
+        return pr
+    monkeypatch.setattr(cp.transport, "verify_draft", observe)
+    monkeypatch.setattr(cp.transport, "other_pr_paths", lambda *_: [])
+    def update(clone, repo, checkpoint_id, pr, new_head, *, candidate_ref, authorized, current_claim, protection_ready):
+        assert authorized() and current_claim() and protection_ready(repo)
+        assert checkpoint_id == pid and pr["number"] == draft["number"] and pr["is_draft"]
+        assert git(clone, "rev-parse", candidate_ref) == new_head
+        git(clone, "merge-base", "--is-ancestor", pr["head_sha"], new_head)
+        cp.transport.advance_branch(clone, pr["branch"], pr["head_sha"], new_head)
+        updated.append(new_head)
+        return {**pr, "head_sha": new_head}
+    monkeypatch.setattr(cp.transport, "update_draft", update)
+    def mark_ready(repo, checkpoint_id, pr, *, authorized, current_claim, ready_intent):
+        assert authorized() and current_claim() and ready_intent and checkpoint_id == pid
+        assert cp.transport.remote_head(world.product.clone(repo), pr["branch"]) == pr["head_sha"]
+        ready.append(pr["head_sha"])
+        world.github.branches[pr["number"]] = pr["branch"]
+        world.github.heads[pr["branch"]] = pr["head_sha"]
+        world.github.settled = False
+        return True
+    monkeypatch.setattr(cp.transport, "ready_checkpoint", mark_ready)
+    # Exercise scheduler -> canonical dispatch -> actual worker -> exact-head slot harvest -> original PR.
+    world.policy["portfolio_rotation"]["checkpoint_continuation"] = True
+    previous = head
+    for complete in (False, True):
+        turn = world.step() if len(world.launches) == 1 else {"status": "DISPATCHED"}
+        assert turn["status"] == "DISPATCHED", turn
+        resumed = world.launches[-1]
+        active = world.product.active()
+        assert resumed["base_sha"] == previous and resumed["continuation"]["checkpoint_packet_id"] == pid
+        assert resumed["continuation"]["original_base_sha"] == packet["base_sha"]
+        assert slots.worker_reservation(world.product.root, resumed) == active
+        module = resumed["slice"]["build"]["module_path"]
+        test = resumed["slice"]["tests"][0]
+        tree = Path(resumed["worktree"])
+        oracle = (tree / test).read_bytes()
+        def agent(ws, prompt, files, check):
+            check()
+            assert files == [module]
+            with (ws / module).open("a", encoding="utf-8") as f:
+                f.write("\n# continued " + str(complete) + "\n")
+        def native(ws, check, timeout):
+            check()
+            return {"command": "python engineering/preflight.py", "head_sha": git(ws, "rev-parse", "HEAD"),
+                    "ok": complete, "returncode": 0 if complete else 1, "output_tail": "fixture check"}
+        original_mark = slots.mark_verification_ready
+        with monkeypatch.context() as patch:
+            patch.setattr(slots, "mark_verification_ready", lambda root, packet, head, _pid:
+                          original_mark(root, packet, head, active["worker"]["pid"]))
+            handback = worker.execute_product_packet(resumed, authority=lambda: True, run_agent=agent,
+                gates=lambda *_: None, preflight=native, format_files=lambda *_: "unchanged",
+                directed_tests=lambda *_: {"ok": True})
+        assert handback["status"] == ("PASS" if complete else "FAIL"), handback
+        assert (tree / test).read_bytes() == oracle
+        atomic_json(world.product.handbacks / (resumed["packet_id"] + ".json"), handback)
+        world.processes[active["worker"]["pid"]] = "DEAD"
+        world.step(draining=True)  # move receipt to verification
+        world.step(draining=True)  # harvest, stage durable update
+        assert world.product.publications()["items"][pid]["state"] == "CHECKPOINT_UPDATE_PENDING"
+        assert world.product.occupied() == 0
+        previous = handback["head_sha"]
+        # For the first failed resume, the same pass updates the draft and starts its next worker.
+        world.step()
+        assert updated[-1] == previous and len(creates) == 1
+    pub = world.product.publications()["items"][pid]
+    assert pub["state"] == "CHECKPOINT_READY_PENDING" and pub["head_sha"] == previous
+    assert len(world.launches) == 3 and len(updated) == 2 and not ready
+    world.step()
+    pub = world.product.publications()["items"][pid]
+    assert pub["state"] == "AWAITING_CI" and pub["pr"]["is_draft"] is False and ready == [previous]
+    row = lane.backlog.load_state(world.product.root)["items"][packet["slice"]["id"]]
+    assert row["outcome"] == "ACCEPTED_LOCAL" and row["checkpoint_completion"]["head_sha"] == previous
+    assert row["checkpoint_completion"]["resume_packets"] == [p["packet_id"] for p in world.launches[1:]]
+    assert len(world.product.publications()["items"]) == 1 and not world.github.merged
+    assert pub["readiness"]["reason"] == "REVIEW_SETTLE_WINDOW"
+    world.github.settled = True
+    world.step()
+    assert world.github.merged == [(packet["repository"], draft["number"], previous)]
+    assert world.product.publications()["items"][pid]["state"] == "MERGED"
+    assert lane.backlog.load_state(world.product.root)["items"][packet["slice"]["id"]]["outcome"] == "MERGED"
