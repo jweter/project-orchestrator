@@ -882,3 +882,85 @@ def test_directed_failed_assertion_checkpoint(world, monkeypatch, mode):
     assert world.step()["status"] == "DISPATCHED"
     assert world.launches[-1]["continuation"]["checkpoint_packet_id"] == pid
     assert not world.github.merged
+
+
+def test_scoped_remote_ci_failure_reuses_same_draft_and_remaining_attempt(world, monkeypatch):
+    from scripts import iron_god_product_worker as worker
+    cp, packet, _, head, creates = checkpoint_commissioning(world, monkeypatch, with_oracle=True, real_git=True)
+    pid = packet["packet_id"]
+    world.step()
+    original = world.product.publications()["items"][pid]["pr"]
+    world.policy["portfolio_rotation"].update(checkpoint_continuation=True, checkpoint_ci_repair=True)
+    def observe(clone, repo, ident, pr):
+        assert cp.transport.remote_head(clone, pr["branch"]) == pr["head_sha"]
+        return pr
+    monkeypatch.setattr(cp.transport, "verify_draft", observe)
+    monkeypatch.setattr(cp.transport, "other_pr_paths", lambda *_: [])
+    def update(clone, repo, ident, pr, new_head, **kw):
+        assert kw["authorized"]() and kw["current_claim"]()
+        assert ident == pid and pr["number"] == original["number"]
+        cp.transport.advance_branch(clone, pr["branch"], pr["head_sha"], new_head)
+        return {**pr, "head_sha": new_head}
+    monkeypatch.setattr(cp.transport, "update_draft", update)
+    diagnosed = []
+    def failed_ci(repo, ident, pr, *, paths):
+        if diagnosed:
+            return None
+        diagnosed.append(pr["head_sha"])
+        return {"head_sha": pr["head_sha"], "pr_number": pr["number"], "findings": [
+            {"check": "tests", "run_id": 7, "path": sorted(paths)[0], "line": 2, "message": "remote assertion failed"}]}
+    monkeypatch.setattr(cp.transport, "scoped_ci_failure", failed_ci)
+    ready = []
+    def mark_ready(repo, ident, pr, **kw):
+        assert kw["authorized"]() and kw["current_claim"]()
+        ready.append(pr["head_sha"])
+        world.github.branches[pr["number"]] = pr["branch"]
+        world.github.heads[pr["branch"]] = pr["head_sha"]
+        world.github.settled = False
+        return True
+    monkeypatch.setattr(cp.transport, "ready_checkpoint", mark_ready)
+    assert world.step()["status"] == "DISPATCHED"
+    for attempt in (1, 2):
+        resumed = world.launches[-1]
+        active = world.product.active()
+        assert resumed["base_sha"] == head and resumed["continuation"]["checkpoint_packet_id"] == pid
+        if attempt == 2:
+            assert "remote assertion failed" in resumed["continuation"]["failure_tail"]
+        module = resumed["slice"]["build"]["module_path"]
+        def agent(ws, prompt, files, check):
+            check()
+            assert files == [module]
+            with (ws / module).open("a", encoding="utf-8") as f:
+                f.write(f"\n# CI attempt {attempt}\n")
+        def native(ws, check, timeout):
+            check()
+            return {"command": "python engineering/preflight.py", "head_sha": git(ws, "rev-parse", "HEAD"),
+                    "ok": True, "returncode": 0, "output_tail": "fixture check"}
+        original_mark = slots.mark_verification_ready
+        with monkeypatch.context() as patch:
+            patch.setattr(slots, "mark_verification_ready", lambda root, packet, sha, _pid:
+                          original_mark(root, packet, sha, active["worker"]["pid"]))
+            result = worker.execute_product_packet(resumed, authority=lambda: True, run_agent=agent,
+                gates=lambda *_: None, preflight=native, format_files=lambda *_: "unchanged",
+                directed_tests=lambda *_: {"ok": True})
+        assert result["status"] == "PASS", result
+        atomic_json(world.product.handbacks / (resumed["packet_id"] + ".json"), result)
+        world.processes[active["worker"]["pid"]] = "DEAD"
+        world.step(draining=True)
+        world.step(draining=True)
+        head = result["head_sha"]
+        world.step()
+        assert world.product.publications()["items"][pid]["state"] == "CHECKPOINT_READY_PENDING"
+        world.step()
+        pub = world.product.publications()["items"][pid]
+        if attempt == 1:
+            assert pub["state"] == "CHECKPOINT_RESUMING" and pub["completion_verified"] is False
+            assert pub["ci_repair_evidence"]["head_sha"] == head and not ready
+            assert len(world.launches) == 3
+        else:
+            assert pub["state"] == "AWAITING_CI" and pub["completion_verified"] is True
+    assert len(creates) == 1 and ready == [head] and len(diagnosed) == 1
+    assert len(world.launches) == 3 and not world.github.merged
+    world.github.settled = True
+    world.step()
+    assert world.github.merged == [(packet["repository"], original["number"], head)]
