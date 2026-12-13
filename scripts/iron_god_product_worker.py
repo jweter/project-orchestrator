@@ -1802,6 +1802,10 @@ def execute_checkpoint_continuation(packet: dict[str, Any], continuation: dict[s
     initial = _git(worktree, "diff", "--name-only", original, base)
     if initial.returncode or set(initial.stdout.splitlines()) != set(paths):
         return finish("REVIEW_REQUIRED", "CHECKPOINT_ORIGINAL_SCOPE_UNVERIFIED")
+    from project_orchestrator.iron_god_checkpoint_evidence import directed_scope_problem
+    scope_problem = directed_scope_problem(worktree, original, packet)
+    if scope_problem:
+        return finish("REVIEW_REQUIRED", scope_problem)
     oracle = (worktree / test).read_bytes()
     source = (worktree / module).read_bytes()
     evidence = continuation.get("failure_tail")
@@ -1826,6 +1830,9 @@ def execute_checkpoint_continuation(packet: dict[str, Any], continuation: dict[s
     format_files(worktree, [module], check)
     if (worktree / test).read_bytes() != oracle or set(changed_paths(worktree)) != {module}:
         return finish("REVIEW_REQUIRED", "CHECKPOINT_CONTINUATION_ORACLE_OR_SCOPE_CHANGED")
+    scope_problem = directed_scope_problem(worktree, original, packet)
+    if scope_problem:
+        return finish("REVIEW_REQUIRED", scope_problem)
     quick = quick_checks(worktree, module, test, check)
     handback["verification"] = [quick]
     handback["changed_paths"] = [module]
@@ -1836,7 +1843,7 @@ def execute_checkpoint_continuation(packet: dict[str, Any], continuation: dict[s
         if (total.returncode or delta.returncode or set(total.stdout.splitlines()) != set(paths)
                 or set(delta.stdout.splitlines()) != {module} or (ws / test).read_bytes() != oracle):
             return "CHECKPOINT_CONTINUATION_ORACLE_OR_SCOPE_CHANGED"
-        return gates(ws, original, list(paths))
+        return directed_scope_problem(ws, original, packet) or gates(ws, original, list(paths))
 
     if not quick.get("ok"):
         checkpoint = commit_failed_slice_tests(packet, worktree, base, module, test, quick, handback, finish,

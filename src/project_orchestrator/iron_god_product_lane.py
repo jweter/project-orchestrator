@@ -1525,6 +1525,10 @@ def preserve_incomplete_checkpoint(lane: ProductLane, packet: dict, active: dict
             or clean.returncode or clean.stdout.strip()):
         return None
     def checkpoint_gates(ws: Path, base: str, paths: list[str]) -> str | None:
+        from .iron_god_checkpoint_evidence import directed_scope_problem
+        scope_problem = directed_scope_problem(ws, base, packet)
+        if scope_problem:
+            return scope_problem
         if row.get("failure_stage") == "SLICE_TESTS":
             # Re-derive the literal oracle from the original admitted packet in the detached verifier.
             # Do not trust the worker's own plan or a digest supplied by that worker.

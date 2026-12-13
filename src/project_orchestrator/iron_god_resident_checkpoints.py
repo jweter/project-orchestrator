@@ -288,7 +288,9 @@ def recheck_continuation(lane: ProductLane, packet: dict, head: str, gates: Call
                    pl._git(clone, "merge-base", "--is-ancestor", resume, head).returncode == 0
                    and set(pl.changed_between(clone, resume, head)) == {module}
                    and set(pl.changed_between(clone, original, head)) == {module, test})
-    passed, checks = pl.supervisor_recheck(lane, {**packet, "base_sha": original}, head, gates)
+    def scope_gates(ws, base, paths):
+        return evidence.directed_scope_problem(ws, base, packet) or gates(ws, base, paths)
+    passed, checks = pl.supervisor_recheck(lane, {**packet, "base_sha": original}, head, scope_gates)
     return bool(passed and exact_delta), [*checks, {"name": "checkpoint_inherited_oracle_and_delta", "ok": bool(exact_delta)}]
 
 

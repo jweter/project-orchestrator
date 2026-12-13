@@ -784,3 +784,45 @@ def test_interrupted_worker_preserves_only_exact_approved_work(world, monkeypatc
     assert next_packet["base_sha"] == row["head_sha"] and next_packet["continuation"]["checkpoint_packet_id"] == pid
     assert "interrupted" in next_packet["continuation"]["failure_tail"].lower() or "exited" in next_packet["continuation"]["failure_tail"].lower()
     assert (Path(next_packet["worktree"]) / module).read_text() == original_bytes[0].decode().replace("\r\n", "\n")
+
+
+@pytest.mark.parametrize("mode", ["approved", "unapproved_unit", "oracle_tamper", "retry_not_approved"])
+def test_interrupted_directed_checkpoint_preserves_only_approved_units(world, monkeypatch, mode):
+    from tests.test_iron_god_product_lane import direct_item, DIRECT_TEST
+    from project_orchestrator import iron_god_resident_checkpoints as cp
+    item = direct_item("DIRECT-RECOVERY", REPOS[1], evidence_retry=mode != "retry_not_approved")
+    policy = world.policy
+    backlog_env(world, [item])
+    world.policy = policy
+    world.policy["portfolio_rotation"].update(development_level=2, checkpoint_publication=True,
+        checkpoint_continuation=True, interrupted_checkpoints=True)
+    assert world.step()["status"] == "DISPATCHED"
+    packet = world.launches[-1]
+    active = world.product.active()
+    tree = Path(packet["worktree"])
+    module = tree / item["direct"]["module_path"]
+    test = tree / item["direct"]["test_path"]
+    module.write_text(module.read_text(encoding="utf-8").replace("return 1", "return 3", 1), encoding="utf-8")
+    if mode == "unapproved_unit":
+        with module.open("a", encoding="utf-8") as f:
+            f.write("\ndef unapproved(): return 4\n")
+    test.write_text(DIRECT_TEST if mode != "oracle_tamper" else "def test_fake(): pass\n", encoding="utf-8")
+    world.processes[active["worker"]["pid"]] = "DEAD"
+    world.step(draining=True)
+    pid = packet["packet_id"]
+    report = world.product.reports / (pid + "-checkpoint.json")
+    if mode != "approved":
+        assert not report.exists()
+        return
+    row = json.loads(report.read_text())
+    assert row["failure_stage"] == "INTERRUPTED" and not row["completion_verified"]
+    monkeypatch.setattr(cp, "protection_ready", lambda _: True)
+    monkeypatch.setattr(cp.transport, "publish_checkpoint", lambda clone, row, **kw:
+        {"number": 42, "url": f"https://github.com/{row['repository']}/pull/42", "head_sha": row["head_sha"],
+         "branch": cp.transport.branch_name(pid), "is_draft": True})
+    monkeypatch.setattr(cp.transport, "verify_draft", lambda clone, repo, pid, pr: pr)
+    monkeypatch.setattr(cp.transport, "other_pr_paths", lambda *_: [])
+    turn = world.step()
+    assert turn["status"] == "DISPATCHED", turn
+    assert world.launches[-1]["continuation"]["checkpoint_packet_id"] == pid
+    assert world.launches[-1]["base_sha"] == row["head_sha"]
