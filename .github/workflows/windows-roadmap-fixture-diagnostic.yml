@@ -1,0 +1,42 @@
+name: Windows roadmap fixture diagnostic
+
+on:
+  push:
+    branches: [diagnostic/windows-roadmap-fixture]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: old-fixture
+            ref: 9aeb255bb554f560f5d16263820977cfe6bd4b8f
+          - variant: compact-fixture
+            ref: c1776400eb7eadc8447476354cbe08bd5826069f
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.ref }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e ".[dev,mcp]"
+      - name: Reproduce with Azathoth-length scratch paths
+        shell: pwsh
+        run: |
+          git -c core.longpaths=false --version
+          $env:GIT_CONFIG_COUNT = '1'
+          $env:GIT_CONFIG_KEY_0 = 'core.longpaths'
+          $env:GIT_CONFIG_VALUE_0 = 'false'
+          $env:PYTHONUTF8 = '1'
+          $root = [IO.Path]::GetPathRoot($env:RUNNER_TEMP)
+          $scratch = Join-Path $root 'Users\sample\AppData\Local\Temp\ig-12345678\main'
+          Write-Host "Git longpaths: $(git config --get core.longpaths)"
+          Write-Host "Scratch length: $($scratch.Length)"
+          python -m pytest -q --basetemp "$scratch" tests/test_iron_god_product_lane.py::test_an_empty_backlog_is_refilled_from_the_roadmap_and_the_item_merges_through_the_normal_gates
+          exit $LASTEXITCODE
