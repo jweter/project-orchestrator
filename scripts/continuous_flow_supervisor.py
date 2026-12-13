@@ -33,6 +33,7 @@ from project_orchestrator import parallel_runtime as _parallel_runtime
 from project_orchestrator import telemetry_continuation as _telemetry
 from project_orchestrator import activation_capability as _authority
 from project_orchestrator import supervisor_runtime as _supervisor_runtime
+from project_orchestrator import iron_god_resident_wake as _resident_wake
 from project_orchestrator import iron_god_advisory_mailbox as _advisory_mailbox
 from project_orchestrator import iron_god_observability as _observability
 from project_orchestrator.frontier_replenishment import replenish_frontiers, reconcile_issue_cycle
@@ -665,6 +666,7 @@ def main()->int:
     except (OSError,json.JSONDecodeError,TypeError,ValueError): product_proof={}
     previous_repository=previous_builder_status=rotation_evidence=None
     worker_pool=ParallelWorkerPool(**_supervisor_runtime.COMMISSIONING_WORKER_LIMITS); atexit.register(worker_pool.shutdown,wait=False)
+    completion_wake=_resident_wake.enable(); worker_pool.wake_on_completion(completion_wake.set)
     dead_builder_reconciliation=_supervisor_runtime.reconcile_dead_builder_states(state); workspace_provisioning=_authority.ensure_portfolio_workspaces(repo,workspace,state,ensure_workspace_fn=ensure_workspace)
     progress_sequence=0
     while True:
@@ -911,6 +913,6 @@ def main()->int:
             _observability.record_supervisor_pass(state)
         except Exception:
             pass  # Telemetry must never block an authorized development pass.
-        _supervisor_runtime.wait_for_completion_or_reclaim(worker_pool,delay,state)
+        _supervisor_runtime.wait_for_completion_or_reclaim(worker_pool,delay,state,wake=completion_wake)
 if __name__=="__main__": raise SystemExit(main())
 

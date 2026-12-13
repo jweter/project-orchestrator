@@ -38,6 +38,7 @@ from typing import Any, Callable
 
 from . import iron_god_owner_control as owner_controller
 from . import iron_god_temp as engine_temp
+from .iron_god_resident_wake import observe_child_exit
 from .iron_god_workspace import canon_workspace
 from .canon_worker_memory import prepare_worker_memory_handoff, render_worker_memory_handoff
 from .iron_god_calibration import capability_gate, load_profile, remove_tree
@@ -230,6 +231,7 @@ def spawn_worker(release_repo: Path, packet_path: Path, handback_path: Path, *,
             stdin=subprocess.DEVNULL, creationflags=flags,
         )
     fingerprint = owner_controller.process_start_fingerprint(process.pid) or ""
+    observe_child_exit(process)
     return {"pid": process.pid, "process_start_fingerprint": fingerprint,
             "host": owner_controller.socket.gethostname()}
 

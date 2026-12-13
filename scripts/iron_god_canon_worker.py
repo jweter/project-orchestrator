@@ -31,6 +31,7 @@ for _path in (str(ROOT / "src"), str(ROOT)):
 from project_orchestrator.execution_authority import evaluate_execution_authority  # noqa: E402
 from project_orchestrator.execution_runtime import NativeWindowsRuntime, RuntimeRequest  # noqa: E402
 from project_orchestrator.iron_god_calibration import remove_tree  # noqa: E402
+from project_orchestrator.state_io import atomic_json  # noqa: E402
 
 MAX_TAIL = 4000
 LEAN_AIDER_FLAGS = ("--map-tokens", "0", "--no-detect-urls", "--edit-format", "whole")
@@ -63,10 +64,7 @@ def _now() -> str:
 
 
 def _write(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    temp.replace(path)
+    atomic_json(path, payload)
 
 
 def _under(path: str, roots: list[str]) -> bool:

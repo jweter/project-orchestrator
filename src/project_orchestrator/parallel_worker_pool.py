@@ -52,8 +52,13 @@ class ParallelWorkerPool(Generic[T]):
             thread_name_prefix="exponential-engine",
         )
         self._running: dict[str, RunningWork[T]] = {}
+        self._completion_callback: Callable[[], None] | None = None
         self._dispatch_sequence = 0
         self._last_served: dict[str, int] = {}
+
+    def wake_on_completion(self, callback: Callable[[], None]) -> None:
+        """Attach the resident's wake event before submitting workers."""
+        self._completion_callback = callback
 
     def _running_for(self, product: str) -> int:
         return sum(1 for work in self._running.values() if work.slot.product == product)
@@ -99,6 +104,9 @@ class ParallelWorkerPool(Generic[T]):
             raise RuntimeError("worker slot already active")
         future = self._executor.submit(fn, *args, **kwargs)
         self._running[slot.worker_id] = RunningWork(slot=slot, future=future)
+        callback = self._completion_callback
+        if callback is not None:
+            future.add_done_callback(lambda _future: callback())
         # Only an accepted submission changes fairness history.
         self._dispatch_sequence += 1
         self._last_served[slot.product] = self._dispatch_sequence
