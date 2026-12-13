@@ -1306,6 +1306,61 @@ def recover_review_observation(lane: ProductLane, github: GitHub, packet_id: str
     return True
 
 
+def recover_ci_observation(lane: ProductLane, github: GitHub, packet_id: str,
+                           item: dict[str, Any], *, now: float) -> bool:
+    """Re-enter normal delivery only when the exact locally verified PR is now green.
+
+    A cancelled or delayed CI run is not a permanent rejection of its code.
+    Reopening grants no merge authority and never starts another model attempt.
+    Give each exact head at most one renewed review window.
+    """
+    reasons = {"BLOCKED_CI_FAILED", "BLOCKED_NO_CI_REPORTED", "BLOCKED_CI_TIMEOUT",
+               "BLOCKED_CI_OBSERVATION_TIMEOUT"}
+    if (item.get("state") != "BLOCKED" or item.get("reason") not in reasons
+            or not item.get("pr") or item.get("lane") in {"godot", "cpp"}
+            or item.get("external_merge_observed")):
+        return False
+    head, repo, number = item["head_sha"], item["repository"], item["pr"]["number"]
+    prior = item.get("recovered_ci_green") or {}
+    if prior.get("head_sha") == head or not _verified(lane, str(item.get("verified_by") or packet_id), head):
+        return False
+    packet = lane._json(lane.packets / f"{packet_id}.json", {})
+    slice_id = (packet.get("slice") or {}).get("id")
+    if not slice_id:
+        return False
+    history = backlog.load_state(lane.root)["items"].get(slice_id, {})
+    if history.get("outcome") != "PR_BLOCKED" or (history.get("packets") or [None])[-1] != packet_id:
+        return False
+
+    def exact_green(pr: dict) -> bool:
+        if continuation_identity_problem(repo, item["branch"], number, head, pr) or pr.get("isDraft") is not False:
+            return False
+        checks = pr.get("statusCheckRollup")
+        return bool(isinstance(checks, list) and checks
+                    and all(isinstance(c, dict) and c.get("status") == "COMPLETED"
+                            and c.get("conclusion") in {"SUCCESS", "NEUTRAL", "SKIPPED"} for c in checks)
+                    and any(c.get("conclusion") == "SUCCESS" for c in checks))
+    try:
+        if not exact_green(github.pull_request(repo, number)):
+            return False
+        checks = github.checks(repo, number)
+        if ci_verdict(checks, published_at=now, now=now) != "PASS":
+            return False
+        if not exact_green(github.pull_request(repo, number)):
+            return False
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, subprocess.TimeoutExpired):
+        return False
+    # Existing backlog claim and independently verified head stay unchanged.
+    current = backlog.load_state(lane.root)["items"].get(slice_id, {})
+    if current != history:
+        return False
+    item["recovered_ci_green"] = {"head_sha": head, "previous_reason": item["reason"],
+                                  "previous_published_at": item.get("published_at"), "at_utc": _now()}
+    item.update(state="AWAITING_CI", published_at=now)
+    item.pop("reason", None)
+    return True
+
+
 def advance_publications(lane: ProductLane, release_repo: Path, *, github: GitHub, memory_root: Path | None,
                          now: Callable[[], float] = time.time, merge: str = "auto",
                          release_sha: str | None = None,
@@ -1324,6 +1379,11 @@ def advance_publications(lane: ProductLane, release_repo: Path, *, github: GitHu
                 _save_publications(lane, items)
                 events.append({"packet_id": packet_id, "state": item["state"],
                                "reason": "RECOVERED_EXACT_HEAD_REVIEW_OBSERVATION"})
+                continue
+            if recover_ci_observation(lane, github, packet_id, item, now=now()):
+                _save_publications(lane, items)
+                events.append({"packet_id": packet_id, "state": item["state"],
+                               "reason": "RECOVERED_EXACT_HEAD_CI_GREEN"})
                 continue
             observed = reconcile_terminal_publication(lane, github, packet_id, item)
             before = item.get("external_revalidation_checked_at")
