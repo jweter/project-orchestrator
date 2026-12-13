@@ -294,6 +294,7 @@ def advance(
     spawn: Callable[[Path, Path, Path, str], dict[str, Any] | None],
     liveness: Callable[[dict[str, Any]], str],
     authorized: Callable[[], bool] = lambda: False,
+    start_fence: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Start one release-bound author or harvest its result, never replay blindly."""
     if not eligible(request, repository=request.get("repository", ""), base=base):
@@ -405,9 +406,19 @@ def advance(
         resume = job["resume_checkpoint"]
         if not isinstance(resume, dict) or not verify_resume(request, clone, resume):
             return {"status": "NOT_READY", "reason": "GODOT_CHECKPOINT_IDENTITY_UNVERIFIED"}
+    if start_fence is not None and not start_fence():
+        return {"status": "NOT_AUTHORIZED", "reason": "GODOT_DRAFT_DISPATCH_FENCE_CHANGED"}
     lease_id = reserve()
     if not lease_id:
         return {"status": "WAITING_FOR_RUNTIME_LEASE"}
+    if start_fence is not None:
+        try:
+            still_authorized = start_fence()
+        except Exception:
+            still_authorized = False
+        if not still_authorized:
+            release(lease_id)  # no worker has been spawned
+            return {"status": "NOT_AUTHORIZED", "reason": "GODOT_DRAFT_DISPATCH_FENCE_CHANGED"}
     path.parent.mkdir(parents=True, exist_ok=True)
     request_file = path.with_suffix(".request.json")
     result_file = path.with_suffix(".result.json")

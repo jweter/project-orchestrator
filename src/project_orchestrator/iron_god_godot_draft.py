@@ -1,11 +1,13 @@
 """Replay-safe remote draft transport for Godot's existing durable job claim.
 
-This adapter is not yet called by the live scheduler. The caller must supply
-current graph admission, foreign path reservations, and target CI/promotion
-protection. It never promotes or merges a draft and never starts a model.
+The resident supplies current graph admission, foreign path reservations and
+target CI/promotion protection. Only independently completed drafts can be
+marked ready, then the common publication gate handles review and merge.
 """
 from __future__ import annotations
 
+import json
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -23,8 +25,10 @@ def _same_request(original: dict, current: dict) -> bool:
 
 
 def _overlap(paths: list[str], reserved: set[str]) -> bool:
+    def normal(p: str) -> str:
+        return p.replace(chr(92), "/").casefold()
     return any(a == b or a.startswith(b + "/") or b.startswith(a + "/")
-               for a in paths for b in reserved)
+               for a in map(normal, paths) for b in map(normal, reserved))
 
 
 def advance(root: Path, request: dict, clone: Path, *, authorized: Callable[[], bool],
@@ -295,3 +299,97 @@ def stage_completed(root: Path, request: dict, clone: Path, *, authorized: Calla
     job["draft_checkpoint"] = {**journal, "state": "COMPLETED_DRAFT", "pr": updated}
     atomic_json(path, job)
     return updated
+
+
+def handoff_completed(root: Path, request: dict, clone: Path, *, authorized: Callable[[], bool],
+                      current_request: Callable[[], dict | None], protection_ready: Callable[[str], bool],
+                      foreign_paths: Callable[[dict], list[str]], read_report: Callable[[str], dict],
+                      register: Callable[[str, dict], None]) -> dict:
+    """Promote the exact independently completed draft after canonical CI, then
+    register it with the common delivery lane. No direct merge or extra PR.
+    A durable ready intent is recorded only after observing green native CI.
+    """
+    repo, base = request["repository"], request["exact_head"]
+    path = gd.job_path(root, request)
+    pid = "godot-" + path.stem
+    branch = transport.branch_name(pid)
+    job = gd.read_job(root, request)
+    journal = job.get("draft_checkpoint") or {}
+    pr = journal.get("pr")
+    result = job.get("result") or {}
+    head = result.get("head")
+    if (not gd.eligible(request, repository=repo, base=base) or job.get("state") != "BUILT"
+            or job.get("request") != request or job.get("base") != base
+            or journal.get("state") not in {"COMPLETED_DRAFT", "READY_INTENT"}
+            or journal.get("packet_id") != pid or journal.get("base_sha") != base or journal.get("branch") != branch
+            or journal.get("verified_by") != pid or journal.get("target_head") != head
+            or not isinstance(pr, dict) or pr.get("head_sha") != head or pr.get("branch") != branch
+            or pr.get("is_draft") is not True or not isinstance(head, str) or not gd.HEX.fullmatch(head)
+            or result.get("request") != request["id"] or result.get("base") != base
+            or result.get("status") != "BUILT_AND_VERIFIED" or journal.get("completion_ref") != gd.checkpoint_ref(request, head)):
+        raise ValueError("GODOT_READY_IDENTITY_UNVERIFIED")
+    module, oracle = (request["gdscript"][k] for k in ("module", "test_script"))
+    scope = {module, oracle, *([request["graph_path"]] if request.get("graph_path") else [])}
+    def local_proof() -> bool:
+        report = read_report(pid)
+        pin = gd._git(clone, "rev-parse", "--verify", journal["completion_ref"])
+        return (isinstance(report, dict) and report.get("passed") is True and report.get("head_sha") == head
+                and report.get("base_sha") == base and {c.get("name") for c in report.get("checks", []) if c.get("ok") is True}
+                == {"parse", "independent_test", "canonical_preflight"}
+                and pin.returncode == 0 and pin.stdout.strip() == head and gd.checkpoint_scope(request, clone, base, head))
+    def observe() -> tuple[dict, dict]:
+        row = json.loads(transport._run("gh", "pr", "view", str(pr["number"]), "--repo", repo, "--json",
+                                        transport.PR_FIELDS + ",statusCheckRollup"))
+        if (not isinstance(row, dict) or type(row.get("isDraft")) is not bool
+                or transport.exact_draft([{**row, "isDraft": True}], repo, branch, head) != pr
+                or transport.remote_head(clone, branch) != head):
+            raise ValueError("GODOT_READY_REMOTE_IDENTITY_CHANGED")
+        return row, {**pr, "is_draft": row["isDraft"]}
+    def green(row: dict) -> bool:
+        checks = row.get("statusCheckRollup")
+        return (isinstance(checks, list) and bool(checks)
+                and all(isinstance(c, dict) and c.get("status") == "COMPLETED"
+                        and c.get("conclusion") in {"SUCCESS", "NEUTRAL", "SKIPPED"} for c in checks)
+                and any(c.get("name") == "Canonical preflight" and c.get("conclusion") == "SUCCESS" for c in checks))
+    def fence() -> bool:
+        admitted = current_request()
+        if (authorized() is not True or protection_ready(repo) is not True or gd.read_job(root, request) != job
+                or not _same_request(request, admitted) or not local_proof()):
+            return False
+        conflicts = admitted.get("reserved_conflicts")
+        if not isinstance(conflicts, list) or any(p != module for p in conflicts):
+            return False
+        row, observed = observe()
+        if not row["isDraft"] and journal["state"] != "READY_INTENT":
+            return False
+        if journal["state"] == "READY_INTENT" and not green(row):
+            return False
+        other = foreign_paths(observed)
+        return isinstance(other, list) and all(isinstance(p, str) and p for p in other) and not _overlap(other, scope)
+    if not fence():
+        raise ValueError("GODOT_READY_CLAIM_UNVERIFIED")
+    row, observed = observe()
+    if not green(row):
+        return {"status": "WAITING_FOR_CHECKPOINT_CI", "id": request["id"]}
+    if journal["state"] != "READY_INTENT":
+        if not row["isDraft"]:
+            raise ValueError("GODOT_UNEXPECTED_READY")
+        journal = {**journal, "state": "READY_INTENT", "published_at": time.time()}
+        job["draft_checkpoint"] = journal
+        atomic_json(path, job)
+    if not fence():
+        raise ValueError("GODOT_READY_CLAIM_UNVERIFIED")
+    if observed["is_draft"]:
+        if not transport.ready_checkpoint(repo, pid, pr, authorized=authorized, current_claim=fence, ready_intent=True):
+            return {"status": "WAITING_FOR_CHECKPOINT_CI", "id": request["id"]}
+    row, observed = observe()
+    if observed["is_draft"] or not green(row) or not fence():
+        raise ValueError("GODOT_READY_TRANSPORT_UNCONFIRMED")
+    item = gd.publication_item(request, {**result, "branch": branch}, pid)
+    item.update(state="AWAITING_CI", pr=observed, published_at=journal["published_at"],
+                checkpoint_completion_verified=True)
+    register(pid, item)
+    job["draft_checkpoint"] = {**journal, "state": "HANDED_OFF", "pr": observed}
+    job["state"] = "PUBLISHED"
+    atomic_json(path, job)
+    return {"status": "PUBLICATION_REGISTERED", "id": request["id"], "verifier": pid}

@@ -241,7 +241,10 @@ def other_pr_paths(repository: str, pid: str, pr: dict) -> list[str]:
     if not isinstance(rows, list) or len(rows) >= 100 or any(not isinstance(r, dict) for r in rows):
         raise CheckpointPublicationError("CHECKPOINT_OPEN_PR_SCOPE_UNVERIFIED")
     own = [r for r in rows if r.get("number") == pr.get("number")]
-    if exact_draft(own, repository, branch_name(pid), pr["head_sha"]) != pr:
+    expected_draft = pr.get("is_draft")
+    if (type(expected_draft) is not bool or len(own) != 1 or own[0].get("isDraft") is not expected_draft
+            or exact_draft([{**own[0], "isDraft": True}], repository, branch_name(pid), pr["head_sha"])
+            != {**pr, "is_draft": True}):
         raise CheckpointPublicationError("CHECKPOINT_PR_IDENTITY_CHANGED")
     held = set()
     for r in rows:

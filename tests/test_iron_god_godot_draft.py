@@ -239,3 +239,178 @@ def test_completed_godot_candidate_updates_original_draft_only(world, monkeypatc
     assert cp.remote_head(clone, branch) == head and state["creates"] == 1
     assert complete() == completed["pr"]
     assert state["pr"]["isDraft"] is True  # normal CI/review handoff remains separate
+
+
+@pytest.mark.parametrize("mode", ["green", "pending", "missing_canonical", "red", "lost_ready", "lost_register", "foreign", "unprotected", "revoked", "unexpected_ready"])
+def test_completed_draft_handoff_to_common_publication_gate(world, monkeypatch, mode):
+    import json
+    from project_orchestrator import iron_god_product_lane as product
+    state, req, clone, root, branch, commit, advance = world
+    head = commit(1)
+    advance()
+    job = gd.read_job(root, req)
+    pid = "godot-" + gd.job_path(root, req).stem
+    job.update(state="BUILT", result={"request": req["id"], "base": req["exact_head"], "head": head,
+        "status": "BUILT_AND_VERIFIED", "branch": gd.attempt_branch(req, job["attempt_token"])})
+    job["draft_checkpoint"].update(state="COMPLETED_DRAFT", completion_ref=gd.checkpoint_ref(req, head), verified_by=pid)
+    atomic_json(gd.job_path(root, req), job)
+    current = {**req, "reserved_conflicts": [req["gdscript"]["module"]]}
+    report = {"passed": True, "head_sha": head, "base_sha": req["exact_head"],
+              "checks": [{"name": n, "ok": True} for n in ("parse", "independent_test", "canonical_preflight")]}
+    checks = [{"name": "Canonical preflight", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+    if mode == "pending":
+        checks[0]["status"] = "IN_PROGRESS"
+    if mode == "missing_canonical":
+        checks[0]["name"] = "other"
+    if mode == "red":
+        checks[0]["conclusion"] = "FAILURE"
+    if mode == "unexpected_ready":
+        state["pr"]["isDraft"] = False
+    actual_run = cp._run
+    ready_calls = []
+    lose_ready = mode == "lost_ready"
+    def run(*args):
+        nonlocal lose_ready
+        if "view" in args:
+            return json.dumps({**state["pr"], "headRefOid": head, "statusCheckRollup": checks})
+        if "ready" in args:
+            ready_calls.append(1)
+            state["pr"]["isDraft"] = False
+            if lose_ready:
+                lose_ready = False
+                raise OSError("lost ready response")
+            return ""
+        return actual_run(*args)
+    monkeypatch.setattr(cp, "_run", run)
+    lane = product.ProductLane(root.parent / "runtime")
+    # Keep the fixture's existing durable Godot job root while exercising real
+    # common packet/publication registration and the resident entry point.
+    atomic_json(lane.reports / f"{pid}-verification.json", report)
+    registered = []
+    lose_register = mode == "lost_register"
+    def register(verifier, item):
+        nonlocal lose_register
+        product._add_godot_publication(lane, verifier, item, req)
+        registered.append(verifier)
+        if lose_register:
+            lose_register = False
+            raise OSError("lost registration response")
+    context = {"authorized": lambda: mode != "revoked", "current_request": lambda: current,
+               "protection_ready": lambda _: mode != "unprotected",
+               "foreign_paths": lambda _: [req["gdscript"]["test_script"]] if mode == "foreign" else []}
+    def handoff():
+        return draft.handoff_completed(root, req, clone, **context, read_report=lambda _: report, register=register)
+    if mode in {"foreign", "unprotected", "revoked", "unexpected_ready"}:
+        with pytest.raises(ValueError, match="GODOT_READY_CLAIM_UNVERIFIED"):
+            handoff()
+        assert not ready_calls and not registered
+        return
+    if mode in {"pending", "missing_canonical", "red"}:
+        assert handoff()["status"] == "WAITING_FOR_CHECKPOINT_CI"
+        assert gd.read_job(root, req)["draft_checkpoint"]["state"] == "COMPLETED_DRAFT"
+        assert not ready_calls and not registered
+        return
+    if mode in {"lost_ready", "lost_register"}:
+        with pytest.raises(OSError, match="lost"):
+            handoff()
+        assert gd.read_job(root, req)["draft_checkpoint"]["state"] == "READY_INTENT"
+    assert handoff()["status"] == "PUBLICATION_REGISTERED"
+    assert gd.read_job(root, req)["state"] == "PUBLISHED"
+    assert len(ready_calls) == 1 and state["creates"] == 1
+    record = lane.publications()["items"][pid]
+    assert record["state"] == "AWAITING_CI" and record["pr"]["number"] == 42 and record["pr"]["is_draft"] is False
+    assert record["head_sha"] == head and product._verified(lane, pid, head)
+
+
+@pytest.mark.parametrize("mode", ["complete", "foreign", "revoked_after_lease", "disabled"])
+def test_resident_dispatches_and_completes_original_godot_draft(world, monkeypatch, mode):
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+    from project_orchestrator import iron_god_product_lane as product
+    state, req, clone, root, branch, commit, advance = world
+    head = commit(1)
+    pr = advance()
+    job = gd.read_job(root, req)
+    job["attempts"] = 1
+    atomic_json(gd.job_path(root, req), job)
+    current = {**req, "reserved_conflicts": [req["gdscript"]["module"]]}
+    lane = product.ProductLane(root.parent / "runtime")
+    live = SimpleNamespace(root=root, state_root=lane.state_root, reports=lane.reports,
+                           _json=lane._json, workspaces=lane.workspaces, active=lambda: None)
+    allowed = {"value": True}
+    outcomes, launched, released, acquired = [], [], [], []
+    context = {"authorized": lambda: allowed["value"], "current_request": lambda: current,
+               "protection_ready": lambda _: True,
+               "foreign_paths": lambda _: [req["gdscript"]["module"]] if mode == "foreign" else []}
+    monkeypatch.setattr(product, "godot_draft_context", lambda *_: context)
+    monkeypatch.setattr(product.owner_controller, "evaluate", lambda *a, **kw: SimpleNamespace(permitted=allowed["value"]))
+    monkeypatch.setattr(product, "load_profiles", lambda *_: {})
+    monkeypatch.setattr(product, "available_gib", lambda: 8.0)
+    monkeypatch.setattr(product, "recent_pressure", lambda: False)
+    monkeypatch.setattr(product.model_routing, "route", lambda *a, **kw: SimpleNamespace(model="qwen3.5:4b"))
+    monkeypatch.setattr(product.local_drafter, "drafting_in_progress", lambda *_: False)
+    monkeypatch.setattr(product.task_decomposer, "planning_in_progress", lambda *_: False)
+    monkeypatch.setattr(product.roadmap_progress, "verifying", lambda *_: False)
+    monkeypatch.setattr(product, "godot_job_outcome", lambda _l, _r, row: outcomes.append(row))
+    monkeypatch.setattr(gd.builder, "toolchain_problems", lambda *_: [])
+    def acquire():
+        acquired.append(1)
+        if mode == "revoked_after_lease":
+            allowed["value"] = False
+        return "lease"
+    monkeypatch.setattr(product, "runtime_lease", lambda _: (acquire, released.append))
+    def spawn(release_repo, release_sha, request_file, *args, **kw):
+        launched.append(json.loads(request_file.read_text(encoding="utf-8")))
+        return {"pid": 9, "host": "fixture", "process_start_fingerprint": "start"}
+    monkeypatch.setattr(product, "spawn_godot_author", spawn)
+    def step():
+        product.build_godot_requests(live, req["repository"], {"local_requests": [current]}, clone, req["exact_head"],
+            (clone, req["exact_head"]), object(), checkpoint_workflows=None if mode == "disabled" else {req["repository"]: "a"*40})
+    step()
+    if mode != "complete":
+        assert not launched and state["creates"] == 1
+        if mode == "revoked_after_lease":
+            assert released == ["lease"] and gd.read_job(root, req)["state"] == "FAILED"
+        else:
+            assert not acquired
+        return
+    assert len(launched) == 1 and launched[0]["_resume_checkpoint"]["head_sha"] == head
+    active = gd.read_job(root, req)
+    author_branch = gd.attempt_branch(req, active["attempt_token"])
+    workspace = clone.parent / "godot-lane" / author_branch.replace("/", "-")
+    subprocess.run(["git", "-C", str(clone), "worktree", "add", "-b", author_branch, str(workspace), head], check=True)
+    (workspace / req["gdscript"]["module"]).write_text("extends Node\nfunc value(): return 2\n")
+    subprocess.run(["git", "-C", str(workspace), "add", "--", req["gdscript"]["module"]], check=True)
+    subprocess.run(["git", "-C", str(workspace), "commit", "-qm", "completed implementation"], check=True)
+    final = subprocess.check_output(["git", "-C", str(workspace), "rev-parse", "HEAD"], text=True).strip()
+    result = {"status": "BUILT_AND_VERIFIED", "request": req["id"], "base": req["exact_head"], "head": final,
+              "branch": author_branch, "workspace": str(workspace), "preflight": {"ok": True, "head_sha": final}}
+    atomic_json(Path(active["result_path"]), result)
+    monkeypatch.setattr(product, "worker_liveness", lambda _: "DEAD")
+    # A harvest must release the existing lease, but must not create a second PR.
+    live.clone = lambda _: clone
+    product.harvest_godot_jobs(live, object(), release_sha=req["exact_head"])
+    assert released == ["lease"] and gd.read_job(root, req)["state"] == "BUILT"
+    monkeypatch.setattr(gd, "independent_verification", lambda *a, **kw: {
+        "passed": True, "base_sha": req["exact_head"], "head_sha": final,
+        "checks": [{"name": n, "ok": True} for n in ("parse", "independent_test", "canonical_preflight")]})
+    actual_run = cp._run
+    ready = []
+    def run(*args):
+        if "view" in args:
+            return json.dumps({**state["pr"], "headRefOid": cp.remote_head(clone, branch),
+                "statusCheckRollup": [{"name": "Canonical preflight", "status": "COMPLETED", "conclusion": "SUCCESS"}]})
+        if "ready" in args:
+            ready.append(1)
+            state["pr"]["isDraft"] = False
+            return ""
+        return actual_run(*args)
+    monkeypatch.setattr(cp, "_run", run)
+    register = product._add_godot_publication
+    monkeypatch.setattr(product, "_add_godot_publication", lambda _l, pid, item, request: register(lane, pid, item, request))
+    step()
+    assert gd.read_job(root, req)["state"] == "PUBLISHED", outcomes
+    record = lane.publications()["items"]["godot-" + gd.job_path(root, req).stem]
+    assert record["head_sha"] == final and record["pr"]["number"] == pr["number"]
+    assert record["state"] == "AWAITING_CI" and state["creates"] == 1 and ready == [1] and len(launched) == 1
