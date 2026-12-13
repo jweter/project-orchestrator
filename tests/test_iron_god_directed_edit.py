@@ -121,3 +121,34 @@ def test_the_prompt_states_what_each_block_must_hold_and_the_repository_rules():
     added = de.build_prompt(MODULE, "pkg/mod.py", "Use a helper.", ["change"], failure="",
                             add=[{"name": "_helper", "after": "keep", "spec": "returns 2"}])
     assert "Define no other top-level name besides _helper." in added
+
+
+@pytest.mark.parametrize("mutation", ["valid", "formatted", "unrelated_function", "class_attribute", "docstring", "statement", "new_helper"])
+def test_checkpoint_directed_scope_is_reconstructed_from_original_units(mutation):
+    candidate = de.apply_reply(MODULE, fenced("def area(self) -> int:\n    return self.size * 2"), ["Box.area"], add=[])
+    changes = {"formatted": ("self.size * 2", "self.size*2"),
+               "unrelated_function": ("return value\n", "return 0\n"),
+               "class_attribute": ("size = 1", "size = 9"),
+               "docstring": ("Doc.", "Modified."),
+               "statement": ("LIMIT = 3", "LIMIT = 3\nprint('unexpected')"),
+               "new_helper": ("LIMIT = 3", "LIMIT = 3\n\ndef extra(): return 0")}
+    if mutation in changes:
+        candidate = candidate.replace(*changes[mutation], 1)
+    assert de.verify_candidate(MODULE, candidate, ["Box.area"], add=[]) is (mutation in {"valid", "formatted"})
+
+
+def test_checkpoint_directed_addition_must_keep_approved_anchor():
+    additions = [{"name": "helper", "after": "keep", "spec": "seven"}]
+    candidate = de.apply_reply(MODULE, fenced("def change(value: int) -> int:\n    return value + 2", "def helper() -> int:\n    return 7"), ["change"], add=additions)
+    assert de.verify_candidate(MODULE, candidate, ["change"], add=additions)
+    misplaced = candidate.replace("def helper() -> int:\n    return 7\n", "") + "\n\ndef helper() -> int:\n    return 7\n"
+    assert not de.verify_candidate(MODULE, misplaced, ["change"], add=additions)
+
+
+def test_checkpoint_import_span_cannot_swallow_unrelated_statements():
+    original = "import json\nprint('required')\nimport re\n"
+    assert not de.verify_candidate(original, "import os\n", ["imports"], add=[])
+
+
+def test_checkpoint_rejects_overlapping_class_and_method_targets():
+    assert not de.verify_candidate(MODULE, MODULE, ["Box", "Box.area"], add=[])

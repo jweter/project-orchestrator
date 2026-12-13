@@ -3758,3 +3758,60 @@ def test_checkpoint_continuation_identity_requires_exact_same_repository_draft()
     assert pl.continuation_identity_problem(REPOS[0], branch, 1, head, row, require_draft=True) is None
     assert pl.continuation_identity_problem(REPOS[0], branch, 1, head, {**row, "isDraft": False},
                                             require_draft=True) == "CONTINUATION_NOT_DRAFT"
+
+
+@pytest.mark.parametrize("mode", ["green", "red", "wrong_head", "draft", "race", "unverified", "repeated", "owner_review", "missing_branch"])
+def test_ci_block_recovers_exact_verified_head_without_bypassing_review(compact_env, monkeypatch, mode):
+    env = compact_env
+    backlog_env(env, [backlog_item("RS-1", REPOS[1])])
+    runner, github = Runner(plan=never_plans, agent=build_then_repair_agent), FakeGitHub(("pass",))
+    pid, item, head = published(env, runner, github)
+    lane = pl.ProductLane(env.state)
+    github.buckets = ["cancel"]
+    pl.advance_publications(lane, env.release, github=github, memory_root=env.memory)
+    blocked = only_item(env)
+    assert blocked["reason"] == "BLOCKED_CI_FAILED"
+    github.buckets = ["fail" if mode == "red" else "pass"]
+    github.settled = False
+    observe = github.pull_request
+    observations = []
+    def pr(repo, number):
+        value = observe(repo, number)
+        observations.append(value)
+        if mode == "draft":
+            value["isDraft"] = True
+        if mode == "wrong_head" or mode == "race" and len(observations) > 1:
+            value["headRefOid"] = "e" * 40
+        return value
+    monkeypatch.setattr(github, "pull_request", pr)
+    if mode == "unverified":
+        (lane.reports / f"{pid}-verification.json").unlink()
+    if mode == "repeated":
+        blocked["recovered_ci_green"] = {"head_sha": head}
+        pl._save_publications(lane, {pid: blocked})
+    if mode == "missing_branch":
+        blocked.pop("branch")
+        pl._save_publications(lane, {pid: blocked})
+    merge = "review" if mode == "owner_review" else "auto"
+    pl.advance_publications(lane, env.release, github=github, memory_root=env.memory, merge=merge)
+    recovered = only_item(env)
+    if mode not in {"green", "owner_review"}:
+        assert recovered["state"] == "BLOCKED"
+        assert not github.merged
+        if mode == "missing_branch":
+            assert len(observations) == 1  # terminal observation only, no CI recovery probe
+        return
+    assert recovered["state"] == "AWAITING_CI"
+    assert recovered["recovered_ci_green"]["head_sha"] == head
+    assert recovered["recovered_ci_green"]["previous_reason"] == "BLOCKED_CI_FAILED"
+    pl.advance_publications(lane, env.release, github=github, memory_root=env.memory, merge=merge)
+    assert not github.merged
+    if mode == "owner_review":
+        assert only_item(env)["state"] == "AWAITING_OWNER_REVIEW"
+    else:
+        assert only_item(env)["readiness"]["reason"] == "REVIEW_SETTLE_WINDOW"
+        github.settled = True
+        pl.advance_publications(lane, env.release, github=github, memory_root=env.memory)
+        assert github.merged == [(item["repository"], item["pr"]["number"], head)]
+        assert only_item(env)["state"] == "MERGED"
+    assert runner.spawned == 1

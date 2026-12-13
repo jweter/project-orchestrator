@@ -298,3 +298,67 @@ def ready_checkpoint(repository: str, pid: str, pr: dict, *, authorized: Callabl
         return False
     _run("gh", "pr", "ready", str(number), "--repo", repository)
     return observe()["isDraft"] is False
+
+
+def scoped_ci_failure(repository: str, pid: str, pr: dict, *, paths: set[str]) -> dict | None:
+    """Read only exact-head GitHub Actions failure annotations inside the approved slice.
+
+    Missing/ambiguous evidence, cancelled or pending runs and infrastructure errors
+    do not authorize an implementation retry. Annotations are untrusted diagnostics.
+    """
+    if not paths or not all(isinstance(p, str) and re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*/)*[A-Za-z_][A-Za-z0-9_]*[.]py", p) for p in paths):
+        return None
+    head, number = pr["head_sha"], pr["number"]
+    def observe():
+        row = json.loads(_run("gh", "pr", "view", str(number), "--repo", repository, "--json",
+                              PR_FIELDS + ",statusCheckRollup"))
+        if (not isinstance(row, dict) or type(row.get("isDraft")) is not bool
+                or exact_draft([{**row, "isDraft": True}], repository, branch_name(pid), head) != pr):
+            raise CheckpointPublicationError("CHECKPOINT_PR_IDENTITY_CHANGED")
+        return row.get("statusCheckRollup") if row["isDraft"] else None
+    before = observe()
+    if not isinstance(before, list) or not before or any(not isinstance(c, dict) or c.get("status") != "COMPLETED"
+            or c.get("conclusion") not in {"SUCCESS", "NEUTRAL", "SKIPPED", "FAILURE"} for c in before):
+        return None
+    failures = [c.get("name") for c in before if c["conclusion"] == "FAILURE"]
+    if not failures or any(not isinstance(n, str) or not n for n in failures) or len(set(failures)) != len(failures):
+        return None
+    def runs():
+        data = json.loads(_run("gh", "api", f"repos/{repository}/commits/{head}/check-runs?filter=latest&per_page=100"))
+        rows = data.get("check_runs")
+        if (not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows)
+                or data.get("total_count") != len(rows) or len(rows) >= 100):
+            return None
+        return rows
+    rows = runs()
+    if rows is None:
+        return None
+    findings = []
+    for name in failures:
+        matches = [r for r in rows if r.get("name") == name]
+        if len(matches) != 1:
+            return None
+        run = matches[0]
+        run_id, count = run.get("id"), (run.get("output") or {}).get("annotations_count")
+        if (run.get("head_sha") != head or run.get("status") != "completed" or run.get("conclusion") != "failure"
+                or (run.get("app") or {}).get("slug") != "github-actions" or type(run_id) is not int or run_id <= 0
+                or type(count) is not int or not 0 < count < 100):
+            return None
+        annotations = json.loads(_run("gh", "api", f"repos/{repository}/check-runs/{run_id}/annotations?per_page=100"))
+        if (not isinstance(annotations, list) or len(annotations) != count
+                or any(not isinstance(a, dict) for a in annotations)):
+            return None
+        errors = [a for a in annotations if a.get("annotation_level") == "failure"]
+        if not errors:
+            return None
+        for a in errors:
+            message = a.get("message")
+            if (a.get("path") not in paths or not isinstance(message, str) or not message.strip()
+                    or type(a.get("start_line")) is not int or a["start_line"] < 1):
+                return None
+            findings.append({"check": name, "run_id": run_id, "path": a["path"], "line": a["start_line"],
+                             "message": message[:1000]})
+    # A rerun or changed PR during collection invalidates the observation.
+    if observe() != before or runs() != rows:
+        return None
+    return {"head_sha": head, "pr_number": number, "findings": findings}
