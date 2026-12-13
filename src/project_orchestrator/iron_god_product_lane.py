@@ -1475,7 +1475,8 @@ def _checkpoint_identity(lane: ProductLane, packet: dict, active: dict, handback
         and native["returncode"] != 0 and native.get("head_sha") == head)
     if (active.get("development_slot") is not True or active.get("launch_state") != "SPAWN_CONFIRMED"
             or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)
-            or packet.get("repair") or not item.get("id") or item["id"] != active.get("task_id")
+            or packet.get("repair") or (item.get("direct") and item["direct"].get("evidence_retry") is not True)
+            or not item.get("id") or item["id"] != active.get("task_id")
             or handback.get("status") != "FAIL" or not (early or native_failed)
             or handback.get("head_sha") != head or handback.get("repository") != packet.get("repository")
             or handback.get("branch") != packet.get("branch") or handback.get("probe_id") != pid):
@@ -1529,7 +1530,7 @@ def preserve_incomplete_checkpoint(lane: ProductLane, packet: dict, active: dict
         scope_problem = directed_scope_problem(ws, base, packet)
         if scope_problem:
             return scope_problem
-        if row.get("failure_stage") == "SLICE_TESTS":
+        if row.get("failure_stage") == "SLICE_TESTS" and not packet["slice"].get("direct"):
             # Re-derive the literal oracle from the original admitted packet in the detached verifier.
             # Do not trust the worker's own plan or a digest supplied by that worker.
             from scripts.iron_god_product_worker import PlanRejected, render_tests, validate_plan

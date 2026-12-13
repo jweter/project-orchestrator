@@ -47,7 +47,8 @@ def _candidate(lane: ProductLane, pid: str, item: dict, approved: list[dict], le
     if interrupted_stage and (packet.get("interrupted_checkpoints") is not True or row.get("liveness") != "DEAD"
                               or record.get("evidence_ref") != row.get("handback")):
         return None
-    if (not original or item.get("status") != "approved" or item.get("assignee") != backlog.AGENT_ID
+    if (not original or (original.get("direct") and original["direct"].get("evidence_retry") is not True)
+            or item.get("status") != "approved" or item.get("assignee") != backlog.AGENT_ID
             or backlog.conflicts(item, approved) or any(original.get(k) != item.get(k) for k in original)
             or not set(item.get("depends_on", [])) <= done
             or record.get("state") != ("PARKED" if interrupted_stage else "BLOCKED")

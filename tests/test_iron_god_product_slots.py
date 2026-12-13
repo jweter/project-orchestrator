@@ -826,3 +826,59 @@ def test_interrupted_directed_checkpoint_preserves_only_approved_units(world, mo
     assert turn["status"] == "DISPATCHED", turn
     assert world.launches[-1]["continuation"]["checkpoint_packet_id"] == pid
     assert world.launches[-1]["base_sha"] == row["head_sha"]
+
+
+@pytest.mark.parametrize("mode", ["approved", "disabled", "not_approved", "repeat", "collection"])
+def test_directed_failed_assertion_checkpoint(world, monkeypatch, mode):
+    from scripts import iron_god_product_worker as worker
+    from tests.test_iron_god_product_lane import direct_item
+    from project_orchestrator import iron_god_resident_checkpoints as cp
+    item = direct_item("DIRECT-ASSERT", REPOS[1], evidence_retry=mode != "not_approved")
+    policy = world.policy
+    backlog_env(world, [item])
+    world.policy = policy
+    world.policy["portfolio_rotation"].update(development_level=2, checkpoint_publication=True,
+        checkpoint_continuation=True, early_test_checkpoints=mode != "disabled")
+    assert world.step()["status"] == "DISPATCHED"
+    packet = world.launches[-1]
+    active = world.product.active()
+    responses = []
+    def generate(prompt, budget, check):
+        check()
+        responses.append(prompt)
+        value = 3 if mode == "repeat" or len(responses) == 1 else 4
+        return {"text": f"```python\ndef one():\n    return {value}\n```"}
+    def tests(ws, mod, path, check):
+        check()
+        if mode == "collection":
+            return {"ok": False, "returncode": 2, "command": f"python -m pytest -q {path}", "output_tail": "collection error"}
+        return worker.quick_test(ws, path)
+    original_mark = slots.mark_verification_ready
+    monkeypatch.setattr(slots, "mark_verification_ready", lambda root, packet, head, _pid:
+                        original_mark(root, packet, head, active["worker"]["pid"]))
+    handback = worker.execute_product_packet(packet, authority=lambda: True, generate=generate,
+        directed_tests=tests, gates=lambda *_: None, preflight=lambda *_: pytest.fail("native preflight must not run"),
+        format_files=lambda *_: "unchanged")
+    assert handback["status"] == "FAIL", handback
+    pid = packet["packet_id"]
+    atomic_json(world.product.handbacks / (pid + ".json"), handback)
+    world.processes[active["worker"]["pid"]] = "DEAD"
+    world.step(draining=True)
+    world.step(draining=True)
+    report = world.product.reports / (pid + "-checkpoint.json")
+    if mode not in {"approved", "repeat"}:
+        assert not report.exists()
+        return
+    row = json.loads(report.read_text())
+    assert row["failure_stage"] == "SLICE_TESTS" and row["completion_verified"] is False
+    assert len(responses) == 2  # no additional model call to preserve the candidate
+    assert handback["verification"][-1]["head_sha"] == row["head_sha"]
+    monkeypatch.setattr(cp, "protection_ready", lambda _: True)
+    monkeypatch.setattr(cp.transport, "publish_checkpoint", lambda clone, row, **kw:
+        {"number": 42, "url": f"https://github.com/{row['repository']}/pull/42", "head_sha": row["head_sha"],
+         "branch": cp.transport.branch_name(pid), "is_draft": True})
+    monkeypatch.setattr(cp.transport, "verify_draft", lambda clone, repo, pid, pr: pr)
+    monkeypatch.setattr(cp.transport, "other_pr_paths", lambda *_: [])
+    assert world.step()["status"] == "DISPATCHED"
+    assert world.launches[-1]["continuation"]["checkpoint_packet_id"] == pid
+    assert not world.github.merged

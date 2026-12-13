@@ -20,7 +20,10 @@ def targeted_failure(result: object, test: str) -> bool:
 
 def test_path(packet: dict) -> str | None:
     spec = packet.get("slice") or {}
-    # Only the measured build lane: directed function-edit contracts require a separate adapter.
+    direct = spec.get("direct")
+    if isinstance(direct, dict) and direct.get("evidence_retry") is True and not spec.get("build"):
+        test = direct.get("test_path")
+        return test if packet.get("early_test_checkpoints") is True and packet.get("development_slot") and isinstance(test, str) else None
     tests = spec.get("tests")
     if (packet.get("early_test_checkpoints") is True and packet.get("development_slot")
             and spec.get("build") and not spec.get("direct") and isinstance(tests, list) and len(tests) == 1
