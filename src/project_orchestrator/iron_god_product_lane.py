@@ -3032,7 +3032,7 @@ def harvest_godot_jobs(lane: ProductLane, lease_pool: Any) -> None:
             result = gdscript_lane.advance(
                 lane.root, request, base=str(job["base"]), clone=lane.clone(request["repository"]),
                 may_start=False, reserve=lambda: None, release=release, spawn=lambda *_args: None,
-                alive=worker_alive,
+                liveness=worker_liveness,
             )
             if result["status"] == "BUILT":
                 result = gdscript_lane.finalize(
@@ -3127,7 +3127,7 @@ def build_godot_requests(lane: ProductLane, name: str, report: dict[str, Any], c
                     release_repo, release_sha, request_file, result_file, source, exact_head,
                     lane.reports / f"godot-{result_file.stem}.log",
                     model=selected.model, state_root=lane.state_root),
-                alive=worker_alive,
+                liveness=worker_liveness,
             )
             if result["status"] == "BUILT":
                 result = gdscript_lane.finalize(
