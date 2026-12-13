@@ -107,21 +107,30 @@ def matching_receipt(receipt: dict, reservation: dict) -> bool:
             and receipt["head_sha"] != reservation["base_sha"])
 
 
-def pending_verification_identity(root: Path) -> tuple[str, str, str, int] | None:
-    """A matching durable commit-ready hint, never an acceptance or dispatch grant."""
+def pending_verification_identities(root: Path) -> tuple[tuple[str, str, str, int], ...]:
+    """Read all matching commit-ready hints, without granting mutation authority."""
+    from . import iron_god_coding_slots as coding
     try:
         active = _read(root / "active.json")
-        if (not active or active.get("development_slot") is not True
-                or active.get("launch_state") != "SPAWN_CONFIRMED"):
-            return None
-        packet = packet_key(active.get("packet_id"))
-        receipt = ready_receipt(root, packet)
-        if (receipt is None or not matching_receipt(receipt, active)
-                or not isinstance(receipt.get("lease_id"), str) or not receipt["lease_id"]):
-            return None
-        return packet, receipt["head_sha"], receipt["lease_id"], receipt["pid"]
+        rows = ([active] if active else []) + [r for _, r in coding.records(root)]
+        identities = []
+        for row in rows:
+            if row.get("development_slot") is not True or row.get("launch_state") != "SPAWN_CONFIRMED":
+                continue
+            packet = packet_key(row.get("packet_id"))
+            receipt = ready_receipt(root, packet)
+            if (receipt is not None and matching_receipt(receipt, row)
+                    and isinstance(receipt.get("lease_id"), str) and receipt["lease_id"]):
+                identities.append((packet, receipt["head_sha"], receipt["lease_id"], receipt["pid"]))
+        return tuple(sorted(identities))
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        return None  # normal reconciliation retains ambiguous ownership
+        return ()  # normal reconciliation retains ambiguous ownership
+
+
+def pending_verification_identity(root: Path) -> tuple[str, str, str, int] | None:
+    """Compatibility reader for the original singleton hint."""
+    identities = pending_verification_identities(root)
+    return identities[0] if identities else None
 
 
 def preflight_turn(pool: Any, *, pid: int, check: Callable[[], None],

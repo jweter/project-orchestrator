@@ -142,3 +142,21 @@ def test_move_releases_lease_only_after_durable_phase_change(world, monkeypatch)
     assert coding.release_moved(root, moved, pool) is True
     assert pool.running(coding.RUNTIME) == 0
     assert coding.release_moved(root, moved, pool) is False
+
+
+def test_multiple_commit_receipts_wake_once_each(world):
+    from project_orchestrator.iron_god_resident_wake import ProductCommitHint
+    root, pool, row, reserve = world
+    state = root.parent
+    actual = state / "iron-god-products"
+    first, second = row(1), row(2)
+    for item in (first, second):
+        coding.reserve(actual, item, pool, limit=19, supervisor_pid=os.getpid(), authority=lambda: OWNER)
+        coding.confirm(actual, item, {"pid": 101 if item is first else 102, "host": "fixture", "process_start_fingerprint": item["packet_id"]})
+    hint = ProductCommitHint()
+    assert not hint(state)
+    slots.mark_verification_ready(actual, {**first, "development_slot": {"lease_id": first["lease_id"]}}, "c"*40, 101)
+    assert hint(state) and not hint(state)
+    slots.mark_verification_ready(actual, {**second, "development_slot": {"lease_id": second["lease_id"]}}, "d"*40, 102)
+    assert hint(state) and not hint(state)
+    assert len(slots.pending_verification_identities(actual)) == 2

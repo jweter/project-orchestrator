@@ -72,12 +72,13 @@ def _no_overlap(lane: ProductLane, row: dict) -> bool:
     active = lane.active()
     if lane.active_path.exists() and not active:
         return False
-    held = [r for _, r in slots.verification_slots(lane.root)] + ([active] if active else [])
+    from . import iron_god_coding_slots as coding
+    held = [r for _, r in slots.verification_slots(lane.root)] + [r for _, r in coding.records(lane.root)] + ([active] if active else [])
     if any(r.get("packet_id") == row["packet_id"] for r in held):
         return False
     paths = {p.replace(chr(92), "/").casefold() for p in row["reserved_paths"]}
     for r in held:
-        if r.get("repository") != row["repository"]:
+        if str(r.get("repository", "")).casefold() != row["repository"].casefold():
             continue
         reserved = r.get("reserved_paths")
         if not isinstance(reserved, list) or not reserved:

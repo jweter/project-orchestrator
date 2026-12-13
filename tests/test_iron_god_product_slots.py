@@ -784,3 +784,62 @@ def test_interrupted_worker_preserves_only_exact_approved_work(world, monkeypatc
     assert next_packet["base_sha"] == row["head_sha"] and next_packet["continuation"]["checkpoint_packet_id"] == pid
     assert "interrupted" in next_packet["continuation"]["failure_tail"].lower() or "exited" in next_packet["continuation"]["failure_tail"].lower()
     assert (Path(next_packet["worktree"]) / module).read_text() == original_bytes[0].decode().replace("\r\n", "\n")
+
+
+@pytest.mark.parametrize("mode", ["ready", "dead", "unknown", "revoked", "unconfirmed", "stale_generation"])
+def test_resident_reconciles_packet_coding_claim(world, monkeypatch, mode):
+    from project_orchestrator import iron_god_coding_slots as coding
+    from project_orchestrator.iron_god_canon_lane import WORKER_LEASE_ID
+    install_milestone(world, monkeypatch, 1)
+    assert world.step()["status"] == "DISPATCHED"
+    packet, active = world.launches[-1], world.product.active()
+    pid = packet["packet_id"]
+    worker = active["worker"]
+    # Migrate only this isolated fixture's already-issued packet to the new
+    # format; actual production dispatch remains singleton in this slice.
+    assert world.pool.release(WORKER_LEASE_ID, active["lease_id"])
+    lease = world.pool.acquire(coding.RUNTIME, coding.worker_id(pid))
+    packet["development_slot"].update(lease_id=lease.lease_id, lease_worker_id=lease.worker_id)
+    atomic_json(world.product.packets / (pid + ".json"), packet)
+    row = {**active, "lease_id": lease.lease_id, "lease_worker_id": lease.worker_id,
+           "launch_state": "SPAWN_UNCONFIRMED"}
+    row.pop("worker")
+    world.product.active_path.unlink()
+    coding.reserve(world.product.root, row, world.pool, limit=19, supervisor_pid=lease.owner_pid, authority=lambda: OWNER)
+    if mode != "unconfirmed":
+        row = coding.confirm(world.product.root, row, worker)
+    path = coding.path_for(world.product.root, pid)
+    assert slots.worker_reservation(world.product.root, packet) == row
+    if mode == "ready":
+        tree = Path(packet["worktree"])
+        (tree / packet["slice"]["build"]["module_path"]).write_text("def add_two(value):\n    return value + 2\n")
+        git(tree, "add", ".")
+        git(tree, "-c", "user.name=Fixture", "-c", "user.email=f@example.com", "commit", "-qm", "Implementation")
+        head = git(tree, "rev-parse", "HEAD")
+        slots.mark_verification_ready(world.product.root, packet, head, worker["pid"])
+        turn = world.step()
+        assert not path.exists() and slots.verification_slots(world.product.root)[0][1]["verification_head"] == head, turn
+        assert world.pool.running(coding.RUNTIME) == 0
+        finish(world, packet, row, head)
+        world.step()
+        assert world.product.ledger()["packets"][pid]["state"] == "ACCEPTED_LOCAL"
+    elif mode in {"revoked", "stale_generation"}:
+        world.identity["decision"] = DENIED if mode == "revoked" else SimpleNamespace(permitted=True, generation=32, supervisor_instance_id="supervisor-two")
+        lane.reconcile_coding_slots(world.product, world.release, world.pool, permitted=mode != "revoked",
+            stop=lambda w: world.processes.update({w["pid"]: "DEAD"}), gates=lambda *_: None,
+            liveness=lambda w: world.processes[w["pid"]], authority_check=lambda: world.identity["decision"])
+        assert world.processes[worker["pid"]] == "DEAD"
+        assert not path.exists() and world.pool.running(coding.RUNTIME) == 0
+        assert world.product.ledger()["packets"][pid]["state"] == "CANCELLED"
+    elif mode == "dead":
+        world.processes[worker["pid"]] = "DEAD"
+        turn = lane.reconcile_coding_slots(world.product, world.release, world.pool, permitted=True,
+            stop=lambda _: None, gates=lambda *_: None, liveness=lambda w: world.processes[w["pid"]], authority_check=lambda: OWNER)
+        assert not path.exists() and world.pool.running(coding.RUNTIME) == 0, turn
+        assert world.product.ledger()["packets"][pid]["state"] == "PARKED"
+    else:
+        world.processes[worker["pid"]] = "UNKNOWN"
+        turn = world.step()
+        assert turn["status"] == "PACKET_CODING_RECONCILING"
+        assert path.exists() and world.pool.running(coding.RUNTIME) == 1
+    assert Path(packet["worktree"]).exists() and len(world.launches) == 1

@@ -57,6 +57,7 @@ from . import iron_god_execution_status as execution_status
 from . import iron_god_model_routing as model_routing
 from . import iron_god_pipeline_trace as pipeline_trace
 from . import iron_god_product_slots as slots
+from . import iron_god_coding_slots as coding
 from . import iron_god_resident_checkpoints as checkpoints
 from . import iron_god_interrupted_checkpoint as interrupted
 from . import iron_god_local_drafter as local_drafter
@@ -1825,6 +1826,91 @@ def move_to_verification(lane: ProductLane, active: dict, pool: RuntimeLeasePool
     return True
 
 
+def reconcile_coding_slots(lane: ProductLane, release_repo: Path, pool: RuntimeLeasePool,
+                           *, permitted: bool, stop: Callable, gates: Callable,
+                           liveness: Callable[[dict], str], authority_check: Callable) -> list[dict]:
+    """Reconcile every packet-addressed coding claim using existing harvest.
+
+    This is the migration's read/drain phase. Never dispatch here. Preserve
+    ambiguous launches, liveness, or terminal history instead of freeing them.
+    One uncertain worker does not prevent independent claims from being observed.
+    """
+    events = []
+    for path, row in coding.records(lane.root):
+        pid = row["packet_id"]
+        def note(status: str, **extra):
+            events.append({"status": status, "packet_id": pid, "repository": row["repository"], **extra})
+        try:
+            worker = row.get("worker")
+            if row["launch_state"] != "SPAWN_CONFIRMED" or not confirmed_worker_identity(worker):
+                note("WORKER_LAUNCH_UNCONFIRMED")
+                continue
+            authorized = permitted and slots.same_authority(authority_check(), row["slot_proof"])
+            state = liveness(worker)
+            if not authorized and state == "ALIVE":
+                stop(worker)
+                state = liveness(worker)
+            if state not in {"ALIVE", "DEAD"}:
+                note("PRODUCT_WORKER_LIVENESS_UNVERIFIED")
+                continue
+            ledger = lane.ledger()
+            record = ledger["packets"].get(pid)
+            packet = slots._read(lane.packets / (pid + ".json"))
+            if (not record or packet is None or slots.worker_reservation(lane.root, packet) != row
+                    or any(record.get(k) != row.get(k) for k in ("packet_id", "repository", "base_sha", "branch"))):
+                note("CODING_LEDGER_IDENTITY_UNVERIFIED")
+                continue
+            if authorized and record["state"] in ACTIVE_STATES and slots.ready_receipt(lane.root, pid) is not None:
+                def exact_git(candidate, head):
+                    clone = lane.clone(candidate["repository"])
+                    branch = _git(clone, "rev-parse", "--verify", "refs/heads/" + candidate["branch"])
+                    ancestor = _git(clone, "merge-base", "--is-ancestor", candidate["base_sha"], head)
+                    return branch.returncode == 0 and branch.stdout.strip() == head and ancestor.returncode == 0
+                coding.move_to_verification(lane.root, row, pool, authority=authority_check, exact_git=exact_git)
+                note("CODING_MOVED_TO_VERIFICATION")
+                continue
+            if state == "ALIVE":
+                if authorized and record["state"] == "DISPATCHED":
+                    lane.save(transition_packet(ledger, pid, state="IMPLEMENTING"), ledger)
+                note("IMPLEMENTING" if authorized else "WAITING_FOR_WORKER_TO_STOP")
+                continue
+            # Proven death permits release of this generation only. Keep the
+            # durable claim until existing ledger/checkpoint accounting settles.
+            pool.release(row["lease_worker_id"], row["lease_id"])
+            if not authorized:
+                if record["state"] in ACTIVE_STATES:
+                    lane.save(transition_packet(ledger, pid, state="CANCELLED",
+                                                evidence_ref="owner-controller:coding-stopped"), ledger)
+                elif record["state"] != "CANCELLED":
+                    note("CODING_TERMINAL_HISTORY_UNVERIFIED")
+                    continue
+                if row.get("task_id"):
+                    backlog.record_item(lane.root, row["task_id"], packet_id=pid,
+                                        outcome="ENVIRONMENT_FAILURE: EXECUTION_AUTHORITY_REVOKED")
+                path.unlink()
+                (lane.root / "verification-ready" / (pid + ".json")).unlink(missing_ok=True)
+                note("WORKER_STOPPED_AUTHORITY_REVOKED", worktree_preserved=row["worktree"])
+                continue
+            if record["state"] in ACTIVE_STATES:
+                # No commit-ready receipt: PASS cannot satisfy the existing
+                # exact-head verification check. Interrupted progress may still
+                # be retained by the existing checkpoint harvest.
+                events.append(harvest(lane, release_repo, ledger, row, gates=gates, slot_path=path,
+                                      authority_check=authority_check, liveness=liveness))
+            elif record["state"] == "CANCELLED" or checkpoints.recover_resume(lane, row, record) or interrupted.recover_release(lane, row, record):
+                if record["state"] == "CANCELLED" and row.get("task_id"):
+                    backlog.record_item(lane.root, row["task_id"], packet_id=pid,
+                                        outcome="ENVIRONMENT_FAILURE: EXECUTION_AUTHORITY_REVOKED")
+                path.unlink()
+                (lane.root / "verification-ready" / (pid + ".json")).unlink(missing_ok=True)
+                note("CODING_TERMINAL_RECOVERED")
+            else:
+                note("CODING_TERMINAL_HISTORY_UNVERIFIED")
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            note("CODING_RECONCILIATION_DEFERRED", detail=f"{type(exc).__name__}: {str(exc)[:200]}")
+    return events
+
+
 def reconcile_verification_slots(lane: ProductLane, release_repo: Path, pool: RuntimeLeasePool,
                                  *, permitted: bool, stop: Callable, gates: Callable,
                                  liveness: Callable[[dict], str], authority_check: Callable
@@ -1833,7 +1919,10 @@ def reconcile_verification_slots(lane: ProductLane, release_repo: Path, pool: Ru
     results = []
     pending = []
     for path, row in slots.verification_slots(lane.root):
-        _release(pool, row)  # idempotent: recover a crash just after the atomic move
+        if "lease_worker_id" in row:
+            coding.release_moved(lane.root, row, pool)
+        else:
+            _release(pool, row)  # idempotent: recover a crash just after the atomic move
         worker = row.get("worker")
         state = liveness(worker) if confirmed_worker_identity(worker) else "UNKNOWN"
         if not permitted and state == "ALIVE":
@@ -1949,14 +2038,22 @@ def advance_product_lane(
         owner_controller.control_root(state_root), release_sha=release_sha,
         supervisor=supervisor_identity(supervisor)))
     try:
+        coding_events = reconcile_coding_slots(lane, release_repo, pool, permitted=permitted, stop=stop,
+            gates=gates or (lambda *args: default_gates(release_repo)(*args)), liveness=liveness, authority_check=authority_check)
         completed, verifying = reconcile_verification_slots(
             lane, release_repo, pool, permitted=permitted, stop=stop,
             gates=gates or (lambda *args: default_gates(release_repo)(*args)), liveness=liveness,
             authority_check=authority_check)
-    except (OSError, ValueError) as exc:
+        coding_pending = coding.records(lane.root)
+    except (OSError, ValueError, RuntimeError) as exc:
         return _report(lane, {"status": "PRODUCT_VERIFICATION_STATE_UNVERIFIED", "detail": str(exc)})
+    completed = [*coding_events, *completed]
     ledger = lane.ledger()
     active = lane.active()
+    if coding_pending:
+        # During migration, reconcile/drain every packet claim before permitting
+        # the old singleton dispatcher or other model lanes to start new work.
+        return _report(lane, {"status": "PACKET_CODING_RECONCILING", "harvested": completed})
     # An unreadable active record is not evidence that its worker is absent.
     # Never create a second branch/worker while ownership evidence is uncertain.
     if lane.active_path.exists() and not active:

@@ -164,6 +164,8 @@ def move_to_verification(root: Path, expected: dict, pool, *, authority: Callabl
     if not receipt or not slots.matching_receipt(receipt, expected):
         raise ValueError("CODING_VERIFICATION_RECEIPT_MISMATCH")
     head = receipt["head_sha"]
+    if "verification_head" in expected and expected["verification_head"] != head:
+        raise ValueError("CODING_VERIFICATION_HEAD_CHANGED")
     if not exact_git(expected, head) or not slots.same_authority(authority(), expected["slot_proof"]):
         raise ValueError("CODING_VERIFICATION_MOVE_UNVERIFIED")
     target = root / "verifying" / (expected["packet_id"] + ".json")
