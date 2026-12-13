@@ -74,13 +74,13 @@ def test_dispatch_requires_one_exclusive_lease_and_binds_exact_request(tmp_path,
         return {"pid": 456, "host": "host", "process_start_fingerprint": "f123"}
     out = gd.advance(
         tmp_path, req, base=BASE, clone=tmp_path, may_start=False, reserve=reserve,
-        release=released.append, spawn=spawn, alive=lambda _: False,
+        release=released.append, spawn=spawn, liveness=lambda _: "DEAD",
     )
     assert out["status"] == "WAITING_FOR_OTHER_LOCAL_WORK"
     assert leased == []
     out = gd.advance(
         tmp_path, req, base=BASE, clone=tmp_path, may_start=True, reserve=reserve,
-        release=released.append, spawn=spawn, alive=lambda _: True,
+        release=released.append, spawn=spawn, liveness=lambda _: "ALIVE",
     )
     assert out["status"] == "STARTED"
     assert len(launched) == 1 and leased == ["lease-1"]
@@ -90,7 +90,7 @@ def test_dispatch_requires_one_exclusive_lease_and_binds_exact_request(tmp_path,
     # Restart may observe the same worker, but never launches another.
     out = gd.advance(
         tmp_path, req, base=BASE, clone=tmp_path, may_start=True, reserve=reserve,
-        release=released.append, spawn=spawn, alive=lambda _: True,
+        release=released.append, spawn=spawn, liveness=lambda _: "ALIVE",
     )
     assert out["status"] == "RUNNING" and len(launched) == 1
     result_file = Path(gd.read_job(tmp_path, req)["result_path"])
@@ -100,13 +100,13 @@ def test_dispatch_requires_one_exclusive_lease_and_binds_exact_request(tmp_path,
     })
     out = gd.advance(
         tmp_path, req, base=BASE, clone=tmp_path, may_start=False, reserve=reserve,
-        release=released.append, spawn=spawn, alive=lambda _: False,
+        release=released.append, spawn=spawn, liveness=lambda _: "DEAD",
     )
     assert out["status"] == "BUILT" and released == ["lease-1"]
     assert gd.read_job(tmp_path, req)["attempts"] == 1
     assert gd.advance(
         tmp_path, req, base=BASE, clone=tmp_path, may_start=True, reserve=reserve,
-        release=released.append, spawn=spawn, alive=lambda _: False,
+        release=released.append, spawn=spawn, liveness=lambda _: "DEAD",
     )["status"] == "BUILT"
     assert len(launched) == 1
 
@@ -119,7 +119,7 @@ def test_unconfirmed_launch_preserves_lease_for_reconciliation(tmp_path, monkeyp
     out = gd.advance(
         tmp_path, req, base=BASE, clone=tmp_path, may_start=True,
         reserve=lambda: "lease-1", release=released.append,
-        spawn=lambda *_: {"pid": 455}, alive=lambda _: False,
+        spawn=lambda *_: {"pid": 455}, liveness=lambda _: "DEAD",
     )
     assert out["status"] == "NEEDS_RECONCILIATION"
     assert released == [] and gd.in_progress(tmp_path)
@@ -127,7 +127,7 @@ def test_unconfirmed_launch_preserves_lease_for_reconciliation(tmp_path, monkeyp
         tmp_path, req, base=BASE, clone=tmp_path, may_start=True,
         reserve=lambda: "lease-2", release=released.append,
         spawn=lambda *_: pytest.fail("never launch while unresolved"),
-        alive=lambda _: False,
+        liveness=lambda _: "DEAD",
     )["status"] == "NEEDS_RECONCILIATION"
 
 
@@ -328,7 +328,7 @@ def test_failed_godot_job_has_one_capped_retry_and_keeps_attempt_evidence(
     for index in (1, 2):
         first = gd.advance(tmp_path, req, base=BASE, clone=tmp_path,
                            may_start=True, reserve=lambda: "lease-"+str(index),
-                           release=releases.append, spawn=spawn, alive=lambda _: False)
+                           release=releases.append, spawn=spawn, liveness=lambda _: "DEAD")
         assert first["status"] == "STARTED"
         job = gd.read_job(tmp_path, req)
         assert job["attempts"] == index
@@ -338,7 +338,7 @@ def test_failed_godot_job_has_one_capped_retry_and_keeps_attempt_evidence(
         })
         failed = gd.advance(tmp_path, req, base=BASE, clone=tmp_path,
                             may_start=False, reserve=lambda: None,
-                            release=releases.append, spawn=spawn, alive=lambda _: False)
+                            release=releases.append, spawn=spawn, liveness=lambda _: "DEAD")
         assert failed["status"] == "FAILED"
     job = gd.read_job(tmp_path, req)
     assert job["attempts"] == gd.MAX_ATTEMPTS
@@ -347,7 +347,7 @@ def test_failed_godot_job_has_one_capped_retry_and_keeps_attempt_evidence(
     assert gd.advance(tmp_path, req, base=BASE, clone=tmp_path,
                       may_start=True, reserve=lambda: "should-not-spend",
                       release=releases.append, spawn=lambda *_: pytest.fail("third attempt forbidden"),
-                      alive=lambda _: False)["status"] == "ATTEMPTS_EXHAUSTED"
+                      liveness=lambda _: "DEAD")["status"] == "ATTEMPTS_EXHAUSTED"
     assert len(history) == 2
     assert releases == ["lease-1", "lease-2"]
 
@@ -371,7 +371,7 @@ def test_failed_independent_verification_can_retry_within_existing_budget(
                         reserve=lambda: "lease-2", release=lambda _: None,
                         spawn=lambda *_: launched.append(True) or {
                             "pid": 22, "host": "local", "process_start_fingerprint": "f2",
-                        }, alive=lambda _: False)
+                        }, liveness=lambda _: "DEAD")
     assert result["status"] == "STARTED"
     assert launched == [True]
     job = gd.read_job(tmp_path, req)
@@ -570,3 +570,68 @@ def test_godot_model_admission_denial_never_spawns_worker(tmp_path, monkeypatch)
     )
     assert len(outcomes) == 1
     assert outcomes[0]["status"] == "WAITING_FOR_MEMORY"
+
+
+@pytest.mark.parametrize("mode", ["dead", "unknown", "alive", "corrupt_result", "wrong_result", "crash_release", "crash_finalize"])
+def test_godot_interruption_releases_only_proven_dead_generation(tmp_path, monkeypatch, mode):
+    req = request()
+    monkeypatch.setattr(gd.builder, "validate", lambda *_: [])
+    monkeypatch.setattr(gd.builder, "toolchain_problems", lambda: [])
+    launches, released = [], []
+    worker = {"pid": 47, "host": "local", "process_start_fingerprint": "fingerprint"}
+    def spawn(*args):
+        launches.append(args)
+        return worker
+    def advance(*, may_start=False, release=released.append, lease="lease-1"):
+        return gd.advance(tmp_path, req, base=BASE, clone=tmp_path, may_start=may_start,
+                          reserve=lambda: lease, release=release, spawn=spawn,
+                          liveness=lambda _: {"unknown": "UNKNOWN", "alive": "ALIVE"}.get(mode, "DEAD"))
+    assert advance(may_start=True)["status"] == "STARTED"
+    path = gd.job_path(tmp_path, req)
+    result = Path(gd.read_job(tmp_path, req)["result_path"])
+    if mode == "corrupt_result":
+        result.write_text("{broken", encoding="utf-8")
+    if mode == "wrong_result":
+        atomic_json(result, {"request": "another-task", "base": BASE})
+    if mode in {"unknown", "alive", "corrupt_result", "wrong_result"}:
+        assert advance()["status"] in {"RUNNING", "NEEDS_RECONCILIATION"}
+        assert not released and gd.in_progress(tmp_path) and len(launches) == 1
+        return
+    if mode == "crash_release":
+        def crash(lease):
+            raise RuntimeError("crash before releasing lease")
+        with pytest.raises(RuntimeError, match="crash before"):
+            advance(release=crash)
+    elif mode == "crash_finalize":
+        original = gd.atomic_json
+        def crash(file, value):
+            if file == path and value.get("state") == "FAILED":
+                raise RuntimeError("crash after releasing lease")
+            return original(file, value)
+        with monkeypatch.context() as patch:
+            patch.setattr(gd, "atomic_json", crash)
+            with pytest.raises(RuntimeError, match="crash after"):
+                advance()
+    if mode.startswith("crash"):
+        assert gd.read_job(tmp_path, req)["state"] == "RELEASE_PENDING"
+        assert gd.in_progress(tmp_path) and len(gd.pending_jobs(tmp_path)) == 1
+    assert advance()["status"] == "FAILED"
+    job = gd.read_job(tmp_path, req)
+    assert job["interruption"] == {"worker": worker, "base": BASE, "liveness": "DEAD", "result_missing": True}
+    assert job["attempts"] == 1 and "result" not in job and not gd.in_progress(tmp_path)
+    assert job["released_lease_id"] == "lease-1"
+    assert released == (["lease-1", "lease-1"] if mode == "crash_finalize" else ["lease-1"])
+    assert advance(may_start=True, lease="lease-2")["status"] == "STARTED"
+    assert gd.read_job(tmp_path, req)["prior_results"][0]["interruption"] == job["interruption"]
+    assert advance()["status"] == "FAILED"
+    assert advance(may_start=True, lease="lease-3")["status"] == "ATTEMPTS_EXHAUSTED"
+    assert len(launches) == 2 and released[-1] == "lease-2"
+
+
+def test_godot_corrupt_job_is_not_new(tmp_path):
+    req = request()
+    path = gd.job_path(tmp_path, req)
+    path.parent.mkdir(parents=True)
+    path.write_text("{invalid", encoding="utf-8")
+    assert gd.read_job(tmp_path, req)["state"] == "NEEDS_RECONCILIATION"
+    assert gd.in_progress(tmp_path)

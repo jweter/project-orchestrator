@@ -44,8 +44,10 @@ def job_path(root: Path, request: dict[str, Any]) -> Path:
 def read_job(root: Path, request: dict[str, Any]) -> dict[str, Any]:
     try:
         item = json.loads(job_path(root, request).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {"id": request["id"], "repository": request["repository"], "state": "NEW", "attempts": 0}
+    except (OSError, ValueError):
+        return {"id": request["id"], "repository": request["repository"], "state": "NEEDS_RECONCILIATION"}
     return item if isinstance(item, dict) else {"state": "NEEDS_RECONCILIATION"}
 
 
@@ -78,7 +80,7 @@ def pending_jobs(root: Path) -> list[dict[str, Any]]:
             row = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue  # in_progress() separately refuses ambiguous state
-        if isinstance(row, dict) and row.get("state") in {"RUNNING", "BUILT"}:
+        if isinstance(row, dict) and row.get("state") in {"RUNNING", "BUILT", "RELEASE_PENDING"}:
             jobs.append(row)
     return jobs
 
@@ -92,7 +94,7 @@ def in_progress(root: Path) -> bool:
             job = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return True
-        if not isinstance(job, dict) or job.get("state") in {"STARTING", "RUNNING", "NEEDS_RECONCILIATION"}:
+        if not isinstance(job, dict) or job.get("state") in {"STARTING", "RUNNING", "RELEASE_PENDING", "NEEDS_RECONCILIATION"}:
             return True
     return False
 
@@ -102,7 +104,7 @@ def advance(
     may_start: bool, reserve: Callable[[], str | None],
     release: Callable[[str], None],
     spawn: Callable[[Path, Path, Path, str], dict[str, Any] | None],
-    alive: Callable[[dict[str, Any]], bool],
+    liveness: Callable[[dict[str, Any]], str],
 ) -> dict[str, Any]:
     """Start one release-bound author or harvest its result, never replay blindly."""
     if not eligible(request, repository=request.get("repository", ""), base=base):
@@ -117,34 +119,59 @@ def advance(
         return {"status": "NEEDS_RECONCILIATION", "reason": "BASE_HEAD_CHANGED"}
     if job.get("state") in {"STARTING", "NEEDS_RECONCILIATION"}:
         return {"status": "NEEDS_RECONCILIATION", "reason": "UNCERTAIN_WORKER_IDENTITY"}
+    def confirmed_dead() -> bool:
+        worker = job.get("worker")
+        return (isinstance(worker, dict) and type(worker.get("pid")) is int and worker["pid"] > 0
+                and all(isinstance(worker.get(k), str) and worker[k] for k in ("host", "process_start_fingerprint"))
+                and liveness(worker) == "DEAD")
+
+    def finish_release() -> dict[str, Any]:
+        # Persist the disposition before touching the generation-fenced lease.
+        # Replay after a crash is safe: release() cannot remove a replacement lease.
+        target = job.get("release_target")
+        lease = job.get("lease_id")
+        if (target not in {"BUILT", "FAILED", "WAITING"} or not isinstance(lease, str) or not lease
+                or not confirmed_dead()):
+            return {"status": "NEEDS_RECONCILIATION", "reason": "RELEASE_EVIDENCE_UNVERIFIED"}
+        release(lease)
+        job.update(state=target, released_lease_id=lease)
+        job.pop("release_target", None)
+        job.pop("lease_id", None)
+        atomic_json(path, job)
+        return {"status": target, "id": request["id"], "reason": job.get("reason", "")}
+
+    if job.get("state") == "RELEASE_PENDING":
+        return finish_release()
     if job.get("state") == "RUNNING":
+        if not confirmed_dead():
+            return {"status": "RUNNING", "id": request["id"], "reason": "WORKER_ALIVE_OR_UNCERTAIN"}
         result_file = Path(job["result_path"])
-        if not result_file.is_file():
-            if alive(job.get("worker") or {}):
-                return {"status": "RUNNING", "id": request["id"]}
-            # Never dispatch another copy after a possibly incomplete launch.
-            job["state"] = "NEEDS_RECONCILIATION"
-            atomic_json(path, job)
-            return {"status": "NEEDS_RECONCILIATION", "reason": "WORKER_EXITED_WITHOUT_RESULT"}
         try:
             result = json.loads(result_file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            # Confirmed death is environmental evidence, not an authored handback.
+            # Leave any old worktree untouched, charge the already spent attempt,
+            # and permit another bounded attempt only after releasing this lease.
+            job.pop("result", None)
+            job.update(reason="WORKER_EXITED_WITHOUT_RESULT", interruption={
+                "worker": job["worker"], "base": base, "liveness": "DEAD", "result_missing": True},
+                state="RELEASE_PENDING", release_target="FAILED")
+            atomic_json(path, job)
+            return finish_release()
         except (OSError, ValueError):
             return {"status": "NEEDS_RECONCILIATION", "reason": "UNREADABLE_WORKER_RESULT"}
         if (not isinstance(result, dict) or result.get("request") != request["id"]
                 or result.get("base") != base):
             return {"status": "NEEDS_RECONCILIATION", "reason": "RESULT_IDENTITY_MISMATCH"}
-        if alive(job.get("worker") or {}):
-            return {"status": "RUNNING", "reason": "WORKER_STILL_ACTIVE"}
         job["result"] = result
-        job["state"] = "BUILT" if result.get("status") == "BUILT_AND_VERIFIED" else "FAILED"
-        # Memory wait is not a code failure, and cannot consume an attempt.
+        target = "BUILT" if result.get("status") == "BUILT_AND_VERIFIED" else "FAILED"
+        job["reason"] = result.get("reason", "")
         if result.get("status") == "WAITING_FOR_MEMORY":
-            job["state"] = "WAITING"
+            target = "WAITING"
             job["attempts"] = max(0, int(job["attempts"]) - 1)
+        job.update(state="RELEASE_PENDING", release_target=target)
         atomic_json(path, job)
-        if job.get("lease_id"):
-            release(str(job["lease_id"]))
-        return {"status": job["state"], "id": request["id"], "reason": result.get("reason", "")}
+        return finish_release()
     if job.get("state") in {"BUILT", "PUBLISHED"}:
         return {"status": job["state"], "id": request["id"]}
     if job.get("state") == "FAILED" and int(job.get("attempts", 0)) >= MAX_ATTEMPTS:
@@ -169,10 +196,13 @@ def advance(
             "attempt": int(job.get("attempts", 0)),
             "worker_result": job.get("result"),
             "independent_failure": job.get("reason"),
+            "interruption": job.get("interruption"),
         })
         job["prior_results"] = prior[:MAX_ATTEMPTS]
     # State is durable *before* Popen. A crash here requires owner-safe
     # reconciliation instead of creating a second potentially live worker.
+    for stale in ("result", "reason", "interruption", "released_lease_id"):
+        job.pop(stale, None)
     job.update(state="STARTING", base=base, lease_id=lease_id,
                request=request, result_path=str(result_file))
     atomic_json(path, job)
