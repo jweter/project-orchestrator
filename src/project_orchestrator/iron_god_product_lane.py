@@ -57,6 +57,7 @@ from . import iron_god_execution_status as execution_status
 from . import iron_god_model_routing as model_routing
 from . import iron_god_pipeline_trace as pipeline_trace
 from . import iron_god_product_slots as slots
+from . import iron_god_resident_checkpoints as checkpoints
 from . import iron_god_local_drafter as local_drafter
 from . import iron_god_microtask_progress as microtask_progress
 from . import iron_god_task_decomposer as task_decomposer
@@ -229,7 +230,15 @@ class ProductLane:
         return self._json(self.rotation_path, {"schema_version": 1, "order": [], "cursor": -1, "turns": {}})
 
     def publications(self) -> dict[str, Any]:
-        return self._json(self.publications_path, {"schema_version": 1, "items": {}})
+        try:
+            state = json.loads(self.publications_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {"schema_version": 1, "items": {}}
+        if (not isinstance(state, dict) or type(state.get("schema_version")) is not int
+                or state["schema_version"] != 1 or not isinstance(state.get("items"), dict)
+                or any(not isinstance(row, dict) for row in state["items"].values())):
+            raise ValueError("PRODUCT_PUBLICATION_STATE_UNVERIFIED")
+        return state
 
 
 def _report(lane: ProductLane, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1307,6 +1316,8 @@ def advance_publications(lane: ProductLane, release_repo: Path, *, github: GitHu
     items = lane.publications()["items"]
     events = []
     for packet_id, item in sorted(items.items()):
+        if item["state"] in checkpoints.STATES:
+            continue  # incomplete drafts cannot enter CI acceptance, repair or merge paths
         if item["state"] not in PUBLICATION_OPEN:
             if merge == "auto" and recover_review_observation(lane, github, packet_id, item):
                 _save_publications(lane, items)
@@ -1946,6 +1957,10 @@ def advance_product_lane(
         return _report(lane, {"status": "WAITING_FOR_OWNER_AUTHORITY", "reasons": reasons})
     # The owner's standing Dev Mode rule exists only on an AUTHORIZED pass. It is attached after the authority check on purpose:
     # both denied-authority exits above report without it, so nothing can close the owner's programs while they hold control.
+    try:
+        lane.publications()
+    except (OSError, ValueError):
+        return _report(lane, {"status": "PRODUCT_PUBLICATION_STATE_UNVERIFIED"})
     lane.dev_mode_config = config.get("dev_mode")
     engine_temp.configure(config.get("engine_temp_root"))  # inherited by every worker, draft and preflight it starts
     merge = "review" if config.get("merge") == "review" else "auto"
@@ -1957,11 +1972,17 @@ def advance_product_lane(
         resources=resources)
     if recovery is not None:
         return _report(lane, recovery)
+    checkpoint_events = checkpoints.advance(lane, release_repo, config, authority_check=authority_check,
+                                            owned_paths=owned_paths) if not draining else []
+    original_owned_paths = owned_paths
+    def owned_paths(repo: str) -> list[str]:
+        return checkpoints.checkpoint_owned_paths(lane, original_owned_paths, repo)
     github = github or GitHub(release_repo)
     published = advance_publications(lane, release_repo, github=github, memory_root=memory_root,
                                      merge=merge, release_sha=release_sha,
                                      authority=lambda: evaluate_execution_authority(
                                          owner_controller.control_root(state_root), release_sha=release_sha))
+    published = [*checkpoint_events, *published]
     if active:
         if active.get("development_slot") is True:
             worker_state = liveness(active.get("worker"))
@@ -2570,7 +2591,7 @@ def disjoint_milestone_candidates(
             or any(part in {"", ".", ".."} for part in path.split("/"))
             or any(char in path for char in "*?[]")
             or any(part.rstrip(" .") != part
-                   or re.fullmatch(r"(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])", part.split(".", 1)[0])
+                   or re.fullmatch(r"(?:con|prn|aux|nul|com[1-9Â¹Â²Â³]|lpt[1-9Â¹Â²Â³])", part.split(".", 1)[0])
                    for part in path.split("/"))
             for path in paths
         ):
