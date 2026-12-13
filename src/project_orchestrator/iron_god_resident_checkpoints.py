@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Callable
 
 from . import iron_god_backlog as backlog
 from . import iron_god_checkpoint_publication as transport
+from . import iron_god_checkpoint_evidence as evidence
 from . import iron_god_merge_readiness as readiness
 from . import iron_god_portfolio_merger as merger
 from . import iron_god_product_slots as slots
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
 STATES = {"CHECKPOINT_PENDING", "CHECKPOINT_DRAFT", "CHECKPOINT_RESUMING",
           "CHECKPOINT_UPDATE_PENDING", "CHECKPOINT_READY_PENDING"}
 FAILED = "FAIL: canonical preflight failed"
+TEST_FAILED = "FAIL: SLICE_TESTS_FAILED"
 
 
 def protection_ready(release_repo: Path) -> bool:
@@ -101,7 +103,7 @@ def advance(lane: ProductLane, release_repo: Path, config: dict, *, authority_ch
     ledger = lane.ledger()
     events = []
     for ident, history in sorted(state["items"].items()):
-        if history.get("outcome") not in {FAILED, backlog.CHECKPOINT_INCOMPLETE}:
+        if history.get("outcome") not in {FAILED, TEST_FAILED, backlog.CHECKPOINT_INCOMPLETE}:
             continue
         pid = (history.get("packets") or [None])[-1]
         if not pid or ident not in by_id:
@@ -128,7 +130,8 @@ def advance(lane: ProductLane, release_repo: Path, config: dict, *, authority_ch
                 pl._save_publications(lane, items)
             elif any(prior.get(k) != v for k, v in desired.items()):
                 raise ValueError("CHECKPOINT_PUBLICATION_HISTORY_CONFLICT")
-            if not backlog.claim_incomplete_checkpoint(lane.root, ident, packet_id=pid, head_sha=row["head_sha"]):
+            if not backlog.claim_incomplete_checkpoint(lane.root, ident, packet_id=pid, head_sha=row["head_sha"],
+                    failure_outcome=TEST_FAILED if row.get("failure_stage") == "SLICE_TESTS" else FAILED):
                 raise ValueError("CHECKPOINT_BACKLOG_CLAIM_CHANGED")
 
             def current_claim() -> bool:
@@ -305,10 +308,11 @@ def stage_resume(lane: ProductLane, packet: dict, active: dict, handback: dict, 
                 and ready["head_sha"] == head == active.get("verification_head"))
     if accepted and not identity:
         raise ValueError("CHECKPOINT_RESUME_RECEIPT_CHANGED")
-    partial = (not accepted and handback["status"] == "FAIL" and handback.get("summary") == "canonical preflight failed"
-               and identity and native.get("head_sha") == head
-               and native.get("ok") is False and type(native.get("returncode")) is int and native["returncode"] != 0
-               and native.get("command") == "python engineering/preflight.py" and authority_check is not None
+    native_failed = (handback.get("summary") == "canonical preflight failed" and native.get("head_sha") == head
+                     and native.get("ok") is False and type(native.get("returncode")) is int and native["returncode"] != 0
+                     and native.get("command") == "python engineering/preflight.py")
+    partial = (not accepted and handback["status"] == "FAIL" and identity
+               and (native_failed or evidence.early_failure(packet, handback, head)) and authority_check is not None
                and slots.same_authority(authority_check(), active["slot_proof"]))
     if partial:
         passed, checks = recheck_continuation(lane, packet, head, gates)

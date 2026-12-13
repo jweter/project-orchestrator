@@ -359,9 +359,11 @@ def record_item(lane_root: Path, item_id: str, *, packet_id: str, outcome: str,
         release_lifecycle_lock(lock)
 
 
-def claim_incomplete_checkpoint(lane_root: Path, item_id: str, *, packet_id: str, head_sha: str) -> bool:
+def claim_incomplete_checkpoint(lane_root: Path, item_id: str, *, packet_id: str, head_sha: str,
+                                failure_outcome: str = "FAIL: canonical preflight failed") -> bool:
     """Bind the existing failed packet to its draft; no new attempt or delivery credit."""
-    if not isinstance(head_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", head_sha) or head_sha == "0" * 40:
+    if (failure_outcome not in {"FAIL: canonical preflight failed", "FAIL: SLICE_TESTS_FAILED"}
+            or not isinstance(head_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", head_sha) or head_sha == "0" * 40):
         return False
     lock = acquire_lifecycle_lock(state_path(lane_root))
     try:
@@ -372,7 +374,7 @@ def claim_incomplete_checkpoint(lane_root: Path, item_id: str, *, packet_id: str
         identity = {"packet_id": packet_id, "head_sha": head_sha}
         if row.get("outcome") == CHECKPOINT_INCOMPLETE:
             return row.get("incomplete_checkpoint") == identity
-        if row.get("outcome") != "FAIL: canonical preflight failed" or row.get("engineering_recovery_reservation"):
+        if row.get("outcome") != failure_outcome or row.get("engineering_recovery_reservation"):
             return False
         row.update(outcome=CHECKPOINT_INCOMPLETE, incomplete_checkpoint=identity, updated_at_utc=_now())
         atomic_json(state_path(lane_root), state)
