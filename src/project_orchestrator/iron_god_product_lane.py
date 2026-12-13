@@ -1826,6 +1826,47 @@ def move_to_verification(lane: ProductLane, active: dict, pool: RuntimeLeasePool
     return True
 
 
+def recover_unstarted_coding(lane: ProductLane, path: Path, row: dict, pool: RuntimeLeasePool) -> bool:
+    """Retire a proven pre-spawn reservation, never an ambiguous Popen intent.
+
+    The resident is the sole writer. No model invocation can precede arm_spawn;
+    older records without the explicit false marker are intentionally excluded.
+    Replay terminal accounting before dropping the generation-fenced claim.
+    """
+    pid = row["packet_id"]
+    if (row.get("spawn_intent") is not False or row.get("worker") is not None
+            or row.get("launch_state") != "SPAWN_UNCONFIRMED" or slots._read(path) != row
+            or slots.ready_receipt(lane.root, pid) is not None or (lane.handbacks / (pid + ".json")).exists()):
+        return False
+    packet = slots._read(lane.packets / (pid + ".json"))
+    if packet is None or slots.worker_reservation(lane.root, packet) != row:
+        return False
+    ledger = lane.ledger()
+    record = ledger["packets"].get(pid)
+    if record is not None and (any(record.get(k) != row.get(k) for k in ("packet_id", "repository", "base_sha", "branch"))
+            or record.get("state") not in {"DISPATCHED", "CANCELLED"}):
+        return False
+    task_id = row.get("task_id")
+    if not isinstance(task_id, str) or not task_id:
+        return False
+    prior = backlog.load_state(lane.root).get("items", {}).get(task_id, {})
+    packets = prior.get("packets", [])
+    if not isinstance(packets, list):
+        return False
+    outcome = "ENVIRONMENT_FAILURE: CODING_PRESPAWN_INTERRUPTED"
+    if pid in packets and (packets[-1] != pid or prior.get("outcome") not in {"DISPATCHED", outcome}):
+        return False
+    if record is not None and record["state"] == "DISPATCHED":
+        lane.save(transition_packet(ledger, pid, state="CANCELLED", evidence_ref="coding:proven-not-spawned"), ledger)
+    if pid in packets:
+        refunded = backlog.record_item(lane.root, task_id, packet_id=pid, outcome=outcome)
+        if refunded.get("outcome") != outcome or (refunded.get("packets") or [None])[-1] != pid:
+            return False
+    pool.release(row["lease_worker_id"], row["lease_id"])
+    path.unlink()
+    return True
+
+
 def reconcile_coding_slots(lane: ProductLane, release_repo: Path, pool: RuntimeLeasePool,
                            *, permitted: bool, stop: Callable, gates: Callable,
                            liveness: Callable[[dict], str], authority_check: Callable) -> list[dict]:
@@ -1841,6 +1882,12 @@ def reconcile_coding_slots(lane: ProductLane, release_repo: Path, pool: RuntimeL
         def note(status: str, **extra):
             events.append({"status": status, "packet_id": pid, "repository": row["repository"], **extra})
         try:
+            if row.get("spawn_intent") is False:
+                if recover_unstarted_coding(lane, path, row, pool):
+                    note("CODING_PRESPAWN_RECOVERED", worktree_preserved=row["worktree"])
+                else:
+                    note("CODING_PRESPAWN_IDENTITY_UNVERIFIED")
+                continue
             worker = row.get("worker")
             if row["launch_state"] != "SPAWN_CONFIRMED" or not confirmed_worker_identity(worker):
                 note("WORKER_LAUNCH_UNCONFIRMED")
@@ -3830,7 +3877,7 @@ def launch_coding_packet(lane: ProductLane, release_repo: Path, ledger: dict, pa
         return _report(lane, {"status": "WAITING_FOR_RUNTIME_LEASE", "repository": repo, "detail": str(exc)[:200]})
     path = coding.path_for(lane.root, pid)
     packet["development_slot"].update(lease_id=lease.lease_id, lease_worker_id=lease.worker_id)
-    reservation.update(lease_id=lease.lease_id, lease_worker_id=lease.worker_id)
+    reservation.update(lease_id=lease.lease_id, lease_worker_id=lease.worker_id, spawn_intent=False)
     packet_path = lane.packets / (pid + ".json")
     handback_path = lane.handbacks / (pid + ".json")
     try:
@@ -3849,6 +3896,7 @@ def launch_coding_packet(lane: ProductLane, release_repo: Path, ledger: dict, pa
             path.unlink()
             return _report(lane, {"status": "WAITING_FOR_OWNER_AUTHORITY", "repository": repo})
         pool.assert_fence(lease.worker_id, lease.lease_id)
+        reservation = coding.arm_spawn(lane.root, reservation)
         worker = spawn(release_repo, packet_path, handback_path, release_sha=release_sha,
                        log_path=lane.reports / f"{pid}-worker.log", **({"model": model} if model else {}))
         if not confirmed_worker_identity(worker):

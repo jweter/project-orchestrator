@@ -1,8 +1,8 @@
 """Packet-addressed coding reservations for the existing product slot/lease system.
 
 The resident remains the sole writer. This component is deliberately not an
-alternative dispatcher: the current singleton scheduler must be migrated to
-these primitives before parallel admission is enabled. Runtime capacity is
+alternative dispatcher: the resident uses these primitives for opt-in packet
+dispatch and recovery. Runtime capacity is
 still determined by the existing measured lease pool, never this registry.
 """
 from __future__ import annotations
@@ -53,6 +53,9 @@ def _validate(row: dict) -> None:
             or not isinstance(row.get("worktree"), str) or not Path(row["worktree"]).is_absolute()
             or row.get("launch_state") not in {"SPAWN_UNCONFIRMED", "SPAWN_CONFIRMED"}):
         raise ValueError("CODING_RESERVATION_IDENTITY_UNVERIFIED")
+    if "spawn_intent" in row and (type(row["spawn_intent"]) is not bool
+            or (row["spawn_intent"] is False and (row["launch_state"] != "SPAWN_UNCONFIRMED" or row.get("worker") is not None))):
+        raise ValueError("CODING_SPAWN_INTENT_INVALID")
     proof = row.get("slot_proof")
     if (not isinstance(proof, dict) or type(proof.get("generation")) is not int
             or not isinstance(proof.get("supervisor_instance_id"), str) or not proof["supervisor_instance_id"]
@@ -124,13 +127,25 @@ def reserve(root: Path, row: dict, pool, *, limit: int, supervisor_pid: int, aut
     return path
 
 
+def arm_spawn(root: Path, expected: dict) -> dict:
+    """Durable point of no return: after this write, a process may exist."""
+    _validate(expected)
+    path = path_for(root, expected["packet_id"])
+    if expected.get("spawn_intent") is not False or slots._read(path) != expected:
+        raise ValueError("CODING_PRESPAWN_CLAIM_CHANGED")
+    armed = {**expected, "spawn_intent": True}
+    atomic_json(path, armed)
+    return armed
+
+
 def confirm(root: Path, expected: dict, worker: dict) -> dict:
     """Record observed process identity, including when authority was revoked
     after spawn; a process that might exist must remain reserved for draining.
     """
     _validate(expected)
     path = path_for(root, expected["packet_id"])
-    if slots._read(path) != expected or expected["launch_state"] != "SPAWN_UNCONFIRMED":
+    if (slots._read(path) != expected or expected["launch_state"] != "SPAWN_UNCONFIRMED"
+            or expected.get("spawn_intent") is False):
         raise ValueError("CODING_RESERVATION_CHANGED")
     if (not isinstance(worker, dict) or type(worker.get("pid")) is not int or worker["pid"] <= 0
             or any(not isinstance(worker.get(k), str) or not worker[k] for k in ("host", "process_start_fingerprint"))):

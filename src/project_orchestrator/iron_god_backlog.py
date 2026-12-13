@@ -304,7 +304,8 @@ def _record_item_unlocked(lane_root: Path, item_id: str, *, packet_id: str, outc
     # Owner 2026-11-08: the laptop's memory is not the slice's fault either. A build that never got memory, or that the
     # memory brake cancelled, is refunded the same way (same bound).
     if outcome.startswith("ENVIRONMENT_FAILURE") and (
-        "AUTHORITY_REVOKED" in outcome or _memory_wait(outcome) or outcome == LOCAL_OLLAMA_REFUSAL
+        "AUTHORITY_REVOKED" in outcome or outcome == "ENVIRONMENT_FAILURE: CODING_PRESPAWN_INTERRUPTED"
+        or _memory_wait(outcome) or outcome == LOCAL_OLLAMA_REFUSAL
         or outcome.startswith(CORE_DEPENDENCY_BLOCK) or TEST_ENVIRONMENT_UNUSABLE in outcome
     ):
         environmental.append(packet_id)

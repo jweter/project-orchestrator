@@ -895,3 +895,52 @@ def test_parallel_resident_respects_capacity_and_scope(world, monkeypatch, mode)
     assert world.step()["status"] == "DISPATCHED"
     assert world.step()["status"] in {"WAITING_FOR_RUNTIME_LEASE", "VERIFYING_PRODUCT_SLOTS", "IMPLEMENTING"}
     assert len(world.launches) == world.pool.running(coding.RUNTIME) == 1
+
+
+@pytest.mark.parametrize("mode", ["before_ledger", "before_backlog", "before_arm", "after_arm", "release_replay"])
+def test_parallel_prespawn_recovery_preserves_ambiguous_launches(world, monkeypatch, mode):
+    from project_orchestrator import iron_god_coding_slots as coding
+    from project_orchestrator import iron_god_backlog as backlog
+    install_milestone(world, monkeypatch, 2)
+    world.policy["portfolio_rotation"]["parallel_coding"] = True
+    def crash(*a, **kw):
+        raise OSError("fixture crash")
+    with monkeypatch.context() as patch:
+        if mode == "before_ledger":
+            patch.setattr(lane.ProductLane, "save", crash)
+        elif mode == "before_backlog":
+            patch.setattr(backlog, "record_item", crash)
+        elif mode in {"before_arm", "release_replay"}:
+            patch.setattr(coding, "arm_spawn", crash)
+        else:
+            arm = coding.arm_spawn
+            def crash_after_arm(*args):
+                arm(*args)
+                crash()
+            patch.setattr(coding, "arm_spawn", crash_after_arm)
+        with pytest.raises(OSError, match="fixture crash"):
+            world.step()
+    path, row = coding.records(world.product.root)[0]
+    assert not world.launches and world.pool.running(coding.RUNTIME) == 1
+    assert row["spawn_intent"] is (mode == "after_arm")
+    def recover():
+        return lane.reconcile_coding_slots(world.product, world.release, world.pool, permitted=True,
+            stop=lambda _: pytest.fail("no known process"), gates=lambda *_: None,
+            liveness=lambda _: pytest.fail("no known process"), authority_check=lambda: OWNER)
+    if mode == "after_arm":
+        assert recover()[0]["status"] == "WORKER_LAUNCH_UNCONFIRMED"
+        assert path.exists() and world.pool.running(coding.RUNTIME) == 1
+        return
+    if mode == "release_replay":
+        with monkeypatch.context() as patch:
+            patch.setattr(world.pool, "release", crash)
+            assert recover()[0]["status"] == "CODING_RECONCILIATION_DEFERRED"
+        assert path.exists()
+    assert recover()[0]["status"] == "CODING_PRESPAWN_RECOVERED"
+    assert not path.exists() and world.pool.running(coding.RUNTIME) == 0
+    record = world.product.ledger()["packets"].get(row["packet_id"])
+    assert record is None if mode == "before_ledger" else record["state"] == "CANCELLED"
+    prior = backlog.load_state(world.product.root)["items"].get(row["task_id"], {})
+    assert prior.get("attempts", 0) == 0 and Path(row["worktree"]).exists()
+    assert world.step()["status"] == "DISPATCHED"
+    assert len(world.launches) == 1 and world.launches[0]["packet_id"] != row["packet_id"]
