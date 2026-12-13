@@ -195,3 +195,103 @@ def adoption(root: Path, current: dict, clone: Path, *, authorized: Callable[[],
     except (OSError, RuntimeError, ValueError, KeyError, TypeError):
         return None
     return original
+
+
+def stage_completed(root: Path, request: dict, clone: Path, *, authorized: Callable[[], bool],
+                    current_request: Callable[[], dict | None], protection_ready: Callable[[str], bool],
+                    foreign_paths: Callable[[dict], list[str]], save_report: Callable[[str, dict], None],
+                    run=gd.bounded.default_run) -> dict:
+    """Independently verify and fast-forward the existing draft, without promoting it.
+
+    A completed candidate must descend from the existing draft, retain the original
+    oracle and remain clean at the exact verified head. The completion journal is
+    written before the remote mutation, so a lost response cannot create a new PR.
+    """
+    repo, base = request["repository"], request["exact_head"]
+    path = gd.job_path(root, request)
+    pid = "godot-" + path.stem
+    job = gd.read_job(root, request)
+    journal = job.get("draft_checkpoint") or {}
+    pr = journal.get("pr")
+    result = job.get("result") or {}
+    head = result.get("head")
+    branch = transport.branch_name(pid)
+    if (not gd.eligible(request, repository=repo, base=base) or job.get("state") != "BUILT"
+            or job.get("request") != request or job.get("base") != base
+            or journal.get("packet_id") != pid or journal.get("base_sha") != base or journal.get("branch") != branch
+            or journal.get("state") not in {"DRAFT", "COMPLETE_PENDING", "COMPLETED_DRAFT"}
+            or not isinstance(pr, dict) or not isinstance(head, str) or not gd.HEX.fullmatch(head)
+            or result.get("status") != "BUILT_AND_VERIFIED" or result.get("request") != request["id"]
+            or result.get("base") != base or not job.get("attempt_token")
+            or result.get("branch") != gd.attempt_branch(request, job["attempt_token"])
+            or not gd.checkpoint_scope(request, clone, base, head)
+            or gd._git(clone, "merge-base", "--is-ancestor", pr["head_sha"], head).returncode):
+        raise ValueError("GODOT_COMPLETION_IDENTITY_UNVERIFIED")
+    if journal["state"] in {"COMPLETE_PENDING", "COMPLETED_DRAFT"} and journal.get("target_head") != head:
+        raise ValueError("GODOT_COMPLETION_INTENT_CHANGED")
+    workspace = clone.parent / "godot-lane" / result["branch"].replace("/", "-")
+    if Path(result.get("workspace", "")).resolve() != workspace.resolve():
+        raise ValueError("GODOT_COMPLETION_WORKTREE_CHANGED")
+    module, oracle = (request["gdscript"][k] for k in ("module", "test_script"))
+    scope = {module, oracle}
+    if request.get("graph_path"):
+        scope.add(request["graph_path"])
+
+    def local_exact() -> bool:
+        common = gd._git(workspace, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        expected = gd._git(clone, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        current = gd._git(workspace, "rev-parse", "HEAD")
+        symbolic = gd._git(workspace, "symbolic-ref", "HEAD")
+        dirty = gd._git(workspace, "status", "--porcelain", "--untracked-files=all")
+        return (not any(x.returncode for x in (common, expected, current, symbolic, dirty))
+                and Path(common.stdout.strip()).resolve() == Path(expected.stdout.strip()).resolve()
+                and current.stdout.strip() == head and symbolic.stdout.strip() == "refs/heads/" + result["branch"]
+                and not dirty.stdout.strip() and gd.checkpoint_scope(request, clone, base, head))
+
+    def fence() -> bool:
+        admitted = current_request()
+        if (authorized() is not True or protection_ready(repo) is not True or gd.read_job(root, request) != job
+                or not _same_request(request, admitted) or not local_exact()):
+            return False
+        conflicts = admitted.get("reserved_conflicts")
+        if not isinstance(conflicts, list) or any(p != module for p in conflicts):
+            return False
+        remote = transport.remote_head(clone, branch)
+        if remote not in {pr["head_sha"], head}:
+            return False
+        observed = transport.exact_draft(transport.list_prs(repo, branch), repo, branch, remote)
+        if observed != {**pr, "head_sha": remote}:
+            return False
+        other = foreign_paths(observed)
+        return isinstance(other, list) and all(isinstance(p, str) and p for p in other) and not _overlap(other, scope)
+
+    if not fence():
+        raise ValueError("GODOT_COMPLETION_CLAIM_UNVERIFIED")
+    report = gd.independent_verification(request, result, run=run)
+    if (report.get("passed") is not True or report.get("head_sha") != head or report.get("base_sha") != base
+            or {c.get("name") for c in report.get("checks", []) if c.get("ok") is True}
+                != {"parse", "independent_test", "canonical_preflight"} or not fence()):
+        raise ValueError("GODOT_COMPLETION_VERIFICATION_FAILED")
+    save_report(pid, report)
+    if not fence():
+        raise ValueError("GODOT_COMPLETION_CLAIM_UNVERIFIED")
+    ref = gd.checkpoint_ref(request, head)
+    pinned = gd._git(clone, "update-ref", ref, head, "0" * 40)
+    if pinned.returncode:
+        prior = gd._git(clone, "rev-parse", "--verify", ref)
+        if prior.returncode or prior.stdout.strip() != head:
+            raise ValueError("GODOT_COMPLETION_PIN_CONFLICT")
+    journal = {**journal, "state": "COMPLETE_PENDING", "target_head": head, "verified_by": pid,
+               "completion_ref": ref}
+    job["draft_checkpoint"] = journal
+    atomic_json(path, job)
+    if head == pr["head_sha"]:
+        updated = transport.verify_draft(clone, repo, pid, pr)
+    else:
+        updated = transport.update_draft(clone, repo, pid, pr, head, candidate_ref=ref,
+                                         authorized=authorized, current_claim=fence, protection_ready=protection_ready)
+    if updated != {**pr, "head_sha": head} or not fence():
+        raise ValueError("GODOT_COMPLETION_TRANSPORT_UNCONFIRMED")
+    job["draft_checkpoint"] = {**journal, "state": "COMPLETED_DRAFT", "pr": updated}
+    atomic_json(path, job)
+    return updated

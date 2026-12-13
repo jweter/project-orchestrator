@@ -187,3 +187,55 @@ def test_adoption_exempts_only_exact_owned_draft(world, monkeypatch, mode):
                             protection_ready=lambda _: mode != "unprotected", foreign_paths=foreign)
     assert result == (req if mode in {"own_draft", "waiting"} else None)
     assert gd.read_job(root, req) == before and state["creates"] == 1
+
+
+@pytest.mark.parametrize("mode", ["changed", "unchanged", "lost_update", "bad_verification", "dirty", "foreign", "revoked", "wrong_workspace"])
+def test_completed_godot_candidate_updates_original_draft_only(world, monkeypatch, mode):
+    state, req, clone, root, branch, commit, advance = world
+    old_head = commit(1)
+    original = advance()
+    head = old_head if mode == "unchanged" else commit(2)
+    job = gd.read_job(root, req)
+    author_branch = gd.attempt_branch(req, job["attempt_token"])
+    workspace = clone.parent / "godot-lane" / author_branch.replace("/", "-")
+    subprocess.run(["git", "-C", str(clone), "worktree", "add", "-b", author_branch, str(workspace), head], check=True)
+    job.update(state="BUILT", result={"request": req["id"], "base": req["exact_head"], "head": head,
+        "branch": author_branch, "workspace": str(clone if mode == "wrong_workspace" else workspace),
+        "status": "BUILT_AND_VERIFIED", "preflight": {"ok": True, "head_sha": head}})
+    atomic_json(gd.job_path(root, req), job)
+    if mode == "dirty":
+        (workspace / req["gdscript"]["module"]).write_text("extends Node\n")
+    if mode == "foreign":
+        state["foreign"] = [req["gdscript"]["test_script"]]
+    verified = []
+    def verify(request, result, **kw):
+        verified.append(result["head"])
+        if mode == "revoked":
+            state["authorized"] = False
+        return {"passed": mode != "bad_verification", "head_sha": head, "base_sha": req["exact_head"],
+                "checks": [{"name": n, "ok": True} for n in ("parse", "independent_test", "canonical_preflight")]}
+    monkeypatch.setattr(gd, "independent_verification", verify)
+    reports = {}
+    def complete():
+        return draft.stage_completed(root, req, clone, authorized=lambda: state["authorized"],
+            current_request=lambda: {**req, "reserved_conflicts": [req["gdscript"]["module"]]},
+            protection_ready=lambda _: True, foreign_paths=lambda _: state["foreign"],
+            save_report=lambda pid, report: reports.update({pid: report}))
+    if mode in {"bad_verification", "dirty", "foreign", "revoked", "wrong_workspace"}:
+        with pytest.raises(ValueError, match="GODOT_COMPLETION_"):
+            complete()
+        assert cp.remote_head(clone, branch) == old_head and not reports
+        assert state["creates"] == 1
+        return
+    if mode == "lost_update":
+        state["lose_update"] = True
+        with pytest.raises(OSError, match="lost update"):
+            complete()
+        assert gd.read_job(root, req)["draft_checkpoint"]["state"] == "COMPLETE_PENDING"
+        state["lose_update"] = False
+    assert complete() == {**original, "head_sha": head}
+    completed = gd.read_job(root, req)["draft_checkpoint"]
+    assert completed["state"] == "COMPLETED_DRAFT" and reports[completed["verified_by"]]["head_sha"] == head
+    assert cp.remote_head(clone, branch) == head and state["creates"] == 1
+    assert complete() == completed["pr"]
+    assert state["pr"]["isDraft"] is True  # normal CI/review handoff remains separate
