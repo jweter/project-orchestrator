@@ -359,9 +359,12 @@ def record_item(lane_root: Path, item_id: str, *, packet_id: str, outcome: str,
         release_lifecycle_lock(lock)
 
 
-def claim_incomplete_checkpoint(lane_root: Path, item_id: str, *, packet_id: str, head_sha: str) -> bool:
+def claim_incomplete_checkpoint(lane_root: Path, item_id: str, *, packet_id: str, head_sha: str,
+                                failure_outcome: str = "FAIL: canonical preflight failed") -> bool:
     """Bind the existing failed packet to its draft; no new attempt or delivery credit."""
-    if not isinstance(head_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", head_sha) or head_sha == "0" * 40:
+    if (failure_outcome not in {"FAIL: canonical preflight failed", "FAIL: SLICE_TESTS_FAILED",
+                                   "ENVIRONMENT_FAILURE: WORKER_EXITED_WITHOUT_HANDBACK"}
+            or not isinstance(head_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", head_sha) or head_sha == "0" * 40):
         return False
     lock = acquire_lifecycle_lock(state_path(lane_root))
     try:
@@ -372,9 +375,40 @@ def claim_incomplete_checkpoint(lane_root: Path, item_id: str, *, packet_id: str
         identity = {"packet_id": packet_id, "head_sha": head_sha}
         if row.get("outcome") == CHECKPOINT_INCOMPLETE:
             return row.get("incomplete_checkpoint") == identity
-        if row.get("outcome") != "FAIL: canonical preflight failed" or row.get("engineering_recovery_reservation"):
+        if row.get("outcome") != failure_outcome or row.get("engineering_recovery_reservation"):
             return False
         row.update(outcome=CHECKPOINT_INCOMPLETE, incomplete_checkpoint=identity, updated_at_utc=_now())
+        atomic_json(state_path(lane_root), state)
+        return True
+    finally:
+        release_lifecycle_lock(lock)
+
+
+def accept_completed_checkpoint(lane_root: Path, item_id: str, *, packet_id: str, initial_head: str,
+                                completion_packet: str, completion_head: str, resume_packets: list[str]) -> bool:
+    """CAS the existing checkpoint claim to local acceptance after exact verification.
+
+    The resident owns the Git and native-verification proof; this function grants no execution.
+    Keep the original backlog packet as the delivery identity and preserve all continuation attempts.
+    """
+    if (not all(isinstance(s, str) and re.fullmatch(r"[0-9a-f]{40}", s) and s != "0" * 40
+                for s in (initial_head, completion_head)) or initial_head == completion_head
+            or not resume_packets or resume_packets[-1] != completion_packet):
+        return False
+    lock = acquire_lifecycle_lock(state_path(lane_root))
+    try:
+        state = load_state(lane_root)
+        row = state["items"].get(item_id, {})
+        receipt = {"packet_id": completion_packet, "head_sha": completion_head,
+                   "resume_packets": list(resume_packets)}
+        if (row.get("packets") or [None])[-1] != packet_id or row.get("incomplete_checkpoint") != {
+                "packet_id": packet_id, "head_sha": initial_head}:
+            return False
+        if row.get("outcome") == "ACCEPTED_LOCAL":
+            return row.get("checkpoint_completion") == receipt
+        if row.get("outcome") != CHECKPOINT_INCOMPLETE:
+            return False
+        row.update(outcome="ACCEPTED_LOCAL", checkpoint_completion=receipt, updated_at_utc=_now())
         atomic_json(state_path(lane_root), state)
         return True
     finally:
