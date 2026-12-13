@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Callable
 from . import iron_god_backlog as backlog
 from . import iron_god_checkpoint_publication as transport
 from . import iron_god_checkpoint_evidence as evidence
+from . import iron_god_interrupted_checkpoint as interrupted
 from . import iron_god_merge_readiness as readiness
 from . import iron_god_portfolio_merger as merger
 from . import iron_god_product_slots as slots
@@ -42,10 +43,15 @@ def _candidate(lane: ProductLane, pid: str, item: dict, approved: list[dict], le
     record = ledger["packets"].get(pid, {})
     proof = packet.get("development_slot") or {}
     done = {dep["id"] for dep in approved if backlog.is_done(dep, state)}
+    interrupted_stage = row.get("failure_stage") == "INTERRUPTED"
+    if interrupted_stage and (packet.get("interrupted_checkpoints") is not True or row.get("liveness") != "DEAD"
+                              or record.get("evidence_ref") != row.get("handback")):
+        return None
     if (not original or item.get("status") != "approved" or item.get("assignee") != backlog.AGENT_ID
             or backlog.conflicts(item, approved) or any(original.get(k) != item.get(k) for k in original)
             or not set(item.get("depends_on", [])) <= done
-            or record.get("state") != "BLOCKED" or record.get("worker_status") != "FAIL"
+            or record.get("state") != ("PARKED" if interrupted_stage else "BLOCKED")
+            or record.get("worker_status") != ("ENVIRONMENT_FAILURE" if interrupted_stage else "FAIL")
             or record.get("exact_head_sha") != row.get("head_sha")
             or not pl._checkpoint_checks_valid(row.get("scope_checks"))
             or row.get("kind") != "INCOMPLETE_IMPLEMENTATION" or row.get("completion_verified") is not False
@@ -103,7 +109,7 @@ def advance(lane: ProductLane, release_repo: Path, config: dict, *, authority_ch
     ledger = lane.ledger()
     events = []
     for ident, history in sorted(state["items"].items()):
-        if history.get("outcome") not in {FAILED, TEST_FAILED, backlog.CHECKPOINT_INCOMPLETE}:
+        if history.get("outcome") not in {FAILED, TEST_FAILED, interrupted.OUTCOME, backlog.CHECKPOINT_INCOMPLETE}:
             continue
         pid = (history.get("packets") or [None])[-1]
         if not pid or ident not in by_id:
@@ -131,7 +137,8 @@ def advance(lane: ProductLane, release_repo: Path, config: dict, *, authority_ch
             elif any(prior.get(k) != v for k, v in desired.items()):
                 raise ValueError("CHECKPOINT_PUBLICATION_HISTORY_CONFLICT")
             if not backlog.claim_incomplete_checkpoint(lane.root, ident, packet_id=pid, head_sha=row["head_sha"],
-                    failure_outcome=TEST_FAILED if row.get("failure_stage") == "SLICE_TESTS" else FAILED):
+                    failure_outcome=(interrupted.OUTCOME if row.get("failure_stage") == "INTERRUPTED" else
+                                     TEST_FAILED if row.get("failure_stage") == "SLICE_TESTS" else FAILED)):
                 raise ValueError("CHECKPOINT_BACKLOG_CLAIM_CHANGED")
 
             def current_claim() -> bool:
@@ -241,9 +248,12 @@ def adoption(lane: ProductLane, release_repo: Path, config: dict, pid: str, *, c
                    for p in row["reserved_paths"])
     if not pl.disjoint_milestone_candidates([(pub["repository"], item)], reserved_paths=foreign, capacity=1):
         return None
-    handback = json.loads((lane.handbacks / (pid + ".json")).read_text(encoding="utf-8"))
-    evidence = (handback.get("verification") or [{}])[-1]
-    failure = pub.get("failure_tail") or evidence.get("output_tail") or handback.get("summary")
+    if original.get("failure_stage") == "INTERRUPTED":
+        failure = pub.get("failure_tail") or "Previous worker exited without a handback. Tests and native preflight remain unverified."
+    else:
+        handback = json.loads((lane.handbacks / (pid + ".json")).read_text(encoding="utf-8"))
+        evidence = (handback.get("verification") or [{}])[-1]
+        failure = pub.get("failure_tail") or evidence.get("output_tail") or handback.get("summary")
     if not isinstance(failure, str) or not failure.strip():
         return None
     context = {"checkpoint_packet_id": pid, "original_base_sha": original["base_sha"], "head_sha": pub["head_sha"],

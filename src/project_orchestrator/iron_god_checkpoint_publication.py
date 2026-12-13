@@ -147,7 +147,9 @@ def publish_checkpoint(clone: Path, checkpoint: dict[str, Any], *,
                    f"Incomplete implementation; not accepted or ready for merge.\n\nPacket: {pid}\n"
                    f"Original base: {base}\nCheckpoint head: {head}\n"
                    + ("Targeted slice tests failed; native preflight not run.\n\n"
-                      if checkpoint.get("failure_stage") == "SLICE_TESTS" else "Native preflight failed.\n\n") +
+                      if checkpoint.get("failure_stage") == "SLICE_TESTS" else
+                      "Worker interrupted; targeted tests and native preflight unverified.\n\n"
+                      if checkpoint.get("failure_stage") == "INTERRUPTED" else "Native preflight failed.\n\n") +
                    "Remaining acceptance criteria:\n" + "\n".join(f"- {c}" for c in criteria))
         pr = exact_draft(observe_prs(repo, branch), repo, branch, head)
     if pr is None or observe_head(clone, branch) != head:

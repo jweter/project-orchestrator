@@ -362,7 +362,8 @@ def record_item(lane_root: Path, item_id: str, *, packet_id: str, outcome: str,
 def claim_incomplete_checkpoint(lane_root: Path, item_id: str, *, packet_id: str, head_sha: str,
                                 failure_outcome: str = "FAIL: canonical preflight failed") -> bool:
     """Bind the existing failed packet to its draft; no new attempt or delivery credit."""
-    if (failure_outcome not in {"FAIL: canonical preflight failed", "FAIL: SLICE_TESTS_FAILED"}
+    if (failure_outcome not in {"FAIL: canonical preflight failed", "FAIL: SLICE_TESTS_FAILED",
+                                   "ENVIRONMENT_FAILURE: WORKER_EXITED_WITHOUT_HANDBACK"}
             or not isinstance(head_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", head_sha) or head_sha == "0" * 40):
         return False
     lock = acquire_lifecycle_lock(state_path(lane_root))
