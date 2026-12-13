@@ -43,6 +43,7 @@ for _path in (str(ROOT / "src"), str(ROOT)):
 
 from project_orchestrator.execution_authority import evaluate_execution_authority  # noqa: E402
 from project_orchestrator import iron_god_recovery_launch as recovery_launch  # noqa: E402
+from project_orchestrator import iron_god_product_slots as product_slots  # noqa: E402
 from project_orchestrator.iron_god_canon_lane import WORKER_LEASE_ID, default_lease_pool  # noqa: E402
 from project_orchestrator.execution_runtime import NativeWindowsRuntime, RuntimeRequest  # noqa: E402
 from project_orchestrator.iron_god_calibration import remove_tree  # noqa: E402
@@ -1313,6 +1314,7 @@ m.make('ke = knowledge_engine.command_surface:app', options={'interpreter_args':
 
 
 def production_preflight(worktree: Path, check: Callable[[], None], timeout: int) -> dict[str, Any]:
+    original_head = _git(worktree, "rev-parse", "HEAD")
     temp = temp_dir(worktree.parent / f"{worktree.name}.tmp")
     try:
         environment = repository_environment(worktree, check)
@@ -1340,7 +1342,10 @@ def production_preflight(worktree: Path, check: Callable[[], None], timeout: int
         result = NativeWindowsRuntime().execute_supervised(
             RuntimeRequest((environment["python"], *PREFLIGHT_COMMAND), worktree, env, timeout), check, interval=2.0,
         )
+        committed = _git(worktree, "rev-parse", "HEAD")
         record: dict[str, Any] = {
+            "head_sha": (committed.stdout.strip() if committed.returncode == original_head.returncode == 0
+                         and committed.stdout == original_head.stdout else None),
             "command": "python engineering/preflight.py", "returncode": result.returncode,
             "ok": result.returncode == 0, "environment": f"{environment['kind']}:{environment.get('status', '-')}",
             "output_tail": _tail((result.stdout or "") + "\n" + (result.stderr or ""))}
@@ -1786,6 +1791,17 @@ def commit_and_verify(packet: dict[str, Any], worktree: Path, base: str, changed
     gate = gates(worktree, base, changed)
     if gate:
         return finish("REVIEW_REQUIRED", f"CHANGE_GATE: {gate}"[:400])
+    if "development_slot" in packet:
+        head = _git(worktree, "rev-parse", "HEAD")
+        try:
+            check()
+            status = _git(worktree, "status", "--porcelain", "--untracked-files=all")
+            if head.returncode != 0 or status.returncode != 0 or status.stdout.strip():
+                raise ValueError("PRODUCT_VERIFICATION_WORKTREE_UNVERIFIED")
+            product_slots.mark_verification_ready(
+                Path(packet["development_slot"]["lane_root"]), packet, head.stdout.strip(), os.getpid())
+        except (OSError, ValueError, RuntimeError) as exc:
+            return finish("ENVIRONMENT_FAILURE", f"PRODUCT_VERIFICATION_HANDOFF_FAILED: {exc}"[:400])
     try:
         result = preflight(worktree, check, int(packet.get("preflight_timeout_s", 7200)))
     except RuntimeError as exc:
@@ -2056,6 +2072,18 @@ def main(argv: list[str] | None = None) -> int:
     release = os.environ.get("IRON_GOD_ACCEPTED_SHA")
 
     lane_root = Path(args.packet).resolve().parent.parent
+    slot = packet.get("development_slot")
+    worker_identity = None
+    if slot is not None:
+        from project_orchestrator import iron_god_owner_control as owner_control
+
+        worker_identity = {"pid": os.getpid(), "host": owner_control.socket.gethostname(),
+                           "process_start_fingerprint": owner_control.process_start_fingerprint(os.getpid())}
+        key = product_slots.packet_key(packet["packet_id"])
+        if (Path(args.packet).resolve() != lane_root / "packets" / (key + ".json")
+                or Path(args.handback).resolve() != lane_root / "handbacks" / (key + ".json")
+                or Path(slot["lane_root"]).resolve() != lane_root):
+            raise ValueError("PRODUCT_SLOT_WORKER_PATH_MISMATCH")
     recovery_problem = None
     try:
         marker = recovery_launch.verify(lane_root, packet, release_sha=release)
@@ -2078,6 +2106,24 @@ def main(argv: list[str] | None = None) -> int:
             decision = evaluate_execution_authority(release_sha=release)
             if decision.permitted is not True:
                 return False
+            if slot is not None:
+                if release != slot["release_sha"] or not product_slots.same_authority(decision, slot):
+                    return False
+                reservation = product_slots.worker_reservation(lane_root, packet)
+                if reservation is None:
+                    return False
+                if reservation["launch_state"] != "SPAWN_CONFIRMED" or reservation.get("worker") != worker_identity:
+                    return False
+                if "verification_head" not in reservation:
+                    try:
+                        default_lease_pool().assert_fence(WORKER_LEASE_ID, slot["lease_id"])
+                    except RuntimeError:
+                        # The owner may have read the old record just before it
+                        # was atomically moved and its coding lease released.
+                        moved = product_slots.worker_reservation(lane_root, packet)
+                        if (moved is None or "verification_head" not in moved
+                                or moved.get("worker") != reservation.get("worker")):
+                            return False
             if marker is not None:
                 if (decision.generation != marker["generation"]
                         or decision.supervisor_instance_id != marker["supervisor_instance_id"]):
@@ -2088,7 +2134,22 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             return False
 
-    handback = execute_product_packet(packet, authority=authority)
+    def preflight(worktree: Path, check: Callable[[], None], timeout: int) -> dict[str, Any]:
+        from project_orchestrator.worker_memory_admission import memory_admission
+
+        return product_slots.preflight_turn(
+            default_lease_pool(), pid=os.getpid(), check=check,
+            admitted=lambda: memory_admission(0)["new_worker_budget"] > 0,
+            verify=lambda: production_preflight(worktree, check, timeout),
+        )
+
+    if slot is not None and not product_slots.await_confirmed_worker(
+            lane_root, packet, worker_identity,
+            authorized=lambda: release == slot["release_sha"] and product_slots.same_authority(
+                evaluate_execution_authority(release_sha=release), slot)):
+        return 2  # live state remains reserved for the supervisor; no source edit ran
+    handback = execute_product_packet(packet, authority=authority,
+                                      **({"preflight": preflight} if slot is not None else {}))
     if recovery_problem is not None:
         handback["summary"] = recovery_problem
     _write(Path(args.handback), handback)

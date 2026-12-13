@@ -74,7 +74,8 @@ def test_runtime_lease_reconciliation_uses_post_harvest_active_workers():
     assert reconcile_runtime_leases(leases,Pool())==[
         "dead-old","knowledge-engine-worker-1"
     ]
-    assert leases.active=={"rocksmith-worker-1", "rocksmith-worker-1:resource:ollama", "iron-god-canon-worker"}
+    assert leases.active=={"rocksmith-worker-1", "rocksmith-worker-1:resource:ollama", "iron-god-canon-worker",
+                           "iron-god-product-native-preflight"}
 
 
 def test_supervisor_reconciles_current_generation_runtime_leases_after_harvest():
