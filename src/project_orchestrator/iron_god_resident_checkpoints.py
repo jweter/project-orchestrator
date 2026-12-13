@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Callable
 from . import iron_god_backlog as backlog
 from . import iron_god_checkpoint_publication as transport
 from . import iron_god_checkpoint_evidence as evidence
+from . import iron_god_interrupted_checkpoint as interrupted
 from . import iron_god_merge_readiness as readiness
 from . import iron_god_portfolio_merger as merger
 from . import iron_god_product_slots as slots
@@ -42,10 +43,15 @@ def _candidate(lane: ProductLane, pid: str, item: dict, approved: list[dict], le
     record = ledger["packets"].get(pid, {})
     proof = packet.get("development_slot") or {}
     done = {dep["id"] for dep in approved if backlog.is_done(dep, state)}
+    interrupted_stage = row.get("failure_stage") == "INTERRUPTED"
+    if interrupted_stage and (packet.get("interrupted_checkpoints") is not True or row.get("liveness") != "DEAD"
+                              or record.get("evidence_ref") != row.get("handback")):
+        return None
     if (not original or item.get("status") != "approved" or item.get("assignee") != backlog.AGENT_ID
             or backlog.conflicts(item, approved) or any(original.get(k) != item.get(k) for k in original)
             or not set(item.get("depends_on", [])) <= done
-            or record.get("state") != "BLOCKED" or record.get("worker_status") != "FAIL"
+            or record.get("state") != ("PARKED" if interrupted_stage else "BLOCKED")
+            or record.get("worker_status") != ("ENVIRONMENT_FAILURE" if interrupted_stage else "FAIL")
             or record.get("exact_head_sha") != row.get("head_sha")
             or not pl._checkpoint_checks_valid(row.get("scope_checks"))
             or row.get("kind") != "INCOMPLETE_IMPLEMENTATION" or row.get("completion_verified") is not False
@@ -103,7 +109,7 @@ def advance(lane: ProductLane, release_repo: Path, config: dict, *, authority_ch
     ledger = lane.ledger()
     events = []
     for ident, history in sorted(state["items"].items()):
-        if history.get("outcome") not in {FAILED, TEST_FAILED, backlog.CHECKPOINT_INCOMPLETE}:
+        if history.get("outcome") not in {FAILED, TEST_FAILED, interrupted.OUTCOME, backlog.CHECKPOINT_INCOMPLETE}:
             continue
         pid = (history.get("packets") or [None])[-1]
         if not pid or ident not in by_id:
@@ -131,7 +137,8 @@ def advance(lane: ProductLane, release_repo: Path, config: dict, *, authority_ch
             elif any(prior.get(k) != v for k, v in desired.items()):
                 raise ValueError("CHECKPOINT_PUBLICATION_HISTORY_CONFLICT")
             if not backlog.claim_incomplete_checkpoint(lane.root, ident, packet_id=pid, head_sha=row["head_sha"],
-                    failure_outcome=TEST_FAILED if row.get("failure_stage") == "SLICE_TESTS" else FAILED):
+                    failure_outcome=(interrupted.OUTCOME if row.get("failure_stage") == "INTERRUPTED" else
+                                     TEST_FAILED if row.get("failure_stage") == "SLICE_TESTS" else FAILED)):
                 raise ValueError("CHECKPOINT_BACKLOG_CLAIM_CHANGED")
 
             def current_claim() -> bool:
@@ -241,9 +248,12 @@ def adoption(lane: ProductLane, release_repo: Path, config: dict, pid: str, *, c
                    for p in row["reserved_paths"])
     if not pl.disjoint_milestone_candidates([(pub["repository"], item)], reserved_paths=foreign, capacity=1):
         return None
-    handback = json.loads((lane.handbacks / (pid + ".json")).read_text(encoding="utf-8"))
-    evidence = (handback.get("verification") or [{}])[-1]
-    failure = pub.get("failure_tail") or evidence.get("output_tail") or handback.get("summary")
+    if original.get("failure_stage") == "INTERRUPTED":
+        failure = pub.get("failure_tail") or "Previous worker exited without a handback. Tests and native preflight remain unverified."
+    else:
+        handback = json.loads((lane.handbacks / (pid + ".json")).read_text(encoding="utf-8"))
+        evidence = (handback.get("verification") or [{}])[-1]
+        failure = pub.get("failure_tail") or evidence.get("output_tail") or handback.get("summary")
     if not isinstance(failure, str) or not failure.strip():
         return None
     context = {"checkpoint_packet_id": pid, "original_base_sha": original["base_sha"], "head_sha": pub["head_sha"],
@@ -283,7 +293,8 @@ def recheck_continuation(lane: ProductLane, packet: dict, head: str, gates: Call
 
 
 def stage_resume(lane: ProductLane, packet: dict, active: dict, handback: dict, *, accepted: bool,
-                 gates: Callable, authority_check: Callable | None, slot_path: Path | None) -> None:
+                 gates: Callable, authority_check: Callable | None, slot_path: Path | None,
+                 interruption: dict | None = None) -> None:
     """Stage only independently checked committed progress; never create a second publication."""
     from . import iron_god_product_lane as pl
     context = packet["continuation"]
@@ -328,14 +339,29 @@ def stage_resume(lane: ProductLane, packet: dict, active: dict, handback: dict, 
             pl.atomic_json(lane.reports / (resume_pid + "-continuation-checkpoint.json"),
                            {"head_sha": head, "base_sha": context["original_base_sha"], "passed_scope": True,
                             "checks": checks, "ref": ref, "completion_verified": False})
+    interrupted_progress = bool(interruption is not None and not accepted
+        and handback["status"] == "ENVIRONMENT_FAILURE" and interruption.get("head_sha") == head
+        and interruption.get("continuation") == context and interruption.get("liveness") == "DEAD"
+        and interruption.get("completion_verified") is False and pl._checkpoint_checks_valid(interruption.get("scope_checks")))
+    if interrupted_progress:
+        pl.atomic_json(lane.reports / (resume_pid + "-continuation-checkpoint.json"),
+                       {"head_sha": head, "base_sha": context["original_base_sha"], "passed_scope": True,
+                        "checks": interruption["scope_checks"], "ref": interruption["ref"],
+                        "completion_verified": False, "failure_stage": "INTERRUPTED"})
     pub["last_resume"] = result
-    if accepted or partial:
+    if accepted or partial or interrupted_progress:
         ref = f"refs/iron-god/accepted/{resume_pid.lower()}" if accepted else f"refs/iron-god/checkpoints/{resume_pid.lower()}"
         pub.update(state="CHECKPOINT_UPDATE_PENDING", pending_head=head, pending_ref=ref,
                    pending_complete=bool(accepted), failure_tail=str(native.get("output_tail") or handback.get("summary"))[-3000:])
     else:
         pub.update(state="CHECKPOINT_DRAFT", reason="CHECKPOINT_RESUME_DID_NOT_COMPLETE: " + str(handback.get("summary"))[:180])
     pl._save_publications(lane, items)
+
+
+def _pending_record_state(pub: dict) -> str:
+    if pub.get("pending_complete") is True:
+        return "ACCEPTED_LOCAL"
+    return "PARKED" if (pub.get("last_resume") or {}).get("status") == "ENVIRONMENT_FAILURE" else "BLOCKED"
 
 
 def recover_resume(lane: ProductLane, row: dict, record: dict) -> bool:
@@ -354,7 +380,7 @@ def recover_resume(lane: ProductLane, row: dict, record: dict) -> bool:
     from . import iron_god_product_lane as pl
     pinned = pl._git(lane.clone(row["repository"]), "rev-parse", "--verify", pub["pending_ref"])
     return (pinned.returncode == 0 and pinned.stdout.strip() == pub["pending_head"]
-            and record.get("state") == ("ACCEPTED_LOCAL" if pub["pending_complete"] else "BLOCKED"))
+            and record.get("state") == _pending_record_state(pub))
 
 
 def advance_resumes(lane: ProductLane, release_repo: Path, config: dict, *, authority_check: Callable) -> list[dict]:
@@ -405,7 +431,7 @@ def advance_resumes(lane: ProductLane, release_repo: Path, config: dict, *, auth
             if pub["state"] == "CHECKPOINT_UPDATE_PENDING":
                 head, ref = pub["pending_head"], pub["pending_ref"]
                 complete = pub["pending_complete"] is True
-                if (record.get("state") != ("ACCEPTED_LOCAL" if complete else "BLOCKED")
+                if (record.get("state") != _pending_record_state(pub)
                         or record.get("exact_head_sha") != head):
                     continue
                 if complete:
@@ -414,7 +440,10 @@ def advance_resumes(lane: ProductLane, release_repo: Path, config: dict, *, auth
                 else:
                     evidence = json.loads((lane.reports / (resume_pid + "-continuation-checkpoint.json")).read_text(encoding="utf-8"))
                     if (evidence.get("head_sha") != head or evidence.get("ref") != ref or evidence.get("passed_scope") is not True
-                            or evidence.get("completion_verified") is not False):
+                            or evidence.get("completion_verified") is not False
+                            or (record.get("state") == "PARKED" and (evidence.get("failure_stage") != "INTERRUPTED"
+                                or record.get("evidence_ref") != f"local://iron-god-products/{resume_pid}/interrupted-checkpoint"
+                                or not pl._checkpoint_checks_valid(evidence.get("checks"))))):
                         raise ValueError("CHECKPOINT_PROGRESS_EVIDENCE_MISSING")
                 pr = transport.update_draft(clone, pub["repository"], pid, pub["pr"], head,
                     candidate_ref=ref, authorized=authorized, current_claim=current_claim,
