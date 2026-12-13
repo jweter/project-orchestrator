@@ -144,8 +144,8 @@ def publish_checkpoint(clone: Path, checkpoint: dict[str, Any], *,
     if pr is None:
         fence()
         stage = checkpoint.get("failure_stage")
-        diagnostic = ("Worker exited before returning verification; tests and native preflight remain unverified."
-                      if stage == "INTERRUPTED" else "Native preflight failed.")
+        diagnostic = {"INTERRUPTED": "Worker exited before returning verification; tests and native preflight remain unverified.",
+                      "SLICE_TESTS": "Targeted slice tests failed; native preflight not run."}.get(stage, "Native preflight failed.")
         open_draft(repo, branch, f"Iron God incomplete checkpoint [{pid}]"[:120],
                    f"Incomplete implementation; not accepted or ready for merge.\n\nPacket: {pid}\n"
                    f"Original base: {base}\nCheckpoint head: {head}\n{diagnostic}\n\n"
