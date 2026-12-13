@@ -229,3 +229,110 @@ def test_generation_drain_harvests_without_dispatching_new_slices(world, monkeyp
     assert world.step(draining=True)["reason"] == "SUPERVISOR_GENERATION_DRAIN"
     assert world.product.occupied() == 0
     assert len(world.launches) == 1
+
+
+def fail_committed_preflight(world, monkeypatch, *, wrong_head=False, dirty=False):
+    install_milestone(world, monkeypatch, 1)
+    assert world.step()["status"] == "DISPATCHED"
+    packet, active, head = commit_ready(world)
+    assert world.step()["status"] == "VERIFYING_PRODUCT_SLOTS"
+    # Simulate the native failure handback with a real nonzero process exit.
+    proc = subprocess.run([sys.executable, "-c", "raise SystemExit(1)"],
+                          cwd=packet["worktree"], capture_output=True)
+    atomic_json(world.product.handbacks / (packet["packet_id"] + ".json"), {
+        "schema_version": 1, "packet_id": packet["packet_id"], "project": packet["project"],
+        "repository": packet["repository"], "branch": packet["branch"], "head_sha": head,
+        "probe_id": packet["packet_id"], "pattern_id": "iron-god-product-turn",
+        "evidence_ref": "local://fixture", "observed_at": "2026-12-13T12:00:00Z",
+        "status": "FAIL", "summary": "canonical preflight failed",
+        "changed_paths": [packet["slice"]["build"]["module_path"]],
+        "verification": [{"command": "python engineering/preflight.py", "ok": False,
+                          "returncode": proc.returncode, "head_sha": RELEASE if wrong_head else head}],
+    })
+    if dirty:
+        (Path(packet["worktree"]) / "uncommitted.txt").write_text("not committed", encoding="utf-8")
+    world.processes[active["worker"]["pid"]] = "DEAD"
+    return packet, active, head
+
+
+def test_failed_exact_head_is_pinned_as_incomplete_before_slot_release(world, monkeypatch):
+    packet, active, head = fail_committed_preflight(world, monkeypatch)
+    result = world.step(draining=True)
+    assert result["harvested"][0]["status"] == "BLOCKED"
+    receipt = json.loads((world.product.reports / (packet["packet_id"] + "-checkpoint.json")).read_text())
+    assert receipt["head_sha"] == head and receipt["lease_id"] == active["lease_id"]
+    assert receipt["slice_id"] == packet["slice"]["id"]
+    assert receipt["remaining_criteria"] == packet["planning"]["acceptance_criteria"]
+    assert receipt["published"] is False and receipt["completion_verified"] is False
+    assert git(world.product.clone(packet["repository"]), "rev-parse", receipt["ref"]) == head
+    assert world.product.occupied() == 0 and not world.product.publications()["items"]
+    assert not world.github.pushed
+    assert world.product.ledger()["packets"][packet["packet_id"]]["state"] == "BLOCKED"
+
+
+@pytest.mark.parametrize("condition", ["wrong_head", "dirty", "scope"])
+def test_incomplete_checkpoint_rejects_unverified_source(world, monkeypatch, condition):
+    packet, _, _ = fail_committed_preflight(world, monkeypatch, wrong_head=condition == "wrong_head",
+                                            dirty=condition == "dirty")
+    if condition == "scope":
+        monkeypatch.setattr(lane, "supervisor_recheck", lambda *_: (False, [{"name": "scope", "ok": False}]))
+    world.step(draining=True)
+    assert not (world.product.reports / (packet["packet_id"] + "-checkpoint.json")).exists()
+    assert not world.github.pushed and not world.product.publications()["items"]
+
+
+def test_crash_after_checkpoint_ledger_save_recovers_slot_without_second_attempt(world, monkeypatch):
+    packet, _, head = fail_committed_preflight(world, monkeypatch)
+    original = lane.backlog.record_item
+    def crash(*args, **kwargs):
+        if kwargs.get("outcome") == "FAIL: canonical preflight failed":
+            raise OSError("simulated crash after ledger save")
+        return original(*args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(lane.backlog, "record_item", crash)
+        result = world.step(draining=True)
+        assert result["status"] == "PRODUCT_VERIFICATION_STATE_UNVERIFIED"
+    assert world.product.occupied() == 1
+    assert world.product.ledger()["packets"][packet["packet_id"]]["exact_head_sha"] == head
+    result = world.step(draining=True)
+    assert result["harvested"] == [{"status": "INCOMPLETE_CHECKPOINT_RECOVERED", "packet_id": packet["packet_id"]}]
+    assert world.product.occupied() == 0 and len(world.launches) == 1
+    row = lane.backlog.load_state(world.product.root)["items"][packet["slice"]["id"]]
+    assert row["outcome"] == "FAIL: canonical preflight failed" and row["attempts"] == 1
+    assert not world.github.pushed
+
+
+def test_crash_before_checkpoint_ledger_save_replays_same_pin(world, monkeypatch):
+    packet, _, head = fail_committed_preflight(world, monkeypatch)
+    original = lane.ProductLane.save
+    def crash(self, updated, before):
+        if updated["packets"][packet["packet_id"]]["state"] == "BLOCKED":
+            raise OSError("simulated crash before ledger save")
+        return original(self, updated, before)
+    with monkeypatch.context() as patch:
+        patch.setattr(lane.ProductLane, "save", crash)
+        assert world.step(draining=True)["status"] == "PRODUCT_VERIFICATION_STATE_UNVERIFIED"
+    path = world.product.reports / (packet["packet_id"] + "-checkpoint.json")
+    previous = path.read_bytes()
+    row = json.loads(previous)
+    assert world.product.occupied() == 1
+    assert git(world.product.clone(packet["repository"]), "rev-parse", row["ref"]) == head
+    world.step(draining=True)
+    assert path.read_bytes() == previous and world.product.occupied() == 0
+    assert len(world.launches) == 1 and not world.github.pushed
+
+
+def test_corrupt_checkpoint_pin_never_releases_crashed_reservation(world, monkeypatch):
+    packet, _, head = fail_committed_preflight(world, monkeypatch)
+    original = lane.backlog.record_item
+    def crash(*args, **kwargs):
+        if kwargs.get("outcome") == "FAIL: canonical preflight failed":
+            raise OSError("simulated crash after ledger save")
+        return original(*args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(lane.backlog, "record_item", crash)
+        world.step(draining=True)
+    row = json.loads((world.product.reports / (packet["packet_id"] + "-checkpoint.json")).read_text())
+    git(world.product.clone(packet["repository"]), "update-ref", row["ref"], packet["base_sha"], head)
+    world.step(draining=True)
+    assert world.product.occupied() == 1 and len(world.launches) == 1 and not world.github.pushed

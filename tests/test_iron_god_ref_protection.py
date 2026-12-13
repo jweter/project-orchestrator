@@ -15,12 +15,14 @@ PROTECTED_EXAMPLES = (
     "refs/iron-god/candidate/IG-099",
     "refs/iron-god/milestone/M-001",
     "refs/iron-god/recovery/INC-001",
+    "refs/iron-god/checkpoints/demo",
 )
 
 NO_DELETE_EXAMPLES = (
     "refs/iron-god/accepted/demo",
     "refs/iron-god/milestone/M-001",
     "refs/iron-god/recovery/INC-001",
+    "refs/iron-god/checkpoints/demo",
 )
 
 
