@@ -11,7 +11,7 @@ from pathlib import Path
 from subprocess import Popen
 from threading import Event, Thread
 
-from .iron_god_product_slots import pending_verification_identity
+from .iron_god_product_slots import pending_verification_identities
 
 _wake: Event | None = None
 
@@ -25,14 +25,13 @@ class ProductCommitHint:
     """
 
     def __init__(self) -> None:
-        self._last: tuple[str, str, str, int] | None = None
+        self._seen: set[tuple[str, str, str, int]] = set()
 
     def __call__(self, state_root: Path) -> bool:
-        identity = pending_verification_identity(state_root / "iron-god-products")
-        if identity is None or identity == self._last:
-            return False
-        self._last = identity
-        return True
+        current = set(pending_verification_identities(state_root / "iron-god-products"))
+        new = current - self._seen
+        self._seen = current
+        return bool(new)
 
 
 def enable() -> Event:

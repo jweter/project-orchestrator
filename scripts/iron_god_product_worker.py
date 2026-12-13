@@ -2307,7 +2307,7 @@ def main(argv: list[str] | None = None) -> int:
                     return False
                 if "verification_head" not in reservation:
                     try:
-                        default_lease_pool().assert_fence(WORKER_LEASE_ID, slot["lease_id"])
+                        default_lease_pool().assert_fence(slot.get("lease_worker_id", WORKER_LEASE_ID), slot["lease_id"])
                     except RuntimeError:
                         # The owner may have read the old record just before it
                         # was atomically moved and its coding lease released.
@@ -2334,6 +2334,12 @@ def main(argv: list[str] | None = None) -> int:
             verify=lambda: production_preflight(worktree, check, timeout),
         )
 
+    if slot is not None and slot.get("lease_worker_id"):
+        from project_orchestrator import iron_god_coding_slots as coding_slots
+        try:
+            coding_slots.record_startup(lane_root, packet, worker_identity)
+        except (OSError, ValueError, TypeError, KeyError):
+            return 2  # never edit without an exact startup identity
     if slot is not None and not product_slots.await_confirmed_worker(
             lane_root, packet, worker_identity,
             authorized=lambda: release == slot["release_sha"] and product_slots.same_authority(

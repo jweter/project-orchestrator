@@ -1167,7 +1167,9 @@ def commissioning_products(
             product = advance_product_lane(
                 state_root, repo_root, supervisor=supervisor, release_sha=release_sha or "",
                 allow_dispatch=(canon or {}).get("status") == "IDLE_NO_READY_SLICE")
-            if (product or {}).get("status") in {"ACCEPTED_LOCAL", "REPAIR_ACCEPTED"}:
+            status = (product or {}).get("status")
+            if (status in {"ACCEPTED_LOCAL", "REPAIR_ACCEPTED"}
+                    or (not draining and status == "DISPATCHED" and product.get("parallel_refill_hint") is True)):
                 request_recheck()
     except Exception as exc:  # The lane must not take the supervisor down.
         atomic_json(state_root / "iron-god-canon" / "lane-status.json", {

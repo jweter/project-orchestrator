@@ -41,7 +41,7 @@ def world(tmp_path_factory, monkeypatch):
 
     def spawn(_release, packet_path, _handback, **_kwargs):
         packet = json.loads(packet_path.read_text(encoding="utf-8"))
-        active = product.active()
+        active = slots.worker_reservation(product.root, packet) if packet.get("development_slot", {}).get("lease_worker_id") else product.active()
         assert active["launch_state"] == "SPAWN_UNCONFIRMED"
         assert active["packet_id"] == packet["packet_id"]
         assert slots.worker_reservation(product.root, packet) == active
@@ -784,6 +784,243 @@ def test_interrupted_worker_preserves_only_exact_approved_work(world, monkeypatc
     assert next_packet["base_sha"] == row["head_sha"] and next_packet["continuation"]["checkpoint_packet_id"] == pid
     assert "interrupted" in next_packet["continuation"]["failure_tail"].lower() or "exited" in next_packet["continuation"]["failure_tail"].lower()
     assert (Path(next_packet["worktree"]) / module).read_text() == original_bytes[0].decode().replace("\r\n", "\n")
+
+
+@pytest.mark.parametrize("mode", ["ready", "dead", "unknown", "revoked", "unconfirmed", "stale_generation"])
+def test_resident_reconciles_packet_coding_claim(world, monkeypatch, mode):
+    from project_orchestrator import iron_god_coding_slots as coding
+    from project_orchestrator.iron_god_canon_lane import WORKER_LEASE_ID
+    install_milestone(world, monkeypatch, 1)
+    assert world.step()["status"] == "DISPATCHED"
+    packet, active = world.launches[-1], world.product.active()
+    pid = packet["packet_id"]
+    worker = active["worker"]
+    # Migrate only this isolated fixture's already-issued packet to the new
+    # format; actual production dispatch remains singleton in this slice.
+    assert world.pool.release(WORKER_LEASE_ID, active["lease_id"])
+    lease = world.pool.acquire(coding.RUNTIME, coding.worker_id(pid))
+    packet["development_slot"].update(lease_id=lease.lease_id, lease_worker_id=lease.worker_id)
+    atomic_json(world.product.packets / (pid + ".json"), packet)
+    row = {**active, "lease_id": lease.lease_id, "lease_worker_id": lease.worker_id,
+           "launch_state": "SPAWN_UNCONFIRMED"}
+    row.pop("worker")
+    world.product.active_path.unlink()
+    coding.reserve(world.product.root, row, world.pool, limit=19, supervisor_pid=lease.owner_pid, authority=lambda: OWNER)
+    if mode != "unconfirmed":
+        row = coding.confirm(world.product.root, row, worker)
+    path = coding.path_for(world.product.root, pid)
+    assert slots.worker_reservation(world.product.root, packet) == row
+    if mode == "ready":
+        tree = Path(packet["worktree"])
+        (tree / packet["slice"]["build"]["module_path"]).write_text("def add_two(value):\n    return value + 2\n")
+        git(tree, "add", ".")
+        git(tree, "-c", "user.name=Fixture", "-c", "user.email=f@example.com", "commit", "-qm", "Implementation")
+        head = git(tree, "rev-parse", "HEAD")
+        slots.mark_verification_ready(world.product.root, packet, head, worker["pid"])
+        turn = world.step()
+        assert not path.exists() and slots.verification_slots(world.product.root)[0][1]["verification_head"] == head, turn
+        assert world.pool.running(coding.RUNTIME) == 0
+        finish(world, packet, row, head)
+        world.step()
+        assert world.product.ledger()["packets"][pid]["state"] == "ACCEPTED_LOCAL"
+    elif mode in {"revoked", "stale_generation"}:
+        world.identity["decision"] = DENIED if mode == "revoked" else SimpleNamespace(permitted=True, generation=32, supervisor_instance_id="supervisor-two")
+        lane.reconcile_coding_slots(world.product, world.release, world.pool, permitted=mode != "revoked",
+            stop=lambda w: world.processes.update({w["pid"]: "DEAD"}), gates=lambda *_: None,
+            liveness=lambda w: world.processes[w["pid"]], authority_check=lambda: world.identity["decision"])
+        assert world.processes[worker["pid"]] == "DEAD"
+        assert not path.exists() and world.pool.running(coding.RUNTIME) == 0
+        assert world.product.ledger()["packets"][pid]["state"] == "CANCELLED"
+    elif mode == "dead":
+        world.processes[worker["pid"]] = "DEAD"
+        turn = lane.reconcile_coding_slots(world.product, world.release, world.pool, permitted=True,
+            stop=lambda _: None, gates=lambda *_: None, liveness=lambda w: world.processes[w["pid"]], authority_check=lambda: OWNER)
+        assert not path.exists() and world.pool.running(coding.RUNTIME) == 0, turn
+        assert world.product.ledger()["packets"][pid]["state"] == "PARKED"
+    else:
+        world.processes[worker["pid"]] = "UNKNOWN"
+        turn = world.step()
+        assert turn["status"] == "PACKET_CODING_RECONCILING"
+        assert path.exists() and world.pool.running(coding.RUNTIME) == 1
+    assert Path(packet["worktree"]).exists() and len(world.launches) == 1
+
+
+def test_parallel_resident_dispatches_nineteen_independent_coding_workers(world, monkeypatch):
+    from project_orchestrator import iron_god_coding_slots as coding
+    install_milestone(world, monkeypatch, 20)
+    world.policy["portfolio_rotation"]["parallel_coding"] = True
+    capacities = world.pool.snapshot()["capacities"]
+    capacities[coding.RUNTIME] = 19
+    world.pool = type(world.pool)(capacities, world.pool.state_path)
+    for i in range(19):
+        turn = world.step()
+        assert turn["status"] == "DISPATCHED", turn
+        assert turn["workforce"]["coding_reserved"] == i + 1
+        assert turn["workforce"]["coding_dispatch_limit"] == 19
+        assert turn["parallel_refill_hint"] is (i < 18)
+        assert turn["workforce"]["model_generation_limit"] == 1
+        assert turn["workforce"]["model_execution_mode"] == "EXCLUSIVE_MODEL_SLOT"
+    assert world.product.active() is None
+    assert len(world.launches) == len(coding.records(world.product.root)) == world.pool.running(coding.RUNTIME) == 19
+    assert len({p["development_slot"]["lease_worker_id"] for p in world.launches}) == 19
+    assert len({p["worktree"] for p in world.launches}) == 19
+    assert world.step()["status"] == "WAITING_FOR_PRODUCT_SLOT"
+    first = world.launches[0]
+    row = slots.worker_reservation(world.product.root, first)
+    tree = Path(first["worktree"])
+    (tree / first["slice"]["build"]["module_path"]).write_text("def add_two(value):\n    return value + 2\n")
+    git(tree, "add", ".")
+    git(tree, "-c", "user.name=Fixture", "-c", "user.email=f@example.com", "commit", "-qm", "Implementation")
+    head = git(tree, "rev-parse", "HEAD")
+    slots.mark_verification_ready(world.product.root, first, head, row["worker"]["pid"])
+    assert world.step()["status"] == "WAITING_FOR_PRODUCT_SLOT"
+    assert len(coding.records(world.product.root)) == 18 and world.pool.running(coding.RUNTIME) == 18
+    finish(world, first, row, head)
+    turn = world.step()
+    assert turn["status"] == "DISPATCHED", turn
+    assert len(world.launches) == 20 and world.pool.running(coding.RUNTIME) == 19
+    assert world.product.ledger()["packets"][first["packet_id"]]["state"] == "ACCEPTED_LOCAL"
+    world.identity["decision"] = DENIED
+    world.step()
+    assert not coding.records(world.product.root) and world.pool.running(coding.RUNTIME) == 0
+    assert len(world.launches) == 20 and all(Path(p["worktree"]).exists() for p in world.launches)
+
+
+@pytest.mark.parametrize("mode", ["single_capacity", "overlap"])
+def test_parallel_resident_respects_capacity_and_scope(world, monkeypatch, mode):
+    from project_orchestrator import iron_god_coding_slots as coding
+    install_milestone(world, monkeypatch, 2, conflicting=mode == "overlap")
+    world.policy["portfolio_rotation"]["parallel_coding"] = True
+    if mode == "overlap":
+        capacities = world.pool.snapshot()["capacities"]
+        capacities[coding.RUNTIME] = 19
+        world.pool = type(world.pool)(capacities, world.pool.state_path)
+    assert world.step()["status"] == "DISPATCHED"
+    assert world.step()["status"] in {"WAITING_FOR_RUNTIME_LEASE", "VERIFYING_PRODUCT_SLOTS", "IMPLEMENTING"}
+    assert len(world.launches) == world.pool.running(coding.RUNTIME) == 1
+
+
+@pytest.mark.parametrize("mode", ["before_ledger", "before_backlog", "before_arm", "after_arm", "release_replay"])
+def test_parallel_prespawn_recovery_preserves_ambiguous_launches(world, monkeypatch, mode):
+    from project_orchestrator import iron_god_coding_slots as coding
+    from project_orchestrator import iron_god_backlog as backlog
+    install_milestone(world, monkeypatch, 2)
+    world.policy["portfolio_rotation"]["parallel_coding"] = True
+    def crash(*a, **kw):
+        raise OSError("fixture crash")
+    with monkeypatch.context() as patch:
+        if mode == "before_ledger":
+            patch.setattr(lane.ProductLane, "save", crash)
+        elif mode == "before_backlog":
+            patch.setattr(backlog, "record_item", crash)
+        elif mode in {"before_arm", "release_replay"}:
+            patch.setattr(coding, "arm_spawn", crash)
+        else:
+            arm = coding.arm_spawn
+            def crash_after_arm(*args):
+                arm(*args)
+                crash()
+            patch.setattr(coding, "arm_spawn", crash_after_arm)
+        with pytest.raises(OSError, match="fixture crash"):
+            world.step()
+    path, row = coding.records(world.product.root)[0]
+    assert not world.launches and world.pool.running(coding.RUNTIME) == 1
+    assert row["spawn_intent"] is (mode == "after_arm")
+    def recover():
+        return lane.reconcile_coding_slots(world.product, world.release, world.pool, permitted=True,
+            stop=lambda _: pytest.fail("no known process"), gates=lambda *_: None,
+            liveness=lambda _: pytest.fail("no known process"), authority_check=lambda: OWNER)
+    if mode == "after_arm":
+        assert recover()[0]["status"] == "WORKER_LAUNCH_UNCONFIRMED"
+        assert path.exists() and world.pool.running(coding.RUNTIME) == 1
+        return
+    if mode == "release_replay":
+        with monkeypatch.context() as patch:
+            patch.setattr(world.pool, "release", crash)
+            assert recover()[0]["status"] == "CODING_RECONCILIATION_DEFERRED"
+        assert path.exists()
+    assert recover()[0]["status"] == "CODING_PRESPAWN_RECOVERED"
+    assert not path.exists() and world.pool.running(coding.RUNTIME) == 0
+    record = world.product.ledger()["packets"].get(row["packet_id"])
+    assert record is None if mode == "before_ledger" else record["state"] == "CANCELLED"
+    prior = backlog.load_state(world.product.root)["items"].get(row["task_id"], {})
+    assert prior.get("attempts", 0) == 0 and Path(row["worktree"]).exists()
+    assert world.step()["status"] == "DISPATCHED"
+    assert len(world.launches) == 1 and world.launches[0]["packet_id"] != row["packet_id"]
+
+
+@pytest.mark.parametrize("mode", ["alive", "dead", "revoked", "unknown", "wrong_lease", "missing", "stale_generation"])
+def test_armed_launch_reconciles_exact_child_startup_receipt(world, monkeypatch, mode):
+    from project_orchestrator import iron_god_coding_slots as coding
+    install_milestone(world, monkeypatch, 1)
+    world.policy["portfolio_rotation"]["parallel_coding"] = True
+    def lose_confirmation(*args):
+        raise OSError("lost parent confirmation")
+    with monkeypatch.context() as patch:
+        patch.setattr(coding, "confirm", lose_confirmation)
+        with pytest.raises(OSError, match="lost parent"):
+            world.step()
+    packet = world.launches[0]
+    path, row = coding.records(world.product.root)[0]
+    worker = {"pid": 100, "host": "fixture", "process_start_fingerprint": "fixture:100"}
+    assert row["spawn_intent"] is True and row["launch_state"] == "SPAWN_UNCONFIRMED"
+    if mode != "missing":
+        coding.record_startup(world.product.root, packet, worker)
+    if mode == "wrong_lease":
+        receipt_path = coding.startup_path(world.product.root, row["packet_id"])
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        atomic_json(receipt_path, {**receipt, "lease_id": "wrong"})
+    if mode in {"dead", "unknown"}:
+        world.processes[100] = mode.upper()
+    if mode == "revoked":
+        world.identity["decision"] = DENIED
+    elif mode == "stale_generation":
+        world.identity["decision"] = SimpleNamespace(permitted=True, generation=32, supervisor_instance_id="different")
+    events = lane.reconcile_coding_slots(world.product, world.release, world.pool, permitted=mode != "revoked",
+        stop=lambda w: world.processes.update({w["pid"]: "DEAD"}), gates=lambda *_: None,
+        liveness=lambda w: world.processes[w["pid"]], authority_check=lambda: world.identity["decision"])
+    if mode == "alive":
+        assert events[0]["status"] == "IMPLEMENTING" and slots.worker_reservation(world.product.root, packet)["worker"] == worker
+        assert world.pool.running(coding.RUNTIME) == 1
+    elif mode in {"revoked", "stale_generation", "dead"}:
+        assert not path.exists() and world.pool.running(coding.RUNTIME) == 0, events
+        assert world.processes[100] == "DEAD"
+    else:
+        assert path.exists() and world.pool.running(coding.RUNTIME) == 1
+        assert slots.worker_reservation(world.product.root, packet)["launch_state"] == "SPAWN_UNCONFIRMED"
+    assert len(world.launches) == 1 and Path(row["worktree"]).exists()
+
+
+@pytest.mark.parametrize("mode", ["no_packet", "packet_only", "wrong_packet", "startup", "handback", "receipt", "issued"])
+def test_recover_only_unreserved_unissued_packet_leases(world, monkeypatch, mode):
+    from project_orchestrator import iron_god_coding_slots as coding
+    from project_orchestrator.iron_god_canon_lane import WORKER_LEASE_ID
+    install_milestone(world, monkeypatch, 1)
+    pid = "orphan-coding-fixture"
+    if mode == "issued":
+        assert world.step()["status"] == "DISPATCHED"
+        packet = world.launches[0]
+        pid = packet["packet_id"]
+        active = world.product.active()
+        assert world.pool.release(WORKER_LEASE_ID, active["lease_id"])
+        world.product.active_path.unlink()
+    lease = world.pool.acquire(coding.RUNTIME, coding.worker_id(pid))
+    if mode in {"packet_only", "wrong_packet"}:
+        atomic_json(world.product.packets / (pid + ".json"), {"packet_id": pid,
+            "development_slot": {"lease_worker_id": lease.worker_id, "lease_id": lease.lease_id if mode == "packet_only" else "foreign"}})
+    if mode == "startup":
+        atomic_json(coding.startup_path(world.product.root, pid), {"fixture": True})
+    if mode == "handback":
+        atomic_json(world.product.handbacks / (pid + ".json"), {"fixture": True})
+    if mode == "receipt":
+        atomic_json(world.product.root / "verification-ready" / (pid + ".json"), {"fixture": True})
+    events = lane.recover_unreserved_coding_leases(world.product, world.pool)
+    if mode in {"no_packet", "packet_only"}:
+        assert events == [{"status": "CODING_UNRESERVED_LEASE_RECOVERED", "packet_id": pid}]
+        assert world.pool.running(coding.RUNTIME) == 0
+    else:
+        assert events[0]["status"].endswith("UNVERIFIED")
+        assert world.pool.assert_fence(lease.worker_id, lease.lease_id) == lease
 
 
 @pytest.mark.parametrize("mode", ["approved", "unapproved_unit", "oracle_tamper", "retry_not_approved"])

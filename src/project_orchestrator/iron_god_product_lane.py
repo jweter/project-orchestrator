@@ -58,6 +58,7 @@ from . import iron_god_execution_status as execution_status
 from . import iron_god_model_routing as model_routing
 from . import iron_god_pipeline_trace as pipeline_trace
 from . import iron_god_product_slots as slots
+from . import iron_god_coding_slots as coding
 from . import iron_god_resident_checkpoints as checkpoints
 from . import iron_god_interrupted_checkpoint as interrupted
 from . import iron_god_local_drafter as local_drafter
@@ -248,6 +249,12 @@ def _report(lane: ProductLane, payload: dict[str, Any]) -> dict[str, Any]:
         verifying = slots.verification_slots(lane.root)
         workforce = {"supervisors": 1, "development_limit": getattr(lane, "slot_limit", 1),
                      "occupied": slots.active_count(lane.root),
+                     "coding_reserved": slots.coding_count(lane.root),
+                     "coding_dispatch_limit": getattr(lane, "coding_dispatch_limit", 1),
+                     # Reservation capacity is not inference capacity: all
+                     # guarded_generate/guarded_session callers still serialize.
+                     "model_execution_mode": "EXCLUSIVE_MODEL_SLOT",
+                     "model_generation_limit": 1,
                      "verifying": [{"packet_id": row["packet_id"], "repository": row["repository"],
                                     "head_sha": row.get("verification_head")} for _, row in verifying]}
     except (OSError, ValueError):
@@ -1890,6 +1897,196 @@ def move_to_verification(lane: ProductLane, active: dict, pool: RuntimeLeasePool
     return True
 
 
+def recover_unstarted_coding(lane: ProductLane, path: Path, row: dict, pool: RuntimeLeasePool) -> bool:
+    """Retire a proven pre-spawn reservation, never an ambiguous Popen intent.
+
+    The resident is the sole writer. No model invocation can precede arm_spawn;
+    older records without the explicit false marker are intentionally excluded.
+    Replay terminal accounting before dropping the generation-fenced claim.
+    """
+    pid = row["packet_id"]
+    if (row.get("spawn_intent") is not False or row.get("worker") is not None
+            or row.get("launch_state") != "SPAWN_UNCONFIRMED" or slots._read(path) != row
+            or slots.ready_receipt(lane.root, pid) is not None or (lane.handbacks / (pid + ".json")).exists()):
+        return False
+    packet = slots._read(lane.packets / (pid + ".json"))
+    if packet is None or slots.worker_reservation(lane.root, packet) != row:
+        return False
+    ledger = lane.ledger()
+    record = ledger["packets"].get(pid)
+    if record is not None and (any(record.get(k) != row.get(k) for k in ("packet_id", "repository", "base_sha", "branch"))
+            or record.get("state") not in {"DISPATCHED", "CANCELLED"}):
+        return False
+    task_id = row.get("task_id")
+    if not isinstance(task_id, str) or not task_id:
+        return False
+    prior = backlog.load_state(lane.root).get("items", {}).get(task_id, {})
+    packets = prior.get("packets", [])
+    if not isinstance(packets, list):
+        return False
+    outcome = "ENVIRONMENT_FAILURE: CODING_PRESPAWN_INTERRUPTED"
+    if pid in packets and (packets[-1] != pid or prior.get("outcome") not in {"DISPATCHED", outcome}):
+        return False
+    if record is not None and record["state"] == "DISPATCHED":
+        lane.save(transition_packet(ledger, pid, state="CANCELLED", evidence_ref="coding:proven-not-spawned"), ledger)
+    if pid in packets:
+        refunded = backlog.record_item(lane.root, task_id, packet_id=pid, outcome=outcome)
+        if refunded.get("outcome") != outcome or (refunded.get("packets") or [None])[-1] != pid:
+            return False
+    pool.release(row["lease_worker_id"], row["lease_id"])
+    path.unlink()
+    return True
+
+
+def recover_unreserved_coding_leases(lane: ProductLane, pool: RuntimeLeasePool) -> list[dict]:
+    """Recover only the acquisition-before-reservation crash window.
+
+    Called by the sole resident writer, never by generic stale-owner cleanup.
+    A child cannot launch until reservation, ledger, backlog and arm intent
+    exist. Any evidence that issuance progressed beyond that boundary retains
+    the exact lease until normal packet reconciliation settles it.
+    """
+    coding_rows = coding.records(lane.root)
+    verification_rows = slots.verification_slots(lane.root)
+    held = {r["packet_id"] for _, r in [*coding_rows, *verification_rows]}
+    legacy = slots._read(lane.active_path)
+    if legacy is not None:
+        held.add(legacy["packet_id"])
+    ledger = lane.ledger()["packets"]
+    state = backlog.load_state(lane.root)
+    issued = {pid for item in state.get("items", {}).values() for pid in item.get("packets", [])}
+    events = []
+    prefix = coding.worker_id("x")[:-1]
+    for lease in pool.snapshot()["leases"]:
+        worker_id = lease["worker_id"]
+        if not worker_id.startswith(prefix):
+            continue
+        pid = slots.packet_key(worker_id[len(prefix):])
+        if lease["runtime_id"] != coding.RUNTIME or pid in held:
+            continue
+        if (pid in ledger or pid in issued or slots.ready_receipt(lane.root, pid) is not None
+                or coding.startup_path(lane.root, pid).exists() or (lane.handbacks / (pid + ".json")).exists()):
+            events.append({"status": "CODING_ORPHAN_ISSUANCE_UNVERIFIED", "packet_id": pid})
+            continue
+        packet = slots._read(lane.packets / (pid + ".json"))
+        if packet is not None:
+            proof = packet.get("development_slot") or {}
+            if (packet.get("packet_id") != pid or proof.get("lease_worker_id") != worker_id
+                    or proof.get("lease_id") != lease["lease_id"]):
+                events.append({"status": "CODING_ORPHAN_IDENTITY_UNVERIFIED", "packet_id": pid})
+                continue
+        if pool.release(worker_id, lease["lease_id"]):
+            events.append({"status": "CODING_UNRESERVED_LEASE_RECOVERED", "packet_id": pid})
+    return events
+
+
+def reconcile_coding_slots(lane: ProductLane, release_repo: Path, pool: RuntimeLeasePool,
+                           *, permitted: bool, stop: Callable, gates: Callable,
+                           liveness: Callable[[dict], str], authority_check: Callable) -> list[dict]:
+    """Reconcile every packet-addressed coding claim using existing harvest.
+
+    This is the migration's read/drain phase. Never dispatch here. Preserve
+    ambiguous launches, liveness, or terminal history instead of freeing them.
+    One uncertain worker does not prevent independent claims from being observed.
+    """
+    events = []
+    for path, row in coding.records(lane.root):
+        pid = row["packet_id"]
+        def note(status: str, **extra):
+            events.append({"status": status, "packet_id": pid, "repository": row["repository"], **extra})
+        try:
+            if row.get("spawn_intent") is False:
+                if recover_unstarted_coding(lane, path, row, pool):
+                    note("CODING_PRESPAWN_RECOVERED", worktree_preserved=row["worktree"])
+                else:
+                    note("CODING_PRESPAWN_IDENTITY_UNVERIFIED")
+                continue
+            worker = row.get("worker")
+            if row["launch_state"] != "SPAWN_CONFIRMED":
+                worker = coding.startup_worker(lane.root, row)
+                packet = slots._read(lane.packets / (pid + ".json"))
+                record = lane.ledger()["packets"].get(pid)
+                claim = backlog.load_state(lane.root).get("items", {}).get(row.get("task_id"), {})
+                if (not confirmed_worker_identity(worker) or packet is None or slots.worker_reservation(lane.root, packet) != row
+                        or not record or record.get("state") != "DISPATCHED"
+                        or any(record.get(k) != row.get(k) for k in ("packet_id", "repository", "base_sha", "branch"))
+                        or claim.get("outcome") != "DISPATCHED" or (claim.get("packets") or [None])[-1] != pid
+                        or liveness(worker) not in {"ALIVE", "DEAD"}):
+                    note("WORKER_LAUNCH_UNCONFIRMED")
+                    continue
+                if permitted and slots.same_authority(authority_check(), row["slot_proof"]) and liveness(worker) == "ALIVE":
+                    # Recovery never grants a new lease to an old process.
+                    pool.assert_fence(row["lease_worker_id"], row["lease_id"])
+                row = coding.confirm(lane.root, row, worker)
+            if not confirmed_worker_identity(worker):
+                note("WORKER_LAUNCH_UNCONFIRMED")
+                continue
+            authorized = permitted and slots.same_authority(authority_check(), row["slot_proof"])
+            state = liveness(worker)
+            if not authorized and state == "ALIVE":
+                stop(worker)
+                state = liveness(worker)
+            if state not in {"ALIVE", "DEAD"}:
+                note("PRODUCT_WORKER_LIVENESS_UNVERIFIED")
+                continue
+            ledger = lane.ledger()
+            record = ledger["packets"].get(pid)
+            packet = slots._read(lane.packets / (pid + ".json"))
+            if (not record or packet is None or slots.worker_reservation(lane.root, packet) != row
+                    or any(record.get(k) != row.get(k) for k in ("packet_id", "repository", "base_sha", "branch"))):
+                note("CODING_LEDGER_IDENTITY_UNVERIFIED")
+                continue
+            if authorized and record["state"] in ACTIVE_STATES and slots.ready_receipt(lane.root, pid) is not None:
+                def exact_git(candidate, head):
+                    clone = lane.clone(candidate["repository"])
+                    branch = _git(clone, "rev-parse", "--verify", "refs/heads/" + candidate["branch"])
+                    ancestor = _git(clone, "merge-base", "--is-ancestor", candidate["base_sha"], head)
+                    return branch.returncode == 0 and branch.stdout.strip() == head and ancestor.returncode == 0
+                coding.move_to_verification(lane.root, row, pool, authority=authority_check, exact_git=exact_git)
+                note("CODING_MOVED_TO_VERIFICATION")
+                continue
+            if state == "ALIVE":
+                if authorized and record["state"] == "DISPATCHED":
+                    lane.save(transition_packet(ledger, pid, state="IMPLEMENTING"), ledger)
+                note("IMPLEMENTING" if authorized else "WAITING_FOR_WORKER_TO_STOP")
+                continue
+            # Proven death permits release of this generation only. Keep the
+            # durable claim until existing ledger/checkpoint accounting settles.
+            pool.release(row["lease_worker_id"], row["lease_id"])
+            if not authorized:
+                if record["state"] in ACTIVE_STATES:
+                    lane.save(transition_packet(ledger, pid, state="CANCELLED",
+                                                evidence_ref="owner-controller:coding-stopped"), ledger)
+                elif record["state"] != "CANCELLED":
+                    note("CODING_TERMINAL_HISTORY_UNVERIFIED")
+                    continue
+                if row.get("task_id"):
+                    backlog.record_item(lane.root, row["task_id"], packet_id=pid,
+                                        outcome="ENVIRONMENT_FAILURE: EXECUTION_AUTHORITY_REVOKED")
+                path.unlink()
+                (lane.root / "verification-ready" / (pid + ".json")).unlink(missing_ok=True)
+                note("WORKER_STOPPED_AUTHORITY_REVOKED", worktree_preserved=row["worktree"])
+                continue
+            if record["state"] in ACTIVE_STATES:
+                # No commit-ready receipt: PASS cannot satisfy the existing
+                # exact-head verification check. Interrupted progress may still
+                # be retained by the existing checkpoint harvest.
+                events.append(harvest(lane, release_repo, ledger, row, gates=gates, slot_path=path,
+                                      authority_check=authority_check, liveness=liveness))
+            elif record["state"] == "CANCELLED" or checkpoints.recover_resume(lane, row, record) or interrupted.recover_release(lane, row, record):
+                if record["state"] == "CANCELLED" and row.get("task_id"):
+                    backlog.record_item(lane.root, row["task_id"], packet_id=pid,
+                                        outcome="ENVIRONMENT_FAILURE: EXECUTION_AUTHORITY_REVOKED")
+                path.unlink()
+                (lane.root / "verification-ready" / (pid + ".json")).unlink(missing_ok=True)
+                note("CODING_TERMINAL_RECOVERED")
+            else:
+                note("CODING_TERMINAL_HISTORY_UNVERIFIED")
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            note("CODING_RECONCILIATION_DEFERRED", detail=f"{type(exc).__name__}: {str(exc)[:200]}")
+    return events
+
+
 def reconcile_verification_slots(lane: ProductLane, release_repo: Path, pool: RuntimeLeasePool,
                                  *, permitted: bool, stop: Callable, gates: Callable,
                                  liveness: Callable[[dict], str], authority_check: Callable
@@ -1898,7 +2095,10 @@ def reconcile_verification_slots(lane: ProductLane, release_repo: Path, pool: Ru
     results = []
     pending = []
     for path, row in slots.verification_slots(lane.root):
-        _release(pool, row)  # idempotent: recover a crash just after the atomic move
+        if "lease_worker_id" in row:
+            coding.release_moved(lane.root, row, pool)
+        else:
+            _release(pool, row)  # idempotent: recover a crash just after the atomic move
         worker = row.get("worker")
         state = liveness(worker) if confirmed_worker_identity(worker) else "UNKNOWN"
         if not permitted and state == "ALIVE":
@@ -2003,6 +2203,17 @@ def advance_product_lane(
     except ValueError:
         return _report(lane, {"status": "PRODUCT_SLOT_POLICY_INVALID"})
     pool = lease_pool if lease_pool is not None else default_lease_pool()
+    # Opt-in only; the existing measured runtime pool remains authoritative.
+    parallel = (config.get("parallel_coding") is True and config.get("planning") == "backlog"
+                and "mve_target" not in config and lane.slot_limit > 1)
+    if parallel:
+        try:
+            capacity = pool.snapshot()["capacities"][WORKER_LEASE_RUNTIME]
+            if type(capacity) is not int or capacity < 1:
+                raise ValueError("CODING_RUNTIME_CAPACITY_INVALID")
+            lane.coding_dispatch_limit = min(lane.slot_limit, capacity)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            return _report(lane, {"status": "CODING_RUNTIME_CAPACITY_UNVERIFIED"})
     if decide is None:
         decision = acknowledge_and_evaluate(owner_controller.control_root(state_root),
                                             supervisor_identity(supervisor), release_sha=release_sha)
@@ -2014,14 +2225,31 @@ def advance_product_lane(
         owner_controller.control_root(state_root), release_sha=release_sha,
         supervisor=supervisor_identity(supervisor)))
     try:
+        coding_events = reconcile_coding_slots(lane, release_repo, pool, permitted=permitted, stop=stop,
+            gates=gates or (lambda *args: default_gates(release_repo)(*args)), liveness=liveness, authority_check=authority_check)
         completed, verifying = reconcile_verification_slots(
             lane, release_repo, pool, permitted=permitted, stop=stop,
             gates=gates or (lambda *args: default_gates(release_repo)(*args)), liveness=liveness,
             authority_check=authority_check)
-    except (OSError, ValueError) as exc:
+        coding_pending = coding.records(lane.root)
+        if lane.active_path.exists() and not lane.active():
+            return _report(lane, {"status": "ACTIVE_WORKER_STATE_UNVERIFIED",
+                                  "detail": "Preserve the existing active record and reconcile its identity before dispatch"})
+        coding_events.extend(recover_unreserved_coding_leases(lane, pool))
+    except (OSError, ValueError, RuntimeError) as exc:
         return _report(lane, {"status": "PRODUCT_VERIFICATION_STATE_UNVERIFIED", "detail": str(exc)})
+    completed = [*coding_events, *completed]
     ledger = lane.ledger()
     active = lane.active()
+    if coding_pending and (not parallel or not permitted or draining or active or lane.active_path.exists()
+            or any(row.get("launch_state") != "SPAWN_CONFIRMED"
+                   or not slots.same_authority(authority_check(), row["slot_proof"]) for _, row in coding_pending)
+            or any(event["status"] != "IMPLEMENTING" and event["packet_id"] in
+                   {row["packet_id"] for _, row in coding_pending} for event in coding_events)):
+        return _report(lane, {"status": "PACKET_CODING_RECONCILING", "harvested": completed})
+    # Coding and native verification share the development-slot envelope. The
+    # existing focus/ownership selection must see both phases, not just active.json.
+    verifying = [*verifying, *coding_pending]
     # An unreadable active record is not evidence that its worker is absent.
     # Never create a second branch/worker while ownership evidence is uncertain.
     if lane.active_path.exists() and not active:
@@ -2197,7 +2425,7 @@ def advance_product_lane(
         if refused:
             return _report(lane, {"status": "WAITING_FOR_CALIBRATION", "reason": refused})
     publications = lane.publications()["items"]
-    if mve is None and config.get("checkpoint_continuation") is True:
+    if mve is None and not coding_pending and config.get("checkpoint_continuation") is True:
         for checkpoint_id in sorted(publications):
             try:
                 selected = checkpoints.adoption(lane, release_repo, config, checkpoint_id,
@@ -2323,6 +2551,10 @@ def advance_product_lane(
             # reauthoring, decomposition, progress jobs, or capable offload.
             approved = [*approved, *roadmap_refill.admitted_items(lane.root, approved)]
             level = min(level, 1)
+        elif coding_pending:
+            # Do not launch legacy planner/native/model jobs beside packet coding.
+            # Already admitted roadmap work can continue to fill free slots.
+            approved = [*approved, *roadmap_refill.admitted_items(lane.root, approved)]
         elif config.get("roadmap_refill", True):
             approved = refill_from_roadmaps(
                 lane, repos, busy, approved, state, level, sync, owned_paths,
@@ -2545,8 +2777,22 @@ def advance_product_lane(
                  "release_sha": release_sha}
         if not slots.same_authority(authority_check(), proof):
             return _report(lane, {"status": "WAITING_FOR_OWNER_AUTHORITY", "repository": repo})
-    if verifying and proof is None:
+    if (verifying or parallel) and proof is None:
         return _report(lane, {"status": "VERIFYING_PRODUCT_SLOTS", "publications": published})
+    if parallel:
+        # One normal dispatch per resident turn, using the existing selection,
+        # final admission and scope checks. Subsequent turns refill immediately.
+        if len(coding_pending) >= lane.coding_dispatch_limit:
+            return _report(lane, {"status": "WAITING_FOR_RUNTIME_LEASE", "repository": repo})
+        return dispatch(lane, release_repo, ledger, repo, release_sha=release_sha, spawn=spawn, sync=sync,
+                        owned_paths=owned_paths, lease_id="", item=items.get(repo),
+                        model=decision.model if decision is not None else None,
+                        route=decision.as_dict() if decision is not None else None,
+                        slot_proof=proof, authority_check=authority_check, coding_pool=pool,
+                        early_test_checkpoints=config.get("early_test_checkpoints") is True and config.get("checkpoint_publication") is True and config.get("checkpoint_continuation") is True,
+                        interrupted_checkpoints=config.get("interrupted_checkpoints") is True and config.get("checkpoint_publication") is True and config.get("checkpoint_continuation") is True,
+                        held_paths=({path for _, row in verifying if row["repository"] == repo for path in row.get("reserved_paths", [])}
+                                    | {path for row in publication_holds.get(repo, []) for path in row["reserved_paths"]}))
     try:
         lease = pool.acquire(WORKER_LEASE_RUNTIME, WORKER_LEASE_ID, owner_pid=os.getpid())
     except Exception as exc:  # Never share the local model.
@@ -3711,7 +3957,10 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
              slot_proof: dict | None = None, authority_check: Callable | None = None,
              held_paths: set[str] | None = None, continuation: dict | None = None,
              continuation_guard: Callable[[], bool] | None = None,
-             early_test_checkpoints: bool = False, interrupted_checkpoints: bool = False) -> dict[str, Any]:
+             early_test_checkpoints: bool = False, interrupted_checkpoints: bool = False,
+             coding_pool: RuntimeLeasePool | None = None) -> dict[str, Any]:
+    if coding_pool is not None and (slot_proof is None or item is None or continuation is not None or authority_check is None):
+        raise ValueError("PACKET_CODING_DISPATCH_NOT_ADMITTED")
     name = repo.split("/", 1)[-1]
     packet_id = allocate_product_packet_id(
         repo, occupied=ledger["packets"], packets=lane.packets,
@@ -3796,12 +4045,8 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
         return _report(lane, {"status": "WAITING_FOR_OWNER_AUTHORITY", "repository": repo})
     if continuation is not None and not continuation_guard():
         return _report(lane, {"status": "CHECKPOINT_CONTINUATION_DEFERRED", "repository": repo})
-    updated = dispatch_canonical_slice(ledger, packet, transport="local_idle_worker")
-    lane.save(updated, ledger)
     packet_path = lane.packets / f"{packet_id}.json"
     handback_path = lane.handbacks / f"{packet_id}.json"
-    atomic_json(packet_path, packet)
-    handback_path.unlink(missing_ok=True)
     # Reserve the exact branch, base, scope and unfinished criteria BEFORE a
     # worker can exist. A crash between Popen and PID recording must never
     # silently free this slice for a duplicate dispatch.
@@ -3821,6 +4066,14 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
         reservation.update(development_slot=True, reserved_paths=reserved_paths, slot_proof=slot_proof)
     if continuation is not None:
         reservation["continuation"] = copy.deepcopy(continuation)
+    if coding_pool is not None:
+        return launch_coding_packet(lane, release_repo, ledger, packet, reservation, coding_pool,
+                                    release_sha=release_sha, spawn=spawn, authority_check=authority_check,
+                                    model=model, roots=roots)
+    updated = dispatch_canonical_slice(ledger, packet, transport="local_idle_worker")
+    lane.save(updated, ledger)
+    atomic_json(packet_path, packet)
+    handback_path.unlink(missing_ok=True)
     atomic_json(lane.active_path, reservation)
     if continuation is not None:
         checkpoints.reserve_resume(lane, continuation, packet_id)
@@ -3850,6 +4103,77 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
     return _report(lane, {"status": "DISPATCHED", "packet_id": packet_id, "repository": repo, "base_sha": base,
                           "worker_pid": worker["pid"], "scope": roots,
                           "backlog_item": item["id"] if item is not None else None})
+
+
+def launch_coding_packet(lane: ProductLane, release_repo: Path, ledger: dict, packet: dict, reservation: dict,
+                         pool: RuntimeLeasePool, *, release_sha: str, spawn: Callable, authority_check: Callable,
+                         model: str | None, roots: list[str]) -> dict:
+    """Issue the already-planned packet using an independent existing runtime lease.
+
+    Persist packet, ownership and backlog admission before Popen. An ambiguous
+    launch retains its reservation and cannot be retried as fresh work.
+    """
+    pid, repo = packet["packet_id"], packet["repository"]
+    if not slots.same_authority(authority_check(), reservation["slot_proof"]):
+        return _report(lane, {"status": "WAITING_FOR_OWNER_AUTHORITY", "repository": repo})
+    try:
+        lease = pool.acquire(WORKER_LEASE_RUNTIME, coding.worker_id(pid), owner_pid=os.getpid())
+    except RuntimeError as exc:
+        return _report(lane, {"status": "WAITING_FOR_RUNTIME_LEASE", "repository": repo, "detail": str(exc)[:200]})
+    path = coding.path_for(lane.root, pid)
+    packet["development_slot"].update(lease_id=lease.lease_id, lease_worker_id=lease.worker_id)
+    reservation.update(lease_id=lease.lease_id, lease_worker_id=lease.worker_id, spawn_intent=False)
+    packet_path = lane.packets / (pid + ".json")
+    handback_path = lane.handbacks / (pid + ".json")
+    try:
+        updated = dispatch_canonical_slice(ledger, packet, transport="local_idle_worker")
+        atomic_json(packet_path, packet)
+        handback_path.unlink(missing_ok=True)
+        coding.reserve(lane.root, reservation, pool, limit=lane.slot_limit, supervisor_pid=os.getpid(), authority=authority_check)
+        lane.save(updated, ledger)
+        claimed = backlog.record_item(lane.root, reservation["task_id"], packet_id=pid, outcome="DISPATCHED")
+        if claimed.get("outcome") != "DISPATCHED" or (claimed.get("packets") or [None])[-1] != pid:
+            raise ValueError("CODING_BACKLOG_CLAIM_UNVERIFIED")
+        if not slots.same_authority(authority_check(), reservation["slot_proof"]):
+            lane.save(transition_packet(updated, pid, state="CANCELLED", evidence_ref="owner-controller:revoked-before-spawn"), updated)
+            backlog.record_item(lane.root, reservation["task_id"], packet_id=pid, outcome="ENVIRONMENT_FAILURE: EXECUTION_AUTHORITY_REVOKED")
+            pool.release(lease.worker_id, lease.lease_id)
+            path.unlink()
+            return _report(lane, {"status": "WAITING_FOR_OWNER_AUTHORITY", "repository": repo})
+        pool.assert_fence(lease.worker_id, lease.lease_id)
+        reservation = coding.arm_spawn(lane.root, reservation)
+        worker = spawn(release_repo, packet_path, handback_path, release_sha=release_sha,
+                       log_path=lane.reports / f"{pid}-worker.log", **({"model": model} if model else {}))
+        if not confirmed_worker_identity(worker):
+            return _report(lane, {"status": "WORKER_LAUNCH_UNCONFIRMED", "packet_id": pid, "repository": repo})
+        coding.confirm(lane.root, reservation, worker)
+    except BaseException:
+        # No reservation means no process could have been started. An unreadable
+        # or present claim is not permission to release its resource generation.
+        try:
+            if slots._read(path) is None:
+                pool.release(lease.worker_id, lease.lease_id)
+        except (OSError, ValueError, RuntimeError):
+            pass
+        raise
+    _advance_cursor(lane, repo, pid)
+    working_memory.record(lane.state_root, repo, "DISPATCHED", packet_id=pid, detail=f"base {packet['base_sha']}",
+                          active={"packet_id": pid, "repository": repo, "worker_pid": worker["pid"], "started_at_utc": _now()})
+    # This hint is only a request for another ordinary resident pass. No
+    # dispatch occurs here, and every next pass must recheck owner, memory,
+    # backlog, capacity and scope. A failed probe cannot undo a real launch.
+    refill = False
+    try:
+        snapshot = pool.snapshot()
+        refill = (slots.same_authority(authority_check(), reservation["slot_proof"])
+                  and slots.active_count(lane.root) < lane.slot_limit
+                  and slots.coding_count(lane.root) < lane.coding_dispatch_limit
+                  and snapshot["running"][WORKER_LEASE_RUNTIME] < snapshot["capacities"][WORKER_LEASE_RUNTIME])
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
+        pass
+    return _report(lane, {"status": "DISPATCHED", "packet_id": pid, "repository": repo, "base_sha": packet["base_sha"],
+                          "worker_pid": worker["pid"], "scope": roots, "backlog_item": reservation["task_id"],
+                          "parallel_refill_hint": refill})
 
 
 def _repair_stamp(clone: Path) -> str:

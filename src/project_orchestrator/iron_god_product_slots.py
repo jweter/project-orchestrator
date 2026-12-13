@@ -61,15 +61,22 @@ def verification_slots(root: Path) -> list[tuple[Path, dict]]:
     return result
 
 
+def coding_count(root: Path) -> int:
+    from . import iron_god_coding_slots as coding
+    return int(_read(root / "active.json") is not None) + len(coding.records(root))
+
+
 def active_count(root: Path) -> int:
-    return int(_read(root / "active.json") is not None) + len(verification_slots(root))
+    return coding_count(root) + len(verification_slots(root))
 
 
 def owns_worktree(root: Path, packet_id: str) -> bool:
     """Unknown reservation state keeps the worktree."""
     try:
+        from . import iron_god_coding_slots as coding
         active = _read(root / "active.json")
         return (active is not None and active.get("packet_id") == packet_id
+                or any(row["packet_id"] == packet_id for _, row in coding.records(root))
                 or any(row["packet_id"] == packet_id for _, row in verification_slots(root)))
     except (OSError, ValueError):
         return True
@@ -100,21 +107,30 @@ def matching_receipt(receipt: dict, reservation: dict) -> bool:
             and receipt["head_sha"] != reservation["base_sha"])
 
 
-def pending_verification_identity(root: Path) -> tuple[str, str, str, int] | None:
-    """A matching durable commit-ready hint, never an acceptance or dispatch grant."""
+def pending_verification_identities(root: Path) -> tuple[tuple[str, str, str, int], ...]:
+    """Read all matching commit-ready hints, without granting mutation authority."""
+    from . import iron_god_coding_slots as coding
     try:
         active = _read(root / "active.json")
-        if (not active or active.get("development_slot") is not True
-                or active.get("launch_state") != "SPAWN_CONFIRMED"):
-            return None
-        packet = packet_key(active.get("packet_id"))
-        receipt = ready_receipt(root, packet)
-        if (receipt is None or not matching_receipt(receipt, active)
-                or not isinstance(receipt.get("lease_id"), str) or not receipt["lease_id"]):
-            return None
-        return packet, receipt["head_sha"], receipt["lease_id"], receipt["pid"]
+        rows = ([active] if active else []) + [r for _, r in coding.records(root)]
+        identities = []
+        for row in rows:
+            if row.get("development_slot") is not True or row.get("launch_state") != "SPAWN_CONFIRMED":
+                continue
+            packet = packet_key(row.get("packet_id"))
+            receipt = ready_receipt(root, packet)
+            if (receipt is not None and matching_receipt(receipt, row)
+                    and isinstance(receipt.get("lease_id"), str) and receipt["lease_id"]):
+                identities.append((packet, receipt["head_sha"], receipt["lease_id"], receipt["pid"]))
+        return tuple(sorted(identities))
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        return None  # normal reconciliation retains ambiguous ownership
+        return ()  # normal reconciliation retains ambiguous ownership
+
+
+def pending_verification_identity(root: Path) -> tuple[str, str, str, int] | None:
+    """Compatibility reader for the original singleton hint."""
+    identities = pending_verification_identities(root)
+    return identities[0] if identities else None
 
 
 def preflight_turn(pool: Any, *, pid: int, check: Callable[[], None],
@@ -151,12 +167,22 @@ def worker_reservation(root: Path, packet: dict) -> dict | None:
     """Check the immutable identity on either side of the atomic phase move."""
     pid = packet_key(packet["packet_id"])
     proof = packet["development_slot"]
-    active = _read(root / "active.json")
-    row = active if active and active.get("packet_id") == pid else _read(root / "verifying" / (pid + ".json"))
+    if "lease_worker_id" in proof:
+        from . import iron_god_coding_slots as coding
+        if proof["lease_worker_id"] != coding.worker_id(pid):
+            return None
+        active = _read(coding.path_for(root, pid))
+        row = active if active is not None else _read(root / "verifying" / (pid + ".json"))
+        if row is not None:
+            coding._validate(row)
+    else:
+        active = _read(root / "active.json")
+        row = active if active and active.get("packet_id") == pid else _read(root / "verifying" / (pid + ".json"))
     if (row is not None and row.get("development_slot") is True
             and all(row.get(k) == packet[k] for k in ("packet_id", "base_sha", "branch", "repository", "worktree"))
             and row.get("continuation") == packet.get("continuation")
             and row.get("lease_id") == proof["lease_id"]
+            and row.get("lease_worker_id") == proof.get("lease_worker_id")
             and row.get("reserved_paths") == proof["reserved_paths"]
             and row.get("slot_proof") == {k: proof[k] for k in ("release_sha", "generation", "supervisor_instance_id")}):
         return row
