@@ -1,0 +1,231 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from project_orchestrator import iron_god_product_lane as lane
+from project_orchestrator import iron_god_product_slots as slots
+from project_orchestrator import iron_god_worktree_cleanup as cleanup
+from project_orchestrator import supervisor_runtime
+from project_orchestrator.state_io import atomic_json
+from tests.test_iron_god_product_lane import (
+    FakeGitHub, REPOS, backlog_env, backlog_item, git, make_env, remote,
+)
+
+OWNER = SimpleNamespace(permitted=True, generation=31, supervisor_instance_id="supervisor-one")
+DENIED = SimpleNamespace(permitted=False, reasons=("OWNER_CONTROL_ACTIVE",))
+RELEASE = "a" * 40
+
+
+@pytest.fixture
+def world(tmp_path_factory, monkeypatch):
+    root = tmp_path_factory.mktemp("ig-slots")
+    templates = root / "templates"
+    for repo in REPOS:
+        remote(templates, repo.split("/")[1])
+    env = make_env(root / "isolated", templates)
+    cfg = env.policy["portfolio_rotation"]
+    backlog_env(env, [])
+    env.policy["portfolio_rotation"].update(cfg, planning="backlog", development_slots=19,
+                                            roadmap_refill=False, dev_mode=None)
+    processes = {}
+    launches = []
+    product = lane.ProductLane(env.state)
+    github = FakeGitHub()
+    identity = {"decision": OWNER}
+
+    def spawn(_release, packet_path, _handback, **_kwargs):
+        packet = json.loads(packet_path.read_text(encoding="utf-8"))
+        active = product.active()
+        assert active["launch_state"] == "SPAWN_UNCONFIRMED"
+        assert active["packet_id"] == packet["packet_id"]
+        assert slots.worker_reservation(product.root, packet) == active
+        pid = len(launches) + 100
+        processes[pid] = "ALIVE"
+        launches.append(packet)
+        return {"pid": pid, "process_start_fingerprint": f"fixture:{pid}", "host": "fixture"}
+
+    def stop(row):
+        processes[row["pid"]] = "DEAD"
+
+    def step(**overrides):
+        return lane.advance_product_lane(
+            env.state, env.release, supervisor={}, release_sha=RELEASE,
+            allow_dispatch=True, decide=lambda: identity["decision"], spawn=spawn, stop=stop,
+            liveness=lambda worker: processes[worker["pid"]], resources=lambda: {"admitted": True},
+            lease_pool=env.pool, capability=lambda _: None, github=github, sync=env.sync,
+            owned_paths=lambda _: [], gates=lambda *_: None, policy=env.policy, **overrides)
+
+    env.product, env.processes, env.launches, env.step, env.identity, env.github = (
+        product, processes, launches, step, identity, github)
+    return env
+
+
+def install_milestone(env, monkeypatch, n, *, conflicting=False):
+    repo = REPOS[1]
+    parent = "MISSION"
+    items = []
+    for i in range(n):
+        name = f"module_{i:02d}" if not conflicting or i != 1 else "MODULE_00"
+        item = backlog_item(f"{parent}-t{i:02d}", repo)
+        item.update(interfaces=[], tests=[f"tests/test_{name}.py"], roadmap_ref=f"roadmap#mission.t{i:02d}")
+        item["build"]["module_path"] = f"pkg/{name}.py"
+        items.append(item)
+    policy = env.policy
+    backlog_env(env, items)
+    env.policy = policy
+    plan = {"status": "ACTIVE", "parent_id": parent, "repository": repo, "roadmap_ref": "roadmap#mission",
+            "subtasks": [{"key": f"t{i:02d}", "depends_on": []} for i in range(n)],
+            "created_at": "2026-12-13", "slice_acceptance": ["Deliver the shared feature"],
+            "objective": "Add independent helpers"}
+    monkeypatch.setattr(lane.task_decomposer, "load_plans", lambda _root: [plan])
+    return items
+
+
+def commit_ready(env):
+    packet = env.launches[-1]
+    active = env.product.active()
+    tree = Path(packet["worktree"])
+    source = tree / packet["slice"]["build"]["module_path"]
+    source.write_text("def add_two(value):\n    return value + 2\n", encoding="utf-8")
+    git(tree, "add", ".")
+    git(tree, "-c", "user.name=Fixture", "-c", "user.email=f@example.com", "commit", "-qm", "Implement helper")
+    head = git(tree, "rev-parse", "HEAD")
+    slots.mark_verification_ready(env.product.root, packet, head, active["worker"]["pid"])
+    return packet, active, head
+
+
+def finish(env, packet, active, head, *, evidence_head=None):
+    assert subprocess.run([sys.executable, "engineering/preflight.py"],
+                          cwd=packet["worktree"], check=True, capture_output=True).stdout.strip() == b"ok"
+    atomic_json(env.product.handbacks / (packet["packet_id"] + ".json"), {
+        "schema_version": 1, "packet_id": packet["packet_id"], "project": packet["project"],
+        "repository": packet["repository"], "branch": packet["branch"], "head_sha": head,
+        "probe_id": packet["packet_id"], "pattern_id": "iron-god-product-turn",
+        "evidence_ref": "local://fixture", "observed_at": "2026-12-13T12:00:00Z",
+        "status": "PASS", "summary": "native preflight ran",
+        "changed_paths": [packet["slice"]["build"]["module_path"]],
+        "verification": [{"command": "python engineering/preflight.py", "ok": True,
+                          "returncode": 0, "head_sha": evidence_head or head}],
+    })
+    env.processes[active["worker"]["pid"]] = "DEAD"
+
+
+def test_nineteen_real_worktrees_refill_after_exact_head_acceptance(world, monkeypatch):
+    install_milestone(world, monkeypatch, 20)
+    first = None
+    for i in range(19):
+        turn = world.step()
+        assert turn["status"] == "DISPATCHED", turn
+        assert turn["workforce"]["occupied"] == i + 1
+        ready = commit_ready(world)
+        if i == 0:
+            first = ready
+    blocked = world.step()
+    assert blocked["status"] == "WAITING_FOR_PRODUCT_SLOT", blocked
+    assert blocked["workforce"]["occupied"] == len(world.launches) == 19
+    assert len({p["branch"] for p in world.launches}) == 19
+    assert all(cleanup.classify(world.product.root, Path(p["worktree"]))["class"] == "ACTIVE"
+               for p in world.launches)
+    assert supervisor_runtime.resident_worker_count(
+        world.state, SimpleNamespace(snapshot=lambda: {"running_total": 0})) == 19
+    # Recreate the durable lease reader, as the next process would.
+    world.pool = type(world.pool)(world.pool.snapshot()["capacities"], world.pool.state_path)
+    assert world.step()["status"] == "WAITING_FOR_PRODUCT_SLOT"
+    finish(world, *first)
+    turn = world.step()
+    assert turn["status"] == "DISPATCHED", turn
+    assert turn["harvested"] == [{"status": "ACCEPTED_LOCAL", "packet_id": first[0]["packet_id"]}]
+    assert len(world.launches) == 20 and turn["workforce"]["occupied"] == 19
+    ref = f"refs/iron-god/accepted/{first[0]['packet_id'].lower()}"
+    assert git(world.product.clone(first[0]["repository"]), "rev-parse", ref) == first[2]
+    assert len({p["packet_id"] for p in world.launches}) == len(world.launches)
+
+
+def test_windows_alias_conflict_does_not_launch_sibling(world, monkeypatch):
+    install_milestone(world, monkeypatch, 2, conflicting=True)
+    assert world.step()["status"] == "DISPATCHED"
+    commit_ready(world)
+    assert world.step()["status"] == "VERIFYING_PRODUCT_SLOTS"
+    assert len(world.launches) == 1
+
+
+def test_preflight_for_different_head_cannot_advance_ref(world, monkeypatch):
+    install_milestone(world, monkeypatch, 1)
+    assert world.step()["status"] == "DISPATCHED"
+    packet, active, head = commit_ready(world)
+    assert world.step()["status"] == "VERIFYING_PRODUCT_SLOTS"
+    finish(world, packet, active, head, evidence_head=RELEASE)
+    result = world.step()
+    assert result["harvested"] == [{"status": "BLOCKED", "packet_id": packet["packet_id"]}]
+    receipt = world.product.reports / (packet["packet_id"] + "-verification.json")
+    assert json.loads(receipt.read_text(encoding="utf-8"))["passed"] is False
+    assert not world.product.publications()["items"]
+
+
+def test_unknown_liveness_and_owner_revocation_preserve_worktrees(world, monkeypatch):
+    install_milestone(world, monkeypatch, 2)
+    assert world.step()["status"] == "DISPATCHED"
+    packet, active, _ = commit_ready(world)
+    pid = active["worker"]["pid"]
+    world.processes[pid] = "UNKNOWN"
+    assert world.step()["status"] == "PRODUCT_WORKER_LIVENESS_UNVERIFIED"
+    assert len(world.launches) == 1
+    world.processes[pid] = "ALIVE"
+    assert world.step()["status"] == "DISPATCHED"
+    world.identity["decision"] = DENIED
+    assert world.step()["status"] == "WORKER_STOPPED_AUTHORITY_REVOKED"
+    assert Path(packet["worktree"]).exists()
+    assert world.product.occupied() == 0
+    assert len(world.launches) == 2
+
+
+def test_verification_does_not_occupy_ollama_lease_while_waiting_for_native_admission(world):
+    blocker = world.pool.acquire("native-windows", slots.PREFLIGHT_WORKER)
+    waited = []
+
+    def wait(seconds):
+        waited.append(seconds)
+        assert world.pool.release(slots.PREFLIGHT_WORKER, blocker.lease_id)
+
+    def verify():
+        assert world.pool.snapshot()["running"].get("resource:ollama", 0) == 0
+        return "verified"
+
+    assert slots.preflight_turn(world.pool, pid=blocker.owner_pid, check=lambda: None,
+                                admitted=lambda: True, verify=verify, wait=wait) == "verified"
+    assert waited == [2.0]
+
+
+def test_worker_waits_for_bound_process_and_never_runs_another_identity(world, monkeypatch):
+    install_milestone(world, monkeypatch, 1)
+    world.step()
+    packet = world.launches[0]
+    active = world.product.active()
+    worker = active["worker"]
+    atomic_json(world.product.active_path, {**active, "launch_state": "SPAWN_UNCONFIRMED", "worker": None})
+
+    def finish_launch(_seconds):
+        atomic_json(world.product.active_path, active)
+
+    assert slots.await_confirmed_worker(world.product.root, packet, worker,
+                                        authorized=lambda: True, wait=finish_launch)
+    assert not slots.await_confirmed_worker(world.product.root, packet, {**worker, "pid": 99},
+                                            authorized=lambda: True, wait=finish_launch)
+    assert not slots.await_confirmed_worker(world.product.root, packet, worker, authorized=lambda: False)
+
+
+def test_generation_drain_harvests_without_dispatching_new_slices(world, monkeypatch):
+    install_milestone(world, monkeypatch, 2)
+    assert world.step()["status"] == "DISPATCHED"
+    started = commit_ready(world)
+    assert world.step(draining=True)["reason"] == "SUPERVISOR_GENERATION_DRAIN"
+    finish(world, *started)
+    assert world.step(draining=True)["reason"] == "SUPERVISOR_GENERATION_DRAIN"
+    assert world.product.occupied() == 0
+    assert len(world.launches) == 1

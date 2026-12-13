@@ -45,6 +45,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .iron_god_product_slots import owns_worktree
 from .state_io import atomic_json
 from .iron_god_workspace import product_worktrees
 
@@ -83,7 +84,6 @@ def classify(lane_root: Path, worktree: Path) -> dict[str, Any]:
     packet = _json(lane_root / "packets" / f"{pid}.json", {})
     handback = _json(lane_root / "handbacks" / f"{pid}.json", {})
     publication = _json(lane_root / "publications.json", {"items": {}}).get("items", {}).get(pid, {})
-    active = (_json(lane_root / "active.json", None) or {}).get("packet_id")
     row: dict[str, Any] = {"packet_id": pid, "path": str(worktree), "branch": packet.get("branch"),
                            "base_sha": packet.get("base_sha"), "publication": publication.get("state")}
     head = _git(worktree, "rev-parse", "HEAD")
@@ -92,7 +92,7 @@ def classify(lane_root: Path, worktree: Path) -> dict[str, Any]:
     row["dirty"] = bool(status.stdout.strip()) if status.returncode == 0 else None
     ahead = _git(worktree, "rev-list", "--count", f"{packet.get('base_sha')}..HEAD") if packet.get("base_sha") else None
     row["commits_ahead"] = int(ahead.stdout.strip()) if ahead is not None and ahead.returncode == 0 else None
-    if pid == active:
+    if owns_worktree(lane_root, pid):
         kind = "ACTIVE"
     elif not packet or row["head_sha"] is None or row["dirty"] is None or row["commits_ahead"] is None:
         kind = "UNKNOWN"
@@ -142,7 +142,7 @@ def _classify_orphan_shell(lane_root: Path, worktree: Path) -> dict[str, Any]:
     handback = _json(lane_root / "handbacks" / f"{pid}.json", {})
     publication = _json(lane_root / "publications.json", {"items": {}}).get("items", {}).get(pid, {})
     row["publication"] = publication.get("state")
-    if pid == (_json(lane_root / "active.json", None) or {}).get("packet_id"):
+    if owns_worktree(lane_root, pid):
         row["class"] = "ACTIVE"
     elif not handback:
         row["class"] = "UNKNOWN"

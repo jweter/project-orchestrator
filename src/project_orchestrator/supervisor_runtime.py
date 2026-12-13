@@ -791,7 +791,8 @@ def reconcile_runtime_leases(runtime_leases, pool: ParallelWorkerPool) -> list[s
     # released by that lane's own fenced harvest, never by absence of a
     # parallel slot. Dead supervisor generations are still recovered above.
     from .iron_god_canon_lane import WORKER_LEASE_ID
-    active_lease_ids.add(WORKER_LEASE_ID)
+    from .iron_god_product_slots import PREFLIGHT_WORKER
+    active_lease_ids.update((WORKER_LEASE_ID, PREFLIGHT_WORKER))
     recovered.extend(runtime_leases.reconcile_owned_workers(active_lease_ids))
     return sorted(set(recovered))
 
@@ -967,7 +968,7 @@ def prepare_actor_revision_rollover(
             "loaded_actor_revision": loaded_actor_revision, "current_actor_revision": current_actor_revision,
             "launched_at_utc": datetime.now(UTC).isoformat(),
         })
-    active_workers = worker_pool.snapshot()["running_total"]
+    active_workers = resident_worker_count(state_root, worker_pool)
     atomic_json(state_root / "supervisor-takeover-request.json", {
         "schema_version": 1, "status": "TAKEOVER_REQUESTED",
         "predecessor_process_instance_id": process_instance_id, "reason": "ACTOR_REVISION_ADVANCED",
@@ -978,10 +979,24 @@ def prepare_actor_revision_rollover(
             "active_workers": active_workers}
 
 
-# Owner directive (2026-10-25): commission one supervisor with ONE worker and
-# prove a complete authorized single-worker cycle before any parallelism.
-# Raising these limits requires that verified cycle; the previous runtime
-# capacity was max_workers_per_product=2, max_total_workers=6.
+def resident_worker_count(state_root: Path, worker_pool: ParallelWorkerPool) -> int:
+    """Include live or uncertain commissioned reservations during rollover."""
+    from .iron_god_product_slots import active_count
+
+    count = worker_pool.snapshot()["running_total"]
+    try:
+        count += active_count(state_root / "iron-god-products")
+        (state_root / "iron-god-canon" / "active.json").stat()
+        count += 1
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        count += 1  # unknown ownership is not a drained supervisor
+    return count
+
+
+# Legacy dispatcher only; production slot admission lives in portfolio_rotation.
+# The commissioning hook never returns a product to this dispatcher.
 COMMISSIONING_WORKER_LIMITS = {"max_workers_per_product": 1, "max_total_workers": 1}
 
 def authorized_dispatch_products(
@@ -1106,6 +1121,7 @@ def commissioning_products(
     supervisor: dict[str, Any],
     release_sha: str | None,
     advance: Callable[..., dict[str, Any]] | None = None,
+    draining: bool = False,
 ) -> list[str]:
     """Owner decision 2026-10-25: during commissioning the Canon lane is the
     only development path. It advances one single-worker step and the legacy
@@ -1123,6 +1139,7 @@ def commissioning_products(
     try:
         canon = (advance or advance_commissioning_lane)(
             state_root, repo_root, supervisor=supervisor, release_sha=release_sha or "",
+            **({"draining": True} if draining else {}),
         )
         if advance is None:
             # Portfolio rotation: it always handles revocation, harvest and
