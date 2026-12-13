@@ -1776,7 +1776,6 @@ def advance_product_lane(
     busy |= unready_repositories(repo_readiness, remote_head or remote_main_head)
     items: dict[str, dict[str, Any]] = {}
     rejected: dict[str, list[str]] = {}
-    explained: list[dict[str, Any]] = []
     if config.get("planning") == "backlog":  # roadmap-driven: only approved slices, never self-invented ones
         approved, rejected = backlog.load_backlog(release_repo)
         approved = backlog.promote_by_roadmap(approved, verified_owner_roadmaps(lane, repos))  # the owner's roadmap IS the approval
@@ -1800,7 +1799,6 @@ def advance_product_lane(
                          "model": config.get("capable_builder_model")},
                 record_progress=config.get("roadmap_progress", True) is True, release=(release_repo, release_sha),
                 draft_locally=config.get("local_draft_author", True) is True, lease_pool=pool)
-        approved = annotate_main_presence(lane, approved, state, sync, max_level=level)
         approved, replay_vetoed_ids = microtask_progress.filter_replay_conflicted_items(
             lane.root, approved, state,
         )
@@ -1823,7 +1821,6 @@ def advance_product_lane(
                 if chosen is not None:
                     items[name] = chosen
         busy |= {name for name in repos if name not in items}
-        explained = backlog.explain_candidates(approved, state, max_level=select_level)
         if use_routing and select_level < level and not items:
             # Approved work exists at a level the policy allows, but memory right now only admits smaller models. That is a
             # memory wait (so the standing Dev Mode rule can act), not an idle lane.
@@ -1873,6 +1870,13 @@ def advance_product_lane(
             })
         idle = "IDLE_NO_APPROVED_BACKLOG_ITEM" if config.get("planning") == "backlog" and not items else (
             "IDLE_ALL_REPOSITORIES_AWAITING_CI")
+        explained = []
+        if config.get("planning") == "backlog":
+            # Presence only relabels an already excluded slice. Fetching its
+            # repository cannot help claim ready work, so do it only for the
+            # idle report and keep the canonical backlog untouched.
+            diagnostics = annotate_main_presence(lane, approved, state, sync, max_level=level)
+            explained = backlog.explain_candidates(diagnostics, state, max_level=select_level)
         return _report(lane, {"status": idle, "publications": published, **idle_diagnostics(lane, explained, rejected)})
     recovery_context = None
     if mve is None and config.get("planning") == "backlog" and repo in items:
