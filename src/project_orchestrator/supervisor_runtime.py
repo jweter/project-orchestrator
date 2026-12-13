@@ -1094,6 +1094,7 @@ def wait_for_completion_or_reclaim(
     *,
     poll_seconds: float = 2.0,
     wake: Event | None = None,
+    ready_hint: Callable[[Path], bool] | None = None,
     owner_status_fn: Callable[[Path], str] = owner_control_status,
     clock: Callable[[], float] = time.monotonic,
 ) -> str:
@@ -1119,7 +1120,7 @@ def wait_for_completion_or_reclaim(
             completed = worker_pool.wait_for_completion(0)
             if owner_status_fn(state_root) != AUTHORIZED:
                 return "OWNER_RECLAIMED"
-            if signaled or completed:
+            if signaled or completed or (ready_hint is not None and ready_hint(state_root)):
                 return "COMPLETED" if completed else "RESIDENT_STATE_CHANGED"
             continue
         if completed:

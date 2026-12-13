@@ -667,6 +667,7 @@ def main()->int:
     previous_repository=previous_builder_status=rotation_evidence=None
     worker_pool=ParallelWorkerPool(**_supervisor_runtime.COMMISSIONING_WORKER_LIMITS); atexit.register(worker_pool.shutdown,wait=False)
     completion_wake=_resident_wake.enable(); worker_pool.wake_on_completion(completion_wake.set)
+    product_commit_hint=_resident_wake.ProductCommitHint()
     dead_builder_reconciliation=_supervisor_runtime.reconcile_dead_builder_states(state); workspace_provisioning=_authority.ensure_portfolio_workspaces(repo,workspace,state,ensure_workspace_fn=ensure_workspace)
     progress_sequence=0
     while True:
@@ -915,6 +916,6 @@ def main()->int:
             _observability.record_supervisor_pass(state)
         except Exception:
             pass  # Telemetry must never block an authorized development pass.
-        _supervisor_runtime.wait_for_completion_or_reclaim(worker_pool,delay,state,wake=completion_wake)
+        _supervisor_runtime.wait_for_completion_or_reclaim(worker_pool,delay,state,wake=completion_wake,ready_hint=product_commit_hint)
 if __name__=="__main__": raise SystemExit(main())
 

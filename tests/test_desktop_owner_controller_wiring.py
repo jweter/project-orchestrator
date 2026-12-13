@@ -80,7 +80,7 @@ def test_pacing_still_wakes_on_worker_completion_and_times_out():
 
 def test_supervisor_paces_through_the_owner_interruptible_wait():
     source = (ROOT / "scripts" / "continuous_flow_supervisor.py").read_text(encoding="utf-8")
-    assert "_supervisor_runtime.wait_for_completion_or_reclaim(worker_pool,delay,state,wake=completion_wake)" in source
+    assert "_supervisor_runtime.wait_for_completion_or_reclaim(worker_pool,delay,state,wake=completion_wake,ready_hint=product_commit_hint)" in source
     assert "worker_pool.wait_for_completion(delay)" not in source
 
 

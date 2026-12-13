@@ -110,3 +110,70 @@ def test_canon_acceptance_asks_for_another_pass_after_persistence(tmp_path, monk
     ) == []
     assert wake.is_set()
     assert json.loads(receipt.read_text(encoding="utf-8"))["head"] == "a" * 40
+
+
+
+def test_commit_ready_wakes_before_worker_exits_and_does_not_spin(tmp_path, wake):
+    from project_orchestrator import iron_god_product_slots as slots
+    from project_orchestrator.state_io import atomic_json
+
+    root = tmp_path / "iron-god-products"
+    base = "a" * 40
+    head = "b" * 40
+    child = subprocess.Popen([
+        sys.executable, "-c",
+        "import sys,time,os; from pathlib import Path; "
+        "from project_orchestrator.iron_god_product_slots import mark_verification_ready; "
+        "mark_verification_ready(Path(sys.argv[1]), "
+        "{'packet_id':'packet-1','base_sha':'a'*40,'branch':'work','development_slot':{'lease_id':'lease'}}, "
+        "'b'*40, os.getpid()); time.sleep(30)",
+        str(root),
+    ], cwd=Path(__file__).resolve().parents[1])
+    pool = ParallelWorkerPool()
+    hint = resident_wake.ProductCommitHint()
+    try:
+        atomic_json(root / "active.json", {
+            "development_slot": True, "launch_state": "SPAWN_CONFIRMED",
+            "packet_id": "packet-1", "base_sha": base, "branch": "work", "lease_id": "lease",
+            "worker": {"pid": child.pid},
+        })
+        assert supervisor_runtime.wait_for_completion_or_reclaim(
+            pool, 10, tmp_path, wake=wake, ready_hint=hint, poll_seconds=0.02,
+            owner_status_fn=lambda _: "AUTHORIZED",
+        ) == "RESIDENT_STATE_CHANGED"
+        assert child.poll() is None  # native verification can still occupy this process
+        assert slots.pending_verification_identity(root) == ("packet-1", head, "lease", child.pid)
+        assert not hint(tmp_path)  # unchanged receipt does not spin the resident
+        assert (root / "active.json").exists()  # the hint has no mutation authority
+    finally:
+        pool.shutdown()
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=5)
+
+
+def test_commit_hint_rejects_bad_identity_and_owner_reclaim_wins(tmp_path, wake):
+    from project_orchestrator import iron_god_product_slots as slots
+    from project_orchestrator.state_io import atomic_json
+
+    root = tmp_path / "iron-god-products"
+    active = {"development_slot": True, "launch_state": "SPAWN_CONFIRMED", "packet_id": "p",
+              "base_sha": "a" * 40, "branch": "work", "lease_id": "lease", "worker": {"pid": 7}}
+    atomic_json(root / "active.json", active)
+    receipt = {"packet_id": "p", "base_sha": "a" * 40, "branch": "work", "lease_id": "lease",
+               "head_sha": "b" * 40, "pid": 8}
+    path = root / "verification-ready" / "p.json"
+    atomic_json(path, receipt)
+    hint = resident_wake.ProductCommitHint()
+    assert not hint(tmp_path)
+    atomic_json(path, {**receipt, "pid": 7})
+    assert slots.pending_verification_identity(root) is not None
+    pool = ParallelWorkerPool()
+    try:
+        assert supervisor_runtime.wait_for_completion_or_reclaim(
+            pool, 10, tmp_path, wake=wake, ready_hint=hint, poll_seconds=0.001,
+            owner_status_fn=lambda _: "OWNER_CONTROL_ACTIVE",
+        ) == "OWNER_RECLAIMED"
+        assert hint(tmp_path)  # revoked authority did not consume the hint
+    finally:
+        pool.shutdown()

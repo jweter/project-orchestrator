@@ -7,10 +7,32 @@ release a lease, attest success, or authorize another worker.
 
 from __future__ import annotations
 
+from pathlib import Path
 from subprocess import Popen
 from threading import Event, Thread
 
+from .iron_god_product_slots import pending_verification_identity
+
 _wake: Event | None = None
+
+
+class ProductCommitHint:
+    """Observe a persisted commit receipt once per identity in the existing wait loop.
+
+    A child can still be alive in native preflight when this receipt appears.
+    The normal resident pass rechecks Git, ownership and authority before moving
+    its reservation. A repeated or malformed hint must not cause a busy loop.
+    """
+
+    def __init__(self) -> None:
+        self._last: tuple[str, str, str, int] | None = None
+
+    def __call__(self, state_root: Path) -> bool:
+        identity = pending_verification_identity(state_root / "iron-god-products")
+        if identity is None or identity == self._last:
+            return False
+        self._last = identity
+        return True
 
 
 def enable() -> Event:
