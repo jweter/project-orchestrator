@@ -2206,6 +2206,9 @@ def advance_product_lane(
     # Opt-in only; the existing measured runtime pool remains authoritative.
     parallel = (config.get("parallel_coding") is True and config.get("planning") == "backlog"
                 and "mve_target" not in config and lane.slot_limit > 1)
+    # A capacity report admits new coding work; it is not a prerequisite
+    # for observing existing workers or honoring owner revocation.
+    capacity_verified = True
     if parallel:
         try:
             capacity = pool.snapshot()["capacities"][WORKER_LEASE_RUNTIME]
@@ -2213,7 +2216,8 @@ def advance_product_lane(
                 raise ValueError("CODING_RUNTIME_CAPACITY_INVALID")
             lane.coding_dispatch_limit = min(lane.slot_limit, capacity)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError):
-            return _report(lane, {"status": "CODING_RUNTIME_CAPACITY_UNVERIFIED"})
+            capacity_verified = False
+            lane.coding_dispatch_limit = 0
     if decide is None:
         decision = acknowledge_and_evaluate(owner_controller.control_root(state_root),
                                             supervisor_identity(supervisor), release_sha=release_sha)
@@ -2404,6 +2408,8 @@ def advance_product_lane(
         if completed:
             return completed[-1]
         return _report(lane, {"status": "WAITING_FOR_COMMISSIONING_LANE", "publications": published})
+    if not capacity_verified:
+        return _report(lane, {"status": "CODING_RUNTIME_CAPACITY_UNVERIFIED", "publications": published})
     use_routing = capability is None
     ceiling = 9
     measured = free = None
