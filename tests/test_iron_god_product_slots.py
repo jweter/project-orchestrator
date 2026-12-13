@@ -41,7 +41,7 @@ def world(tmp_path_factory, monkeypatch):
 
     def spawn(_release, packet_path, _handback, **_kwargs):
         packet = json.loads(packet_path.read_text(encoding="utf-8"))
-        active = product.active()
+        active = slots.worker_reservation(product.root, packet) if packet.get("development_slot", {}).get("lease_worker_id") else product.active()
         assert active["launch_state"] == "SPAWN_UNCONFIRMED"
         assert active["packet_id"] == packet["packet_id"]
         assert slots.worker_reservation(product.root, packet) == active
@@ -843,3 +843,55 @@ def test_resident_reconciles_packet_coding_claim(world, monkeypatch, mode):
         assert turn["status"] == "PACKET_CODING_RECONCILING"
         assert path.exists() and world.pool.running(coding.RUNTIME) == 1
     assert Path(packet["worktree"]).exists() and len(world.launches) == 1
+
+
+def test_parallel_resident_dispatches_nineteen_independent_coding_workers(world, monkeypatch):
+    from project_orchestrator import iron_god_coding_slots as coding
+    install_milestone(world, monkeypatch, 20)
+    world.policy["portfolio_rotation"]["parallel_coding"] = True
+    capacities = world.pool.snapshot()["capacities"]
+    capacities[coding.RUNTIME] = 19
+    world.pool = type(world.pool)(capacities, world.pool.state_path)
+    for i in range(19):
+        turn = world.step()
+        assert turn["status"] == "DISPATCHED", turn
+        assert turn["workforce"]["coding_reserved"] == i + 1
+        assert turn["workforce"]["coding_dispatch_limit"] == 19
+    assert world.product.active() is None
+    assert len(world.launches) == len(coding.records(world.product.root)) == world.pool.running(coding.RUNTIME) == 19
+    assert len({p["development_slot"]["lease_worker_id"] for p in world.launches}) == 19
+    assert len({p["worktree"] for p in world.launches}) == 19
+    assert world.step()["status"] == "WAITING_FOR_PRODUCT_SLOT"
+    first = world.launches[0]
+    row = slots.worker_reservation(world.product.root, first)
+    tree = Path(first["worktree"])
+    (tree / first["slice"]["build"]["module_path"]).write_text("def add_two(value):\n    return value + 2\n")
+    git(tree, "add", ".")
+    git(tree, "-c", "user.name=Fixture", "-c", "user.email=f@example.com", "commit", "-qm", "Implementation")
+    head = git(tree, "rev-parse", "HEAD")
+    slots.mark_verification_ready(world.product.root, first, head, row["worker"]["pid"])
+    assert world.step()["status"] == "WAITING_FOR_PRODUCT_SLOT"
+    assert len(coding.records(world.product.root)) == 18 and world.pool.running(coding.RUNTIME) == 18
+    finish(world, first, row, head)
+    turn = world.step()
+    assert turn["status"] == "DISPATCHED", turn
+    assert len(world.launches) == 20 and world.pool.running(coding.RUNTIME) == 19
+    assert world.product.ledger()["packets"][first["packet_id"]]["state"] == "ACCEPTED_LOCAL"
+    world.identity["decision"] = DENIED
+    world.step()
+    assert not coding.records(world.product.root) and world.pool.running(coding.RUNTIME) == 0
+    assert len(world.launches) == 20 and all(Path(p["worktree"]).exists() for p in world.launches)
+
+
+@pytest.mark.parametrize("mode", ["single_capacity", "overlap"])
+def test_parallel_resident_respects_capacity_and_scope(world, monkeypatch, mode):
+    from project_orchestrator import iron_god_coding_slots as coding
+    install_milestone(world, monkeypatch, 2, conflicting=mode == "overlap")
+    world.policy["portfolio_rotation"]["parallel_coding"] = True
+    if mode == "overlap":
+        capacities = world.pool.snapshot()["capacities"]
+        capacities[coding.RUNTIME] = 19
+        world.pool = type(world.pool)(capacities, world.pool.state_path)
+    assert world.step()["status"] == "DISPATCHED"
+    assert world.step()["status"] in {"WAITING_FOR_RUNTIME_LEASE", "VERIFYING_PRODUCT_SLOTS", "IMPLEMENTING"}
+    assert len(world.launches) == world.pool.running(coding.RUNTIME) == 1

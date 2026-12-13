@@ -7,6 +7,22 @@ from contextlib import contextmanager
 # An HTTP client dying does not prove its server-side inference ended.
 # Retain this exact experimental lease until terminal evidence is established.
 BENCHMARK_WORKER_ID = "iron-god-benchmark-worker"
+PACKET_CODING_PREFIX = "iron-god-product-coding:"
+
+
+def _check_ollama_cohort(runtime_id, worker_id, leases):
+    """Only independently fenced packet coders may share a qualified pool.
+
+    Legacy planners, canon, benchmarks and other resource children cannot
+    enter that cohort, even if a separate process sees spare capacity.
+    """
+    if runtime_id != "resource:ollama":
+        return
+    packet_coder = worker_id.startswith(PACKET_CODING_PREFIX)
+    if any(lease.runtime_id == runtime_id and lease.worker_id.startswith(PACKET_CODING_PREFIX) != packet_coder
+           for lease in leases):
+        raise RuntimeError("RUNTIME_OLLAMA_COHORT_CONFLICT")
+
 
 @dataclass(frozen=True)
 class RuntimeLease:
@@ -313,6 +329,7 @@ class RuntimeLeasePool:
                 raise RuntimeError(f"RUNTIME_CAPACITY_UNKNOWN:{runtime_id}")
             if worker_id in self._leases:
                 raise RuntimeError(f"RUNTIME_LEASE_ALREADY_HELD:{worker_id}")
+            _check_ollama_cohort(runtime_id, worker_id, self._leases.values())
             if self.running(runtime_id)>=self._capacities[runtime_id]:
                 raise RuntimeError(f"RUNTIME_SATURATED:{runtime_id}")
             pid=owner_pid or os.getpid()
@@ -353,6 +370,7 @@ class RuntimeLeasePool:
             for rid in (runtime_id, *resources):
                 if rid not in self._capacities:
                     raise RuntimeError(f"RUNTIME_CAPACITY_UNKNOWN:{rid}")
+                _check_ollama_cohort(rid, f"{worker_id}:{rid}", live.values())
                 if sum(lease.runtime_id == rid for lease in live.values()) >= self._capacities[rid]:
                     raise RuntimeError(f"RUNTIME_SATURATED:{rid}")
             pid = os.getpid() if owner_pid is None else owner_pid

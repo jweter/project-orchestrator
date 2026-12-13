@@ -160,3 +160,22 @@ def test_multiple_commit_receipts_wake_once_each(world):
     slots.mark_verification_ready(actual, {**second, "development_slot": {"lease_id": second["lease_id"]}}, "d"*40, 102)
     assert hint(state) and not hint(state)
     assert len(slots.pending_verification_identities(actual)) == 2
+
+
+@pytest.mark.parametrize("first_coder", [True, False])
+def test_parallel_coding_excludes_legacy_model_cohort_under_shared_lease_lock(tmp_path, first_coder):
+    from project_orchestrator.runtime_leases import RuntimeLeasePool
+    caps = {coding.RUNTIME: 19, "native-windows": 6}
+    path = tmp_path / "leases.json"
+    first, second = (coding.worker_id("packet"), "legacy") if first_coder else ("legacy", coding.worker_id("packet"))
+    pool = RuntimeLeasePool(caps, path)
+    lease = pool.acquire(coding.RUNTIME, first)
+    other = RuntimeLeasePool(caps, path)
+    with pytest.raises(RuntimeError, match="RUNTIME_OLLAMA_COHORT_CONFLICT"):
+        other.acquire(coding.RUNTIME, second)
+    if first_coder:
+        with pytest.raises(RuntimeError, match="RUNTIME_OLLAMA_COHORT_CONFLICT"):
+            other.acquire_worker("native-windows", "legacy-builder", (coding.RUNTIME,))
+    assert pool.running(coding.RUNTIME) == 1
+    assert pool.release(first, lease.lease_id)
+    other.acquire(coding.RUNTIME, second)
