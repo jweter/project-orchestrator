@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
@@ -99,6 +100,79 @@ def in_progress(root: Path) -> bool:
     return False
 
 
+def _git(clone: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(clone), *args], capture_output=True,
+                          text=True, encoding="utf-8", errors="replace", timeout=60, check=False)
+
+
+def checkpoint_scope(request: dict, clone: Path, base: str, head: str) -> bool:
+    """Prove a committed candidate changes only the admitted regular module."""
+    if not eligible(request, repository=request.get("repository", ""), base=base) or not HEX.fullmatch(head) or head == base:
+        return False
+    spec = request["gdscript"]
+    module, oracle = spec.get("module"), spec.get("test_script")
+    if not all(builder._canonical(x, suffix=".gd") for x in (module, oracle)) or module == oracle or request.get("allowed_paths") != [module]:
+        return False
+    ancestry = _git(clone, "merge-base", "--is-ancestor", base, head)
+    diff = _git(clone, "diff", "--no-renames", "--name-only", "-z", base, head)
+    if ancestry.returncode or diff.returncode or diff.stdout.split("\0") != [module, ""]:
+        return False
+    for sha, path in ((head, module), (base, oracle), (head, oracle)):
+        entry = _git(clone, "ls-tree", sha, "--", path)
+        if entry.returncode or not re.fullmatch(r"100644 blob [0-9a-f]{40}\t" + re.escape(path), entry.stdout.rstrip("\r\n")):
+            return False
+    return True
+
+
+def checkpoint_ref(request: dict, head: str) -> str:
+    return "refs/iron-god/checkpoints/godot-" + hashlib.sha256(
+        json.dumps([request["repository"], request["id"], request["exact_head"], head], separators=(",", ":")).encode()).hexdigest()
+
+
+def preflight_checkpoint(request: dict, clone: Path, job: dict) -> dict | None:
+    """Pin only the previous author's exact scoped full-preflight failure.
+
+    This is local incomplete evidence, never a successful publication. Missing
+    native evidence or an interrupted/infrastructure check is not eligible.
+    """
+    result = job.get("result") or {}
+    if job.get("state") != "FAILED" or result.get("status") != "FAILED" or result.get("reason") != "CANONICAL_FULL_PREFLIGHT_NOT_GREEN":
+        return None
+    base, head = request["exact_head"], result.get("head")
+    preflight = result.get("preflight") or {}
+    branch = result.get("branch")
+    key = hashlib.sha256(str(request["id"]).encode()).hexdigest()[:12]
+    if (not isinstance(head, str) or not HEX.fullmatch(head) or not isinstance(branch, str)
+            or not re.fullmatch(rf"ig/godot-{key}-[a-f0-9]{{12}}", branch)
+            or result.get("request") != request["id"] or result.get("base") != base
+            or preflight.get("ok") is not False or preflight.get("head_sha") != head
+            or not str(preflight.get("detail", "")).startswith(f"exit 1, status FAILED, mode FULL, head {head[:12]}:")
+            or not checkpoint_scope(request, clone, base, head)):
+        return None
+    branch_head = _git(clone, "rev-parse", "--verify", "refs/heads/" + branch)
+    if branch_head.returncode or branch_head.stdout.strip() != head:
+        return None
+    ref = checkpoint_ref(request, head)
+    pinned = _git(clone, "update-ref", ref, head, "0" * 40)
+    if pinned.returncode:
+        found = _git(clone, "rev-parse", "--verify", ref)
+        if found.returncode or found.stdout.strip() != head:
+            raise ValueError("GODOT_CHECKPOINT_PIN_CONFLICT")
+    return {"head_sha": head, "base_sha": base, "ref": ref, "failure": str(preflight["detail"])[:500]}
+
+
+def verify_resume(request: dict, clone: Path, resume: dict) -> bool:
+    head = resume.get("head_sha")
+    if (not isinstance(head, str) or not HEX.fullmatch(head) or resume.get("base_sha") != request["exact_head"]
+            or resume.get("ref") != checkpoint_ref(request, head)
+            or not isinstance(resume.get("failure"), str)
+            or not resume["failure"].startswith(f"exit 1, status FAILED, mode FULL, head {head[:12]}:")
+            or not checkpoint_scope(request, clone, request["exact_head"], head)):
+        return False
+    pinned = _git(clone, "rev-parse", "--verify", resume["ref"])
+    return pinned.returncode == 0 and pinned.stdout.strip() == head
+
+
 def advance(
     root: Path, request: dict[str, Any], *, base: str, clone: Path,
     may_start: bool, reserve: Callable[[], str | None],
@@ -182,6 +256,11 @@ def advance(
         return {"status": "ATTEMPTS_EXHAUSTED"}
     if builder.validate(request, clone) or builder.toolchain_problems():
         return {"status": "NOT_READY", "reason": "GDSCRIPT_SCOPE_OR_TOOLCHAIN_UNVERIFIED"}
+    resume = preflight_checkpoint(request, clone, job)
+    if job.get("state") == "WAITING" and job.get("resume_checkpoint") is not None:
+        resume = job["resume_checkpoint"]
+        if not isinstance(resume, dict) or not verify_resume(request, clone, resume):
+            return {"status": "NOT_READY", "reason": "GODOT_CHECKPOINT_IDENTITY_UNVERIFIED"}
     lease_id = reserve()
     if not lease_id:
         return {"status": "WAITING_FOR_RUNTIME_LEASE"}
@@ -206,7 +285,13 @@ def advance(
     job.update(state="STARTING", base=base, lease_id=lease_id,
                request=request, result_path=str(result_file))
     atomic_json(path, job)
-    atomic_json(request_file, request)
+    if resume is not None:
+        job["resume_checkpoint"] = resume
+        atomic_json(path, job)
+    else:
+        job.pop("resume_checkpoint", None)
+        atomic_json(path, job)
+    atomic_json(request_file, {**request, "_resume_checkpoint": resume} if resume else request)
     result_file.unlink(missing_ok=True)
     try:
         worker = spawn(request_file, result_file, clone, base)
