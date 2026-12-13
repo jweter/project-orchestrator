@@ -235,7 +235,7 @@ def _report(lane: ProductLane, payload: dict[str, Any]) -> dict[str, Any]:
     try:
         verifying = slots.verification_slots(lane.root)
         workforce = {"supervisors": 1, "development_limit": getattr(lane, "slot_limit", 1),
-                     "occupied": lane.occupied(),
+                     "occupied": slots.active_count(lane.root),
                      "verifying": [{"packet_id": row["packet_id"], "repository": row["repository"],
                                     "head_sha": row.get("verification_head")} for _, row in verifying]}
     except (OSError, ValueError):
@@ -314,7 +314,7 @@ def _dev_mode_tick(lane: ProductLane, payload: dict[str, Any], final: bool = Fal
                 waiting, route = True, carried
         out = dev_mode.engine_step(
             lane.state_root, cfg, waiting_for_memory=waiting,
-            idle=status.startswith("IDLE") and not waiting and not lane.occupied()
+            idle=status.startswith("IDLE") and not waiting and not slots.active_count(lane.root)
             and not local_model_work_in_progress(lane),
             required_gib=route.get("required_gib"), free_gib=route.get("available_gib"))
         if out and out.get("action") in {"ENTER", "RESTORED", "RESTORE_PENDING", "NO_HELP", "LIMIT", "COOLDOWN"}:
