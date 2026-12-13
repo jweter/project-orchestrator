@@ -109,13 +109,22 @@ def reserve(root: Path, row: dict, pool, *, limit: int, supervisor_pid: int, aut
     if len(held) >= limit:
         raise ValueError("CODING_DEVELOPMENT_SLOTS_OCCUPIED")
     scope = _scope(row)
+    worktree = Path(row["worktree"]).resolve().as_posix().casefold()
     for other in held:
+        # Compare filesystem identities, not the spelling of an absolute path.
+        # Windows permits case and separator aliases; dot segments and junctions
+        # can also point two reservations at the same physical worktree.
+        other_worktree = other.get("worktree")
+        if not isinstance(other_worktree, str) or not Path(other_worktree).is_absolute():
+            raise ValueError("CODING_HELD_WORKTREE_UNVERIFIED")
         if (str(other.get("packet_id", "")).casefold() == row["packet_id"].casefold()
                 or other.get("lease_id") == row["lease_id"]
-                or str(other.get("worktree", "")).casefold() == row["worktree"].casefold()):
+                or Path(other_worktree).resolve().as_posix().casefold() == worktree):
             raise ValueError("CODING_RESERVATION_ALREADY_HELD")
         if str(other.get("repository", "")).casefold() == row["repository"].casefold():
-            if other.get("branch") == row["branch"] or _overlap(scope, _scope(other)):
+            # Loose Git refs on Windows can alias by case.
+            if (str(other.get("branch", "")).casefold() == row["branch"].casefold()
+                    or _overlap(scope, _scope(other))):
                 raise ValueError("CODING_SCOPE_ALREADY_HELD")
     if not slots.same_authority(authority(), row["slot_proof"]):
         raise ValueError("CODING_AUTHORITY_REVOKED")
