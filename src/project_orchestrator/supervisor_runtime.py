@@ -10,6 +10,7 @@ import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 from typing import Any, Callable
 
 from .decision_learning import compile_decision_learning
@@ -1092,6 +1093,8 @@ def wait_for_completion_or_reclaim(
     state_root: Path,
     *,
     poll_seconds: float = 2.0,
+    wake: Event | None = None,
+    ready_hint: Callable[[Path], bool] | None = None,
     owner_status_fn: Callable[[Path], str] = owner_control_status,
     clock: Callable[[], float] = time.monotonic,
 ) -> str:
@@ -1099,15 +1102,28 @@ def wait_for_completion_or_reclaim(
 
     The single pre-existing wait could hold a Give Me Control for a whole
     builder interval. Polling the owner controller in short slices lets the
-    loop-top gate acknowledge the revocation promptly. Returns COMPLETED,
-    OWNER_RECLAIMED or TIMEOUT.
+    loop-top gate acknowledge the revocation promptly. A resident worker exit
+    hints that the existing reservations and handbacks should be re-read.
     """
     deadline = clock() + max(0.0, float(delay_seconds))
     while True:
         remaining = deadline - clock()
         if remaining <= 0:
             return "TIMEOUT"
-        if worker_pool.wait_for_completion(min(poll_seconds, remaining)):
+        interval = min(poll_seconds, remaining)
+        if wake is None:
+            completed = worker_pool.wait_for_completion(interval)
+        else:
+            signaled = wake.wait(interval)
+            if signaled:
+                wake.clear()
+            completed = worker_pool.wait_for_completion(0)
+            if owner_status_fn(state_root) != AUTHORIZED:
+                return "OWNER_RECLAIMED"
+            if signaled or completed or (ready_hint is not None and ready_hint(state_root)):
+                return "COMPLETED" if completed else "RESIDENT_STATE_CHANGED"
+            continue
+        if completed:
             return "COMPLETED"
         if owner_status_fn(state_root) != AUTHORIZED:
             return "OWNER_RECLAIMED"
@@ -1129,6 +1145,7 @@ def commissioning_products(
     nothing is dispatched (the retired exclusivity file is never consulted).
     A lane failure is recorded and never crashes the supervisor loop."""
     from .iron_god_canon_lane import advance_commissioning_lane, load_policy
+    from .iron_god_resident_wake import request_recheck
 
     if load_policy(repo_root) is None:
         atomic_json(state_root / "iron-god-canon" / "lane-status.json", {
@@ -1141,12 +1158,17 @@ def commissioning_products(
             state_root, repo_root, supervisor=supervisor, release_sha=release_sha or "",
             **({"draining": True} if draining else {}),
         )
+        if (canon or {}).get("status") == "ACCEPTED_LOCAL":
+            request_recheck()
         if advance is None:
             # Portfolio rotation: it always handles revocation, harvest and
             # publications; it dispatches only when commissioning is idle.
             from .iron_god_product_lane import advance_product_lane
-            advance_product_lane(state_root, repo_root, supervisor=supervisor, release_sha=release_sha or "",
-                                 allow_dispatch=(canon or {}).get("status") == "IDLE_NO_READY_SLICE")
+            product = advance_product_lane(
+                state_root, repo_root, supervisor=supervisor, release_sha=release_sha or "",
+                allow_dispatch=(canon or {}).get("status") == "IDLE_NO_READY_SLICE")
+            if (product or {}).get("status") in {"ACCEPTED_LOCAL", "REPAIR_ACCEPTED"}:
+                request_recheck()
     except Exception as exc:  # The lane must not take the supervisor down.
         atomic_json(state_root / "iron-god-canon" / "lane-status.json", {
             "schema_version": 1, "status": "LANE_ERROR",

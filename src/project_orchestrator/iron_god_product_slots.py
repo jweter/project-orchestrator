@@ -100,6 +100,23 @@ def matching_receipt(receipt: dict, reservation: dict) -> bool:
             and receipt["head_sha"] != reservation["base_sha"])
 
 
+def pending_verification_identity(root: Path) -> tuple[str, str, str, int] | None:
+    """A matching durable commit-ready hint, never an acceptance or dispatch grant."""
+    try:
+        active = _read(root / "active.json")
+        if (not active or active.get("development_slot") is not True
+                or active.get("launch_state") != "SPAWN_CONFIRMED"):
+            return None
+        packet = packet_key(active.get("packet_id"))
+        receipt = ready_receipt(root, packet)
+        if (receipt is None or not matching_receipt(receipt, active)
+                or not isinstance(receipt.get("lease_id"), str) or not receipt["lease_id"]):
+            return None
+        return packet, receipt["head_sha"], receipt["lease_id"], receipt["pid"]
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None  # normal reconciliation retains ambiguous ownership
+
+
 def preflight_turn(pool: Any, *, pid: int, check: Callable[[], None],
                    admitted: Callable[[], bool], verify: Callable[[], Any],
                    wait: Callable[[float], None] = time.sleep) -> Any:
