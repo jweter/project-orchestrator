@@ -43,6 +43,7 @@ from .iron_god_roadmap_refill import DEFAULT_FORBIDDEN, PLANNING_SLICE, _matches
 from .state_io import atomic_json
 
 POLICY_VERSION = "portfolio-merger/1"
+CHECKPOINT_BRANCH_PREFIXES = ("iron-god/checkpoint/", "orchestrator/checkpoint/", "agent/checkpoint/")
 
 # The authorized repositories. tests/test_iron_god_portfolio_merger.py pins this to scripts/green_pr_merger.py.
 PORTFOLIO_REPOS = (
@@ -462,6 +463,12 @@ def evaluate(facts: dict[str, Any], *, now: datetime) -> Verdict:
     wait: list[str] = []
     # verification gates
     draft = facts.get("draft") is True
+    if draft:
+        branch = facts.get("head_branch")
+        if not isinstance(branch, str) or not branch:
+            wait.append("DRAFT_BRANCH_UNVERIFIED")
+        elif branch.startswith(CHECKPOINT_BRANCH_PREFIXES):
+            wait.append("DRAFT_IMPLEMENTATION_INCOMPLETE")
     checks = classify_checks(facts.get("checks") or [])
     authorization["checks"] = {k: checks[k] for k in ("count", "preflight_success")}
     if checks["count"] == 0:
@@ -521,7 +528,7 @@ class Port(Protocol):
 class GhPort:
     """The only outward-facing operations: read pull requests, mark one ready, squash-merge one verified head."""
 
-    FIELDS = ("number,title,isDraft,headRefOid,baseRefName,author,createdAt,mergeStateStatus,reviewDecision,"
+    FIELDS = ("number,title,isDraft,headRefOid,headRefName,baseRefName,author,createdAt,mergeStateStatus,reviewDecision,"
               "statusCheckRollup,state")
 
     def _gh(self, args: list[str], *, allow_missing: bool = False) -> str | None:
@@ -624,7 +631,7 @@ class GhPort:
 
     # The scope gate runs with a read-only token that cannot read checks or commit statuses, and GitHub fails the whole
     # request when one requested field is not permitted. It judges authorization only, so it asks for no verification data.
-    SCOPE_FIELDS = "number,title,isDraft,headRefOid,baseRefName,author,createdAt,state"
+    SCOPE_FIELDS = "number,title,isDraft,headRefOid,headRefName,baseRefName,author,createdAt,state"
 
     def pull_summary(self, repo: str, number: int) -> dict[str, Any]:
         return dict(json.loads(self._gh(["pr", "view", str(number), "--repo", repo, "--json", self.SCOPE_FIELDS]) or "{}"))
@@ -646,7 +653,8 @@ def gather(port: Port, repo: str, summary: dict[str, Any], *, scope_only: bool =
         "repository": repo, "number": number, "title": summary.get("title"),
         "author": (summary.get("author") or {}).get("login"), "draft": summary.get("isDraft") is True,
         "state": summary.get("state") or "OPEN", "base": summary.get("baseRefName"),
-        "head": str(summary.get("headRefOid") or ""), "merge_state": summary.get("mergeStateStatus"),
+        "head": str(summary.get("headRefOid") or ""), "head_branch": summary.get("headRefName"),
+        "merge_state": summary.get("mergeStateStatus"),
         "review_decision": summary.get("reviewDecision") or None, "created_at": summary.get("createdAt"),
         "checks": summary.get("statusCheckRollup") or [],
     }
