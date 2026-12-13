@@ -237,3 +237,38 @@ def apply_reply(source: str, reply: str, targets: list[str], *, add: list[dict[s
         if name not in after or unit_source(source, unit) != unit_source(result, after[name]):
             raise DirectedEditError(f"UNTARGETED_UNIT_CHANGED: {name}")
     return result
+
+
+def verify_candidate(original: str, candidate: str, targets: list[str], *, add: list[dict[str, str]]) -> bool:
+    """Reconstruct the admitted unit edit from candidate code, not a worker assertion.
+
+    Compare syntax trees so ordinary formatting is not a false scope blocker.
+    Every statement outside the admitted units must remain semantically identical,
+    including class attributes, module docstrings and placement of added definitions.
+    """
+    try:
+        found = units(candidate)
+        original_units = units(original)
+        if any(t not in original_units for t in targets):
+            return False
+        spans = sorted((original_units[t].start, original_units[t].end) for t in targets)
+        if any(end >= next_start for (_, end), (next_start, _) in zip(spans, spans[1:])):
+            return False
+        if IMPORTS in targets:
+            # The import span must not swallow unrelated executable statements.
+            for code, found_units in ((original, original_units), (candidate, found)):
+                span = found_units.get(IMPORTS)
+                if span is None or any(not isinstance(node, (ast.Import, ast.ImportFrom))
+                        or isinstance(node, ast.ImportFrom) and node.module == "__future__"
+                        for node in ast.parse(code).body if span.start <= node.lineno <= span.end):
+                    return False
+        names = [*targets, *(a["name"] for a in add)]
+        if not targets or len(set(names)) != len(names) or any(name not in found for name in names):
+            return False
+        blocks = [textwrap.dedent(unit_source(candidate, found[name])) for name in names]
+        if any("```" in block for block in blocks):
+            return False
+        reconstructed = apply_reply(original, "\n".join(f"```python\n{block}\n```" for block in blocks), targets, add=add)
+        return ast.dump(ast.parse(reconstructed, type_comments=True)) == ast.dump(ast.parse(candidate, type_comments=True))
+    except (SyntaxError, DirectedEditError, KeyError, TypeError, ValueError):
+        return False

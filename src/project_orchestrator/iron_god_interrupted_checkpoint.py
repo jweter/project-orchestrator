@@ -24,11 +24,13 @@ SUMMARY = "WORKER_EXITED_WITHOUT_HANDBACK"
 def identity(lane, packet: dict, active: dict) -> dict | None:
     from . import iron_god_product_lane as pl
     spec = packet.get("slice") or {}
-    tests = spec.get("tests")
-    build = spec.get("build")
-    module = build.get("module_path") if isinstance(build, dict) else None
+    direct, build = spec.get("direct"), spec.get("build")
+    tests = [direct.get("test_path")] if isinstance(direct, dict) else spec.get("tests")
+    contract = direct or build
+    module = contract.get("module_path") if isinstance(contract, dict) else None
     if (packet.get("interrupted_checkpoints") is not True or packet.get("repair")
-            or spec.get("direct") or not isinstance(module, str) or not isinstance(tests, list) or len(tests) != 1
+            or bool(direct) == bool(build) or (direct and direct.get("evidence_retry") is not True)
+            or not isinstance(module, str) or not isinstance(tests, list) or len(tests) != 1
             or not all(isinstance(p, str) and re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*/)*[A-Za-z_][A-Za-z0-9_]*[.]py", p)
                        for p in (module, tests[0]))
             or module == tests[0] or not Path(tests[0]).name.startswith("test_")
@@ -101,7 +103,12 @@ def preserve(lane, packet: dict, active: dict, *, gates: Callable, authorized: C
     context = row.get("continuation")
     original_base = context["original_base_sha"] if context else base
     spec = packet["slice"]
-    module, test = spec["build"]["module_path"], spec["tests"][0]
+    direct = spec.get("direct")
+    module, test = ((direct["module_path"], direct["test_path"]) if direct else
+                    (spec["build"]["module_path"], spec["tests"][0]))
+    from .iron_god_checkpoint_evidence import directed_scope_problem
+    if direct and directed_scope_problem(tree, original_base, packet):
+        return None
     delta = {module} if context else paths
     if context and (pl._git(clone, "merge-base", "--is-ancestor", original_base, base).returncode
                     or set(pl.changed_between(clone, original_base, base)) != paths):
@@ -146,7 +153,10 @@ def preserve(lane, packet: dict, active: dict, *, gates: Callable, authorized: C
         return None
     parent, sources = initial
     try:
-        if context:
+        if direct:
+            plan = {"module_path": module, "test_path": test}
+            oracle = direct["test_source"]
+        elif context:
             inherited = pl._git(clone, "show", f"{base}:{test}")
             if inherited.returncode:
                 return None
@@ -183,7 +193,7 @@ def preserve(lane, packet: dict, active: dict, *, gates: Callable, authorized: C
                 or (ws / plan["module_path"]).read_text(encoding="utf-8") !=
                 sources[plan["module_path"]].decode("utf-8").replace("\r\n", "\n")):
             return "INTERRUPTED_CHECKPOINT_SCOPE_OR_ORACLE_CHANGED"
-        return gates(ws, original, changed)
+        return directed_scope_problem(ws, original, packet) or gates(ws, original, changed)
     if context and (set(pl.changed_between(clone, base, head)) != delta
                     or pl._git(clone, "merge-base", "--is-ancestor", base, head).returncode):
         return None

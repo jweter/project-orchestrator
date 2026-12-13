@@ -1751,7 +1751,8 @@ def commit_failed_slice_tests(packet: dict, worktree: Path, base: str, module: s
             return finish("FAIL", summary)
         product_slots.mark_verification_ready(Path(packet["development_slot"]["lane_root"]), packet, sha, os.getpid())
         handback["changed_paths"] = delta
-        handback["verification"] = [quick, {**result, "head_sha": sha, "checkpoint_stage": "SLICE_TESTS"}]
+        handback["verification"] = [*(handback.get("verification") or [quick]),
+                                    {**result, "head_sha": sha, "checkpoint_stage": "SLICE_TESTS"}]
         return finish("FAIL", summary)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         return finish("ENVIRONMENT_FAILURE", f"CHECKPOINT_TEST_HANDOFF_FAILED: {str(exc)[:200]}")
@@ -1782,6 +1783,8 @@ def execute_checkpoint_continuation(packet: dict[str, Any], continuation: dict[s
         return finish("REVIEW_REQUIRED", "CHECKPOINT_CONTINUATION_IDENTITY_INVALID")
     spec = packet.get("slice") or {}
     direct, build = spec.get("direct"), spec.get("build")
+    if direct and direct.get("evidence_retry") is not True:
+        return finish("REVIEW_REQUIRED", "DIRECTED_CHECKPOINT_RETRY_NOT_APPROVED")
     if bool(direct) == bool(build):
         return finish("REVIEW_REQUIRED", "CHECKPOINT_CONTINUATION_SPEC_INVALID")
     module = (direct or build).get("module_path")
@@ -1802,6 +1805,10 @@ def execute_checkpoint_continuation(packet: dict[str, Any], continuation: dict[s
     initial = _git(worktree, "diff", "--name-only", original, base)
     if initial.returncode or set(initial.stdout.splitlines()) != set(paths):
         return finish("REVIEW_REQUIRED", "CHECKPOINT_ORIGINAL_SCOPE_UNVERIFIED")
+    from project_orchestrator.iron_god_checkpoint_evidence import directed_scope_problem
+    scope_problem = directed_scope_problem(worktree, original, packet)
+    if scope_problem:
+        return finish("REVIEW_REQUIRED", scope_problem)
     oracle = (worktree / test).read_bytes()
     source = (worktree / module).read_bytes()
     evidence = continuation.get("failure_tail")
@@ -1826,6 +1833,9 @@ def execute_checkpoint_continuation(packet: dict[str, Any], continuation: dict[s
     format_files(worktree, [module], check)
     if (worktree / test).read_bytes() != oracle or set(changed_paths(worktree)) != {module}:
         return finish("REVIEW_REQUIRED", "CHECKPOINT_CONTINUATION_ORACLE_OR_SCOPE_CHANGED")
+    scope_problem = directed_scope_problem(worktree, original, packet)
+    if scope_problem:
+        return finish("REVIEW_REQUIRED", scope_problem)
     quick = quick_checks(worktree, module, test, check)
     handback["verification"] = [quick]
     handback["changed_paths"] = [module]
@@ -1836,7 +1846,7 @@ def execute_checkpoint_continuation(packet: dict[str, Any], continuation: dict[s
         if (total.returncode or delta.returncode or set(total.stdout.splitlines()) != set(paths)
                 or set(delta.stdout.splitlines()) != {module} or (ws / test).read_bytes() != oracle):
             return "CHECKPOINT_CONTINUATION_ORACLE_OR_SCOPE_CHANGED"
-        return gates(ws, original, list(paths))
+        return directed_scope_problem(ws, original, packet) or gates(ws, original, list(paths))
 
     if not quick.get("ok"):
         checkpoint = commit_failed_slice_tests(packet, worktree, base, module, test, quick, handback, finish,
@@ -2181,6 +2191,15 @@ def execute_directed_slice(packet: dict[str, Any], plan: dict[str, Any], worktre
         )
         if not (plan.get("evidence_retry") is True and is_test_assertion):
             return finish("FAIL", "SLICE_TESTS_FAILED")
+        def preserve_failed_direction() -> dict:
+            from project_orchestrator.iron_god_checkpoint_evidence import directed_scope_problem
+            if directed_scope_problem(worktree, base, packet):
+                return finish("REVIEW_REQUIRED", "DIRECTED_CHECKPOINT_UNIT_SCOPE_CHANGED")
+            checkpoint = commit_failed_slice_tests(packet, worktree, base, module, test, quick, handback, finish,
+                expected_oracle=plan["test_source"], summary="SLICE_TESTS_FAILED", check=check,
+                gates=lambda ws, sha, paths: directed_scope_problem(ws, sha, packet) or gates(ws, sha, paths),
+                rerun=lambda: tests(worktree, module, test, check))
+            return checkpoint if checkpoint is not None else finish("FAIL", "SLICE_TESTS_FAILED")
         if not authority():
             return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_BEFORE_LOCAL_REPAIR")
         check()
@@ -2203,6 +2222,8 @@ def execute_directed_slice(packet: dict[str, Any], plan: dict[str, Any], worktre
         if not authority():
             return finish("ENVIRONMENT_FAILURE", "EXECUTION_AUTHORITY_REVOKED_DURING_LOCAL_REPAIR")
         if revised_text.strip() == text.strip():
+            if packet.get("early_test_checkpoints") is True and packet.get("development_slot"):
+                return preserve_failed_direction()
             return finish("FAIL", "LOCAL_REPAIR_REPEATED_IDENTICAL_REPLY")
         try:
             repaired = de.apply_reply(original, revised_text, plan["targets"], add=plan["add"])
@@ -2210,6 +2231,8 @@ def execute_directed_slice(packet: dict[str, Any], plan: dict[str, Any], worktre
             handback["directed"]["evidence_retry"]["apply_error"] = str(exc)[:300]
             return finish("FAIL", f"LOCAL_REPAIR_REPLY_REJECTED: {str(exc)[:300]}")
         if repaired == edited:
+            if packet.get("early_test_checkpoints") is True and packet.get("development_slot"):
+                return preserve_failed_direction()
             return finish("FAIL", "LOCAL_REPAIR_REPEATED_IDENTICAL_CHANGE")
         (worktree / module).write_text(repaired, encoding="utf-8")
         changed = changed_paths(worktree)
@@ -2222,7 +2245,7 @@ def execute_directed_slice(packet: dict[str, Any], plan: dict[str, Any], worktre
             handback["directed"]["evidence_retry"]["test_failure"] = failing_assertions(
                 str(quick.get("output_tail") or "")
             )[:3000]
-            return finish("FAIL", "SLICE_TESTS_FAILED")
+            return preserve_failed_direction()
     # (the repository's formatter may reflow the approved tests during the lint check; the model never writes files)
     return commit_and_verify(packet, worktree, base, changed, [module, test],
                              f"iron-god: change {', '.join(plan['targets'])} in {module} ({packet['packet_id']})",

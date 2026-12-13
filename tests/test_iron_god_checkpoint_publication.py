@@ -250,3 +250,37 @@ def test_early_checkpoint_description_does_not_claim_native_preflight_ran(world)
     assert publish(open_draft=create)["is_draft"]
     assert "Targeted slice tests failed; native preflight not run." in bodies[0]
     assert "Native preflight failed." not in bodies[0]
+
+
+@pytest.mark.parametrize("mode", ["scoped", "outside", "cancelled", "stale", "no_annotation", "racing", "other_app", "pending"])
+def test_scoped_ci_failure_only_exact_actions_annotations(world, monkeypatch, mode):
+    import json
+    state, _, publish = world
+    pr = publish()
+    rollup = [{"name": "tests", "status": "COMPLETED", "conclusion": "FAILURE"}]
+    if mode == "cancelled":
+        rollup[0]["conclusion"] = "CANCELLED"
+    if mode == "pending":
+        rollup.append({"name": "preflight", "status": "IN_PROGRESS", "conclusion": ""})
+    row = {**state["prs"][0], "statusCheckRollup": rollup}
+    run = {"id": 7, "name": "tests", "head_sha": BASE if mode == "stale" else HEAD, "status": "completed",
+           "conclusion": "failure", "app": {"slug": "other" if mode == "other_app" else "github-actions"},
+           "output": {"annotations_count": 0 if mode == "no_annotation" else 1}}
+    ann = [{"path": "engineering/preflight.py" if mode == "outside" else "pkg/module.py",
+            "annotation_level": "failure", "start_line": 2, "message": "assertion failed"}]
+    reads = []
+    def api(*args):
+        if "view" in args:
+            return json.dumps(row)
+        if "commits/" in args[-1]:
+            reads.append(1)
+            return json.dumps({"total_count": 1, "check_runs": [{**run, "id": 8 if mode == "racing" and len(reads) > 1 else 7}]})
+        assert "check-runs/7/annotations" in args[-1]
+        return json.dumps(ann)
+    monkeypatch.setattr(cp, "_run", api)
+    result = cp.scoped_ci_failure(REPO, PID, pr, paths={"pkg/module.py", "tests/test_module.py"})
+    if mode == "scoped":
+        assert result == {"head_sha": HEAD, "pr_number": pr["number"], "findings": [
+            {"check": "tests", "run_id": 7, "path": "pkg/module.py", "line": 2, "message": "assertion failed"}]}
+    else:
+        assert result is None
