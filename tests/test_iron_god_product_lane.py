@@ -3625,12 +3625,13 @@ def test_mve_harvests_godot_even_when_target_spent_and_dispatch_disabled(env, mo
     lane.root.mkdir(parents=True, exist_ok=True)
     backlog_mod.record_item(lane.root, target["item_id"], packet_id="old", outcome="FAIL: old")
     calls = []
-    monkeypatch.setattr(pl, "harvest_godot_jobs", lambda current, pool: calls.append((current.root, pool)))
+    monkeypatch.setattr(pl, "harvest_godot_jobs", lambda current, pool, *, release_sha=None: calls.append((current.root, pool, release_sha)))
     runner = Runner()
     result = step(env, runner, allow=False)
     assert result["status"] == "WAITING_FOR_COMMISSIONING_LANE"
     assert len(calls) == 1 and calls[0][0] == lane.root
     assert calls[0][1] is env.pool
+    assert isinstance(calls[0][2], str) and len(calls[0][2]) == 40
     assert runner.spawned == 0
 
 @pytest.mark.parametrize("module,test,allowed,expected", [

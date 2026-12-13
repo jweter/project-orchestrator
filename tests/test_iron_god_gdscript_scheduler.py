@@ -74,13 +74,13 @@ def test_dispatch_requires_one_exclusive_lease_and_binds_exact_request(tmp_path,
         return {"pid": 456, "host": "host", "process_start_fingerprint": "f123"}
     out = gd.advance(
         tmp_path, req, base=BASE, clone=tmp_path, may_start=False, reserve=reserve,
-        release=released.append, spawn=spawn, alive=lambda _: False,
+        release=released.append, spawn=spawn, liveness=lambda _: "DEAD",
     )
     assert out["status"] == "WAITING_FOR_OTHER_LOCAL_WORK"
     assert leased == []
     out = gd.advance(
         tmp_path, req, base=BASE, clone=tmp_path, may_start=True, reserve=reserve,
-        release=released.append, spawn=spawn, alive=lambda _: True,
+        release=released.append, spawn=spawn, liveness=lambda _: "ALIVE",
     )
     assert out["status"] == "STARTED"
     assert len(launched) == 1 and leased == ["lease-1"]
@@ -90,7 +90,7 @@ def test_dispatch_requires_one_exclusive_lease_and_binds_exact_request(tmp_path,
     # Restart may observe the same worker, but never launches another.
     out = gd.advance(
         tmp_path, req, base=BASE, clone=tmp_path, may_start=True, reserve=reserve,
-        release=released.append, spawn=spawn, alive=lambda _: True,
+        release=released.append, spawn=spawn, liveness=lambda _: "ALIVE",
     )
     assert out["status"] == "RUNNING" and len(launched) == 1
     result_file = Path(gd.read_job(tmp_path, req)["result_path"])
@@ -100,13 +100,13 @@ def test_dispatch_requires_one_exclusive_lease_and_binds_exact_request(tmp_path,
     })
     out = gd.advance(
         tmp_path, req, base=BASE, clone=tmp_path, may_start=False, reserve=reserve,
-        release=released.append, spawn=spawn, alive=lambda _: False,
+        release=released.append, spawn=spawn, liveness=lambda _: "DEAD",
     )
     assert out["status"] == "BUILT" and released == ["lease-1"]
     assert gd.read_job(tmp_path, req)["attempts"] == 1
     assert gd.advance(
         tmp_path, req, base=BASE, clone=tmp_path, may_start=True, reserve=reserve,
-        release=released.append, spawn=spawn, alive=lambda _: False,
+        release=released.append, spawn=spawn, liveness=lambda _: "DEAD",
     )["status"] == "BUILT"
     assert len(launched) == 1
 
@@ -119,7 +119,7 @@ def test_unconfirmed_launch_preserves_lease_for_reconciliation(tmp_path, monkeyp
     out = gd.advance(
         tmp_path, req, base=BASE, clone=tmp_path, may_start=True,
         reserve=lambda: "lease-1", release=released.append,
-        spawn=lambda *_: {"pid": 455}, alive=lambda _: False,
+        spawn=lambda *_: {"pid": 455}, liveness=lambda _: "DEAD",
     )
     assert out["status"] == "NEEDS_RECONCILIATION"
     assert released == [] and gd.in_progress(tmp_path)
@@ -127,7 +127,7 @@ def test_unconfirmed_launch_preserves_lease_for_reconciliation(tmp_path, monkeyp
         tmp_path, req, base=BASE, clone=tmp_path, may_start=True,
         reserve=lambda: "lease-2", release=released.append,
         spawn=lambda *_: pytest.fail("never launch while unresolved"),
-        alive=lambda _: False,
+        liveness=lambda _: "DEAD",
     )["status"] == "NEEDS_RECONCILIATION"
 
 
@@ -190,7 +190,7 @@ def test_product_rotation_calls_godot_scheduler_and_harvest(monkeypatch):
     src = inspect.getsource(product.refill_from_roadmaps)
     assert "harvest_existing_planning_jobs(lane" in src
     harvest = inspect.getsource(product.harvest_existing_planning_jobs)
-    assert "harvest_godot_jobs(lane, lease_pool)" in harvest
+    assert "harvest_godot_jobs(lane, lease_pool, release_sha=release[1])" in harvest
     assert "build_godot_requests(lane, name, report, clone, head, release, lease_pool)" in src
     assert "build_native_requests(lane, name, report, clone, head, release)" in src
 
@@ -328,7 +328,7 @@ def test_failed_godot_job_has_one_capped_retry_and_keeps_attempt_evidence(
     for index in (1, 2):
         first = gd.advance(tmp_path, req, base=BASE, clone=tmp_path,
                            may_start=True, reserve=lambda: "lease-"+str(index),
-                           release=releases.append, spawn=spawn, alive=lambda _: False)
+                           release=releases.append, spawn=spawn, liveness=lambda _: "DEAD")
         assert first["status"] == "STARTED"
         job = gd.read_job(tmp_path, req)
         assert job["attempts"] == index
@@ -338,7 +338,7 @@ def test_failed_godot_job_has_one_capped_retry_and_keeps_attempt_evidence(
         })
         failed = gd.advance(tmp_path, req, base=BASE, clone=tmp_path,
                             may_start=False, reserve=lambda: None,
-                            release=releases.append, spawn=spawn, alive=lambda _: False)
+                            release=releases.append, spawn=spawn, liveness=lambda _: "DEAD")
         assert failed["status"] == "FAILED"
     job = gd.read_job(tmp_path, req)
     assert job["attempts"] == gd.MAX_ATTEMPTS
@@ -347,7 +347,7 @@ def test_failed_godot_job_has_one_capped_retry_and_keeps_attempt_evidence(
     assert gd.advance(tmp_path, req, base=BASE, clone=tmp_path,
                       may_start=True, reserve=lambda: "should-not-spend",
                       release=releases.append, spawn=lambda *_: pytest.fail("third attempt forbidden"),
-                      alive=lambda _: False)["status"] == "ATTEMPTS_EXHAUSTED"
+                      liveness=lambda _: "DEAD")["status"] == "ATTEMPTS_EXHAUSTED"
     assert len(history) == 2
     assert releases == ["lease-1", "lease-2"]
 
@@ -371,7 +371,7 @@ def test_failed_independent_verification_can_retry_within_existing_budget(
                         reserve=lambda: "lease-2", release=lambda _: None,
                         spawn=lambda *_: launched.append(True) or {
                             "pid": 22, "host": "local", "process_start_fingerprint": "f2",
-                        }, alive=lambda _: False)
+                        }, liveness=lambda _: "DEAD")
     assert result["status"] == "STARTED"
     assert launched == [True]
     job = gd.read_job(tmp_path, req)
@@ -570,3 +570,266 @@ def test_godot_model_admission_denial_never_spawns_worker(tmp_path, monkeypatch)
     )
     assert len(outcomes) == 1
     assert outcomes[0]["status"] == "WAITING_FOR_MEMORY"
+
+
+@pytest.mark.parametrize("mode", ["dead", "unknown", "alive", "corrupt_result", "wrong_result", "crash_release", "crash_finalize"])
+def test_godot_interruption_releases_only_proven_dead_generation(tmp_path, monkeypatch, mode):
+    req = request()
+    monkeypatch.setattr(gd.builder, "validate", lambda *_: [])
+    monkeypatch.setattr(gd.builder, "toolchain_problems", lambda: [])
+    launches, released = [], []
+    worker = {"pid": 47, "host": "local", "process_start_fingerprint": "fingerprint"}
+    def spawn(*args):
+        launches.append(args)
+        return worker
+    def advance(*, may_start=False, release=released.append, lease="lease-1"):
+        return gd.advance(tmp_path, req, base=BASE, clone=tmp_path, may_start=may_start,
+                          reserve=lambda: lease, release=release, spawn=spawn,
+                          liveness=lambda _: {"unknown": "UNKNOWN", "alive": "ALIVE"}.get(mode, "DEAD"))
+    assert advance(may_start=True)["status"] == "STARTED"
+    path = gd.job_path(tmp_path, req)
+    result = Path(gd.read_job(tmp_path, req)["result_path"])
+    if mode == "corrupt_result":
+        result.write_text("{broken", encoding="utf-8")
+    if mode == "wrong_result":
+        atomic_json(result, {"request": "another-task", "base": BASE})
+    if mode in {"unknown", "alive", "corrupt_result", "wrong_result"}:
+        assert advance()["status"] in {"RUNNING", "NEEDS_RECONCILIATION"}
+        assert not released and gd.in_progress(tmp_path) and len(launches) == 1
+        return
+    if mode == "crash_release":
+        def crash(lease):
+            raise RuntimeError("crash before releasing lease")
+        with pytest.raises(RuntimeError, match="crash before"):
+            advance(release=crash)
+    elif mode == "crash_finalize":
+        original = gd.atomic_json
+        def crash(file, value):
+            if file == path and value.get("state") == "FAILED":
+                raise RuntimeError("crash after releasing lease")
+            return original(file, value)
+        with monkeypatch.context() as patch:
+            patch.setattr(gd, "atomic_json", crash)
+            with pytest.raises(RuntimeError, match="crash after"):
+                advance()
+    if mode.startswith("crash"):
+        assert gd.read_job(tmp_path, req)["state"] == "RELEASE_PENDING"
+        assert gd.in_progress(tmp_path) and len(gd.pending_jobs(tmp_path)) == 1
+    assert advance()["status"] == "FAILED"
+    job = gd.read_job(tmp_path, req)
+    assert job["interruption"] == {"worker": worker, "base": BASE, "liveness": "DEAD", "result_missing": True}
+    assert job["attempts"] == 1 and "result" not in job and not gd.in_progress(tmp_path)
+    assert job["released_lease_id"] == "lease-1"
+    assert released == (["lease-1", "lease-1"] if mode == "crash_finalize" else ["lease-1"])
+    assert advance(may_start=True, lease="lease-2")["status"] == "STARTED"
+    assert gd.read_job(tmp_path, req)["prior_results"][0]["interruption"] == job["interruption"]
+    assert advance()["status"] == "FAILED"
+    assert advance(may_start=True, lease="lease-3")["status"] == "ATTEMPTS_EXHAUSTED"
+    assert len(launches) == 2 and released[-1] == "lease-2"
+
+
+def test_godot_corrupt_job_is_not_new(tmp_path):
+    req = request()
+    path = gd.job_path(tmp_path, req)
+    path.parent.mkdir(parents=True)
+    path.write_text("{invalid", encoding="utf-8")
+    assert gd.read_job(tmp_path, req)["state"] == "NEEDS_RECONCILIATION"
+    assert gd.in_progress(tmp_path)
+
+
+@pytest.mark.parametrize("mode", ["valid", "oracle_changed", "wrong_head", "unrelated", "no_evidence", "wrong_branch", "waiting", "worker_green", "worker_repair", "worker_revoked"])
+def test_godot_preflight_checkpoint_is_pinned_and_reused(tmp_path, monkeypatch, mode):
+    import hashlib
+    import subprocess
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.com")
+    req = request()
+    spec = req["gdscript"]
+    module, oracle = repo / spec["module"], repo / spec["test_script"]
+    module.parent.mkdir(parents=True)
+    oracle.parent.mkdir(parents=True)
+    module.write_text("extends Node\nfunc value(): return 0\n")
+    oracle.write_text("extends SceneTree\nfunc _initialize(): quit(1)\n")
+    (repo / "game/project.godot").write_text("config_version=5\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    req["exact_head"] = base
+    git("update-ref", "refs/remotes/origin/main", base)
+    key = hashlib.sha256(req["id"].encode()).hexdigest()[:12]
+    branch = f"ig/godot-{key}-abcdef123456"
+    git("checkout", "-qb", branch)
+    module.write_text("extends Node\nfunc value(): return 2\n")
+    if mode == "oracle_changed":
+        oracle.write_text("extends SceneTree\nfunc _initialize(): quit(0)\n")
+    if mode == "unrelated":
+        (repo / "other.txt").write_text("outside scope")
+    git("add", ".")
+    git("commit", "-qm", "partial")
+    head = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    root = tmp_path / "state"
+    job = {"id": req["id"], "repository": REPO, "state": "FAILED", "attempts": 1, "request": req, "base": base,
+           "result": {"request": req["id"], "base": base, "branch": branch if mode != "wrong_branch" else "ig/godot-000000000000-abcdef123456",
+                      "head": head, "status": "FAILED", "reason": "CANONICAL_FULL_PREFLIGHT_NOT_GREEN",
+                      "preflight": {"ok": False, "head_sha": base if mode == "wrong_head" else head,
+                                    "detail": "NO_PREFLIGHT_EVIDENCE" if mode == "no_evidence" else f"exit 1, status FAILED, mode FULL, head {head[:12]}: fixture"}}}
+    atomic_json(gd.job_path(root, req), job)
+    monkeypatch.setattr(gd.builder, "toolchain_problems", lambda *_: [])
+    launched = []
+    def spawn(source, result, clone, exact):
+        launched.append(json.loads(source.read_text(encoding="utf-8")))
+        return {"pid": 7, "host": "fixture", "process_start_fingerprint": "start"}
+    def step(may_start=True):
+        return gd.advance(root, req, base=base, clone=repo, may_start=may_start, reserve=lambda: "lease", release=lambda _: None,
+                          spawn=spawn, liveness=lambda _: "DEAD", authorized=lambda: True)
+    assert step()["status"] == "STARTED"
+    if mode not in {"valid", "waiting", "worker_green", "worker_repair", "worker_revoked"}:
+        assert "_resume_checkpoint" not in launched[0]
+        return
+    resume = launched[0]["_resume_checkpoint"]
+    assert resume["head_sha"] == head and git("rev-parse", resume["ref"]) == head
+    assert gd.verify_resume(req, repo, resume)
+    assert not gd.verify_resume(req, repo, {**resume, "head_sha": base})
+    assert git("rev-parse", "HEAD") == base
+    if mode == "waiting":
+        result_file = Path(gd.read_job(root, req)["result_path"])
+        atomic_json(result_file, {"request": req["id"], "base": base, "status": "WAITING_FOR_MEMORY"})
+        assert step(False)["status"] == "WAITING"
+        assert gd.read_job(root, req)["attempts"] == 1
+        assert step()["status"] == "STARTED"
+        assert launched[-1]["_resume_checkpoint"] == resume
+
+    if mode.startswith("worker_"):
+        from scripts import iron_god_gdscript_author as author
+        _allow_test_calibration(monkeypatch, author)
+        permission = {"allowed": True}
+        monkeypatch.setattr(author, "evaluate_execution_authority", lambda **kw: SimpleNamespace(permitted=permission["allowed"]))
+        task_factory = author.gdscript.make_task
+        monkeypatch.setattr(author.gdscript, "make_task", lambda req, ws: task_factory(req, ws, which=lambda _: "godot"))
+        monkeypatch.setattr(author.bounded, "default_run", lambda *_: (0, "fixture Godot passed"))
+        checks = []
+        def preflight(ws, exact):
+            checks.append(exact)
+            assert author.git(ws, "rev-parse", "HEAD").stdout.strip() == exact
+            if mode == "worker_revoked":
+                permission["allowed"] = False
+            return {"ok": mode != "worker_repair" or len(checks) > 1, "head_sha": exact, "detail": "fixture"}
+        monkeypatch.setattr(author.common, "preflight_record", preflight)
+        prompts = []
+        def build(task, ask, **kw):
+            assert mode == "worker_repair"
+            assert task.context_files[0] == spec["module"]
+            assert "Previous full preflight diagnostic" in task.objective
+            target = task.workspace / spec["module"]
+            assert "return 2" in target.read_text()
+            prompts.append(task.objective)
+            target.write_text("extends Node\nfunc value(): return 3\n")
+            return {"status": author.bounded.SUCCESS}
+        monkeypatch.setattr(author.bounded, "build_change", build)
+        result = author.run_once(req, repo, base, repo, base, model="qwen3.5:4b", state_root=root, resume=resume)
+        assert result["resumed_from"] == head
+        if mode == "worker_revoked":
+            assert result["status"] == "BLOCKED" and not prompts
+            return
+        assert result["status"] == "BUILT_AND_VERIFIED", result
+        assert gd.checkpoint_scope(req, repo, base, result["head"])
+        assert (result["head"] == head) == (mode == "worker_green")
+        assert len(prompts) == (1 if mode == "worker_repair" else 0)
+        assert git("rev-parse", "HEAD") == base
+
+
+@pytest.mark.parametrize("mode", ["dirty", "staged", "committed", "outside", "oracle", "denied", "unknown", "replay", "exhausted", "snapshot_error"])
+def test_interrupted_godot_attempt_snapshots_only_reserved_worktree(tmp_path, monkeypatch, mode):
+    import subprocess
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    def git(folder, *args):
+        return subprocess.check_output(["git", "-C", str(folder), *args], text=True).strip()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "fixture@example.com")
+    req = request()
+    module, oracle = (req["gdscript"][k] for k in ("module", "test_script"))
+    for path, data in ((module, "extends Node\nfunc value(): return 0\n"),
+                       (oracle, "extends SceneTree\nfunc _initialize(): quit(1)\n"),
+                       ("game/project.godot", "config_version=5\n")):
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(data)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "base")
+    base = git(repo, "rev-parse", "HEAD")
+    req["exact_head"] = base
+    state = tmp_path / "state"
+    launched = []
+    worker = {"pid": 8, "host": "fixture", "process_start_fingerprint": "start"}
+    monkeypatch.setattr(gd.builder, "toolchain_problems", lambda *_: [])
+    def step(may_start=True):
+        return gd.advance(state, req, base=base, clone=repo, may_start=may_start, reserve=lambda: "lease",
+            release=lambda _: None, spawn=lambda p, *_: launched.append(json.loads(p.read_text())) or worker,
+            liveness=lambda _: "UNKNOWN" if mode == "unknown" else "DEAD", authorized=lambda: mode != "denied")
+    assert step()["status"] == "STARTED"
+    job = gd.read_job(state, req)
+    token = launched[0]["_attempt_token"]
+    assert job["attempt_token"] == token and job["attempt_start"] == base
+    branch = gd.attempt_branch(req, token)
+    tree = repo.parent / "godot-lane" / branch.replace("/", "-")
+    git(repo, "worktree", "add", "-b", branch, str(tree), base)
+    (tree / module).write_text("extends Node\nfunc value(): return 2\n")
+    if mode in {"staged", "committed"}:
+        git(tree, "add", "--", module)
+    if mode == "committed":
+        git(tree, "commit", "-qm", "partial")
+    if mode == "outside":
+        (tree / "unrelated.txt").write_text("outside")
+    if mode == "oracle":
+        (tree / oracle).write_text("extends SceneTree\nfunc _initialize(): quit(0)\n")
+    prior = (git(tree, "rev-parse", "HEAD"), git(tree, "status", "--porcelain"),
+             git(tree, "write-tree"), (tree / module).read_bytes())
+    if mode == "unknown":
+        assert step(False)["status"] == "RUNNING" and len(launched) == 1
+        return
+    if mode == "exhausted":
+        job["attempts"] = gd.MAX_ATTEMPTS
+        atomic_json(gd.job_path(state, req), job)
+    if mode == "snapshot_error":
+        with monkeypatch.context() as patch:
+            def unavailable(*args, **kw):
+                raise OSError("fixture snapshot unavailable")
+            patch.setattr(gd, "interrupted_checkpoint", unavailable)
+            failed = step(False)
+            assert failed["status"] == "FAILED" and failed["reason"].startswith("CHECKPOINT_PRESERVATION_DEFERRED")
+            assert not gd.in_progress(state)
+    else:
+        assert step(False)["status"] == "FAILED"
+    if mode in {"dirty", "staged", "committed", "exhausted", "replay"}:
+        saved = gd.read_job(state, req)["preserved_checkpoint"]
+        assert saved["attempt_token"] == token and gd.verify_resume(req, repo, saved["checkpoint"])
+    if mode == "exhausted":
+        assert step()["status"] == "ATTEMPTS_EXHAUSTED" and len(launched) == 1
+        assert git(repo, "rev-parse", saved["checkpoint"]["ref"]) == saved["checkpoint"]["head_sha"]
+        return
+    if mode == "replay":
+        failed = gd.read_job(state, req)
+        first = gd.interrupted_checkpoint(req, repo, failed, fence=lambda: True)
+        assert first and gd.interrupted_checkpoint(req, repo, failed, fence=lambda: True) == first
+    assert step()["status"] == "STARTED"
+    assert (git(tree, "rev-parse", "HEAD"), git(tree, "status", "--porcelain"),
+            git(tree, "write-tree"), (tree / module).read_bytes()) == prior
+    assert launched[-1]["_attempt_token"] != token
+    if mode in {"outside", "oracle", "denied"}:
+        assert "_resume_checkpoint" not in launched[-1]
+        return
+    resume = launched[-1]["_resume_checkpoint"]
+    assert resume["failure_stage"] == "INTERRUPTED" and gd.verify_resume(req, repo, resume)
+    assert git(repo, "show", f"{resume['head_sha']}:{module}").endswith("return 2")
+    assert git(repo, "rev-parse", resume["ref"]) == resume["head_sha"]
+    assert git(repo, "rev-parse", "HEAD") == base
+    assert gd.read_job(state, req)["attempts"] == 2
+    if mode == "replay":
+        assert resume == first

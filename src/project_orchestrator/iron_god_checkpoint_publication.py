@@ -143,13 +143,12 @@ def publish_checkpoint(clone: Path, checkpoint: dict[str, Any], *,
     pr = exact_draft(observe_prs(repo, branch), repo, branch, head)
     if pr is None:
         fence()
+        stage = checkpoint.get("failure_stage")
+        diagnostic = {"INTERRUPTED": "Worker exited before returning verification; tests and native preflight remain unverified.",
+                      "SLICE_TESTS": "Targeted slice tests failed; native preflight not run."}.get(stage, "Native preflight failed.")
         open_draft(repo, branch, f"Iron God incomplete checkpoint [{pid}]"[:120],
                    f"Incomplete implementation; not accepted or ready for merge.\n\nPacket: {pid}\n"
-                   f"Original base: {base}\nCheckpoint head: {head}\n"
-                   + ("Targeted slice tests failed; native preflight not run.\n\n"
-                      if checkpoint.get("failure_stage") == "SLICE_TESTS" else
-                      "Worker interrupted; targeted tests and native preflight unverified.\n\n"
-                      if checkpoint.get("failure_stage") == "INTERRUPTED" else "Native preflight failed.\n\n") +
+                   f"Original base: {base}\nCheckpoint head: {head}\n{diagnostic}\n\n"
                    "Remaining acceptance criteria:\n" + "\n".join(f"- {c}" for c in criteria))
         pr = exact_draft(observe_prs(repo, branch), repo, branch, head)
     if pr is None or observe_head(clone, branch) != head:
@@ -242,7 +241,10 @@ def other_pr_paths(repository: str, pid: str, pr: dict) -> list[str]:
     if not isinstance(rows, list) or len(rows) >= 100 or any(not isinstance(r, dict) for r in rows):
         raise CheckpointPublicationError("CHECKPOINT_OPEN_PR_SCOPE_UNVERIFIED")
     own = [r for r in rows if r.get("number") == pr.get("number")]
-    if exact_draft(own, repository, branch_name(pid), pr["head_sha"]) != pr:
+    expected_draft = pr.get("is_draft")
+    if (type(expected_draft) is not bool or len(own) != 1 or own[0].get("isDraft") is not expected_draft
+            or exact_draft([{**own[0], "isDraft": True}], repository, branch_name(pid), pr["head_sha"])
+            != {**pr, "is_draft": True}):
         raise CheckpointPublicationError("CHECKPOINT_PR_IDENTITY_CHANGED")
     held = set()
     for r in rows:

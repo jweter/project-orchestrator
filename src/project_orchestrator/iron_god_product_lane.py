@@ -52,6 +52,7 @@ from . import iron_god_capable_builder as capable_builder
 from . import iron_god_capable_admission as capable_admission
 from . import iron_god_cpp_lane as cpp_lane
 from . import iron_god_gdscript_lane as gdscript_lane
+from . import iron_god_godot_draft as godot_draft
 from . import iron_god_dev_mode as dev_mode
 from . import iron_god_execution_status as execution_status
 from . import iron_god_model_routing as model_routing
@@ -2563,7 +2564,10 @@ def advance_product_lane(
                          if config.get("capable_builder_transport") == "engine" else capable_builder.ROUTINE_TRANSPORT,
                          "model": config.get("capable_builder_model")},
                 record_progress=config.get("roadmap_progress", True) is True, release=(release_repo, release_sha),
-                draft_locally=config.get("local_draft_author", True) is True, lease_pool=pool)
+                draft_locally=config.get("local_draft_author", True) is True, lease_pool=pool,
+                godot_checkpoint_workflows=config.get("godot_checkpoint_workflows")
+                if config.get("checkpoint_publication") is True and config.get("checkpoint_continuation") is True
+                and isinstance(config.get("godot_checkpoint_workflows"), dict) else None)
         approved, replay_vetoed_ids = microtask_progress.filter_replay_conflicted_items(
             lane.root, approved, state,
         )
@@ -3435,7 +3439,7 @@ def godot_job_outcome(lane: ProductLane, request: dict[str, Any], outcome: dict[
     )
 
 
-def harvest_godot_jobs(lane: ProductLane, lease_pool: Any) -> None:
+def harvest_godot_jobs(lane: ProductLane, lease_pool: Any, *, release_sha: str | None = None) -> None:
     """Harvest on *every* pass, even when the roadmap's 10-minute refill is not due."""
     if lease_pool is None:
         return
@@ -3448,9 +3452,14 @@ def harvest_godot_jobs(lane: ProductLane, lease_pool: Any) -> None:
             result = gdscript_lane.advance(
                 lane.root, request, base=str(job["base"]), clone=lane.clone(request["repository"]),
                 may_start=False, reserve=lambda: None, release=release, spawn=lambda *_args: None,
-                alive=worker_alive,
+                liveness=worker_liveness,
+                authorized=lambda: release_sha is not None and owner_controller.evaluate(
+                    owner_controller.control_root(lane.state_root), release_sha=release_sha).permitted is True,
             )
-            if result["status"] == "BUILT":
+            if result["status"] == "BUILT" and gdscript_lane.read_job(lane.root, request).get("draft_checkpoint"):
+                # Remote draft completion needs a fresh admitted graph request.
+                result = {"status": "WAITING_FOR_DRAFT_ADMISSION"}
+            elif result["status"] == "BUILT":
                 result = gdscript_lane.finalize(
                     lane.root, request,
                     save_report=lambda verifier, data: atomic_json(
@@ -3495,13 +3504,69 @@ def _add_godot_publication(lane: ProductLane, verifier: str, item: dict[str, Any
         atomic_json(packet_file, packet)
     records = lane.publications()["items"]
     if verifier in records and records[verifier] != item:
-        raise RuntimeError("GODOT_PUBLICATION_RECORD_CONFLICT")
+        # Recovery after common delivery has already advanced a registered draft.
+        old = records[verifier]
+        keys = ("repository", "branch", "head_sha", "base_sha", "verified_by", "source_request_id", "pr", "published_at")
+        if (item.get("checkpoint_completion_verified") is not True or old.get("checkpoint_completion_verified") is not True
+                or any(old.get(k) != item.get(k) for k in keys)):
+            raise RuntimeError("GODOT_PUBLICATION_RECORD_CONFLICT")
     records.setdefault(verifier, item)
     _save_publications(lane, records)
 
 
+def godot_draft_context(lane: ProductLane, current: dict, clone: Path, release: tuple[Path, str],
+                        workflow_trees: dict[str, str]) -> dict[str, Callable]:
+    """Bind opt-in draft mutation to the exact reviewed target workflow tree.
+
+    A fresh remote main observation proves the compiled graph is still current.
+    This is a commissioning proof, not a new source of work authority.
+    """
+    repo, base = current["repository"], current["exact_head"]
+    release_repo, release_sha = release
+    transport = godot_draft.transport
+    scope = [current["gdscript"]["module"], current["gdscript"]["test_script"]]
+    if current.get("graph_path"):
+        scope.append(current["graph_path"])
+    pid = "godot-" + gdscript_lane.job_path(lane.root, current).stem
+    def authorized() -> bool:
+        return owner_controller.evaluate(owner_controller.control_root(lane.state_root), release_sha=release_sha).permitted is True
+    def current_request() -> dict | None:
+        transport.verify_origin(clone, repo)
+        if transport.remote_head(clone, "main") != base:
+            return None
+        return current
+    def protected(name: str) -> bool:
+        approved = workflow_trees.get(name)
+        if not isinstance(approved, str) or not re.fullmatch(r"[0-9a-f]{40}", approved) or name != repo:
+            return False
+        tree = _git(clone, "rev-parse", base + ":.github/workflows")
+        return (tree.returncode == 0 and tree.stdout.strip() == approved and checkpoints.protection_ready(release_repo)
+                and current_request() is not None)
+    def foreign_paths(pr: dict | None) -> list[str]:
+        if not checkpoints._no_overlap(lane, {"packet_id": pid, "repository": repo, "reserved_paths": scope}):
+            return scope  # fail closed on overlapping active or orphaned local claims
+        if pr is not None:
+            paths = transport.other_pr_paths(repo, pid, pr)
+        else:
+            rows = json.loads(transport._run("gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", "100",
+                                             "--json", "files,changedFiles"))
+            if not isinstance(rows, list) or len(rows) >= 100:
+                raise ValueError("GODOT_OPEN_PR_SCOPE_UNVERIFIED")
+            paths = []
+            for row in rows:
+                files = row.get("files") if isinstance(row, dict) else None
+                if (not isinstance(files, list) or type(row.get("changedFiles")) is not int or len(files) != row["changedFiles"]
+                        or any(not isinstance(f, dict) or not isinstance(f.get("path"), str) or not f["path"] for f in files)):
+                    raise ValueError("GODOT_OPEN_PR_SCOPE_UNVERIFIED")
+                paths.extend(f["path"] for f in files)
+        return sorted(set(paths) | set(checkpoints.checkpoint_owned_paths(lane, lambda _: [], repo)))
+    return {"authorized": authorized, "current_request": current_request, "protection_ready": protected,
+            "foreign_paths": foreign_paths}
+
+
 def build_godot_requests(lane: ProductLane, name: str, report: dict[str, Any], clone: Path, head: str,
-                         release: tuple[Path, str] | None, lease_pool: Any) -> None:
+                         release: tuple[Path, str] | None, lease_pool: Any,
+                         *, checkpoint_workflows: dict[str, str] | None = None) -> None:
     """Start at most one declared, local, owner-authorized Godot request."""
     if release is None or lease_pool is None:
         return
@@ -3511,13 +3576,52 @@ def build_godot_requests(lane: ProductLane, name: str, report: dict[str, Any], c
     )
     if owner.permitted is not True:
         return
+    checkpoint_workflows = checkpoint_workflows if name in (checkpoint_workflows or {}) else None
     candidates = [r for r in report.get("local_requests", [])
-                  if gdscript_lane.eligible(r, repository=name, base=head)]
+                  if gdscript_lane.eligible(r, repository=name, base=head)
+                  or (checkpoint_workflows and gdscript_lane.eligible({**r, "reserved_conflicts": []}, repository=name, base=head)
+                      and gdscript_lane.read_job(lane.root, r).get("draft_checkpoint"))]
     if not candidates:
         return
     reserve, give_back = runtime_lease(lease_pool)
     for request in candidates:
         try:
+            current = request
+            job = gdscript_lane.read_job(lane.root, request)
+            journal = job.get("draft_checkpoint")
+            start_fence = None
+            if journal or (checkpoint_workflows and job.get("preserved_checkpoint")):
+                if not checkpoint_workflows:
+                    godot_job_outcome(lane, request, {"status": "WAITING_FOR_CHECKPOINT_COMMISSIONING"})
+                    continue
+                context = godot_draft_context(lane, current, clone, release, checkpoint_workflows)
+                original = job.get("request")
+                if not godot_draft._same_request(original, current):
+                    raise ValueError("GODOT_DRAFT_REQUEST_CHANGED")
+                if job.get("state") == "BUILT":
+                    if journal.get("state") not in {"COMPLETED_DRAFT", "READY_INTENT"}:
+                        godot_draft.stage_completed(lane.root, original, clone, **context,
+                            save_report=lambda pid, data: atomic_json(lane.reports / f"{pid}-verification.json", data))
+                    result = godot_draft.handoff_completed(lane.root, original, clone, **context,
+                        read_report=lambda pid: lane._json(lane.reports / f"{pid}-verification.json", {}),
+                        register=lambda pid, item: _add_godot_publication(lane, pid, item, original))
+                    godot_job_outcome(lane, original, result)
+                    continue
+                if job.get("state") == "FAILED" and job.get("preserved_checkpoint"):
+                    godot_draft.advance(lane.root, original, clone, **context)
+                if job.get("state") not in {"FAILED", "WAITING"}:
+                    continue
+                def adopt() -> dict | None:
+                    latest = context["current_request"]()
+                    if latest is None:
+                        return None
+                    return godot_draft.adoption(lane.root, latest, clone, authorized=context["authorized"],
+                        protection_ready=context["protection_ready"], foreign_paths=context["foreign_paths"])
+                if adopt() != original:
+                    godot_job_outcome(lane, current, {"status": "WAITING_FOR_CHECKPOINT_ADOPTION"})
+                    continue
+                request = original
+                start_fence = lambda: adopt() == original
             # Use the same measured per-model memory/capability routing as
             # the main Product lane, not Ollama's unrelated default 7B model.
             selected = model_routing.route(
@@ -3543,9 +3647,14 @@ def build_godot_requests(lane: ProductLane, name: str, report: dict[str, Any], c
                     release_repo, release_sha, request_file, result_file, source, exact_head,
                     lane.reports / f"godot-{result_file.stem}.log",
                     model=selected.model, state_root=lane.state_root),
-                alive=worker_alive,
+                liveness=worker_liveness,
+                authorized=lambda: owner_controller.evaluate(
+                    owner_controller.control_root(lane.state_root), release_sha=release_sha).permitted is True,
+                start_fence=start_fence,
             )
-            if result["status"] == "BUILT":
+            if result["status"] == "BUILT" and gdscript_lane.read_job(lane.root, request).get("draft_checkpoint"):
+                result = {"status": "WAITING_FOR_DRAFT_ADMISSION"}
+            elif result["status"] == "BUILT":
                 result = gdscript_lane.finalize(
                     lane.root, request,
                     save_report=lambda verifier, data: atomic_json(
@@ -3700,7 +3809,7 @@ def harvest_existing_planning_jobs(lane: ProductLane, *, release: tuple[Path, st
                                    reconcile_capable: bool) -> None:
     """Observe existing jobs and settle their exact leases without starting new work."""
     if release is not None:
-        harvest_godot_jobs(lane, lease_pool)
+        harvest_godot_jobs(lane, lease_pool, release_sha=release[1])
     for failure in roadmap_progress.harvest(lane.workspaces / "progress", release=runtime_lease(lease_pool)[1]
                                             if lease_pool is not None else None):
         # every turn, before any repository is synced: a finished or hung preflight must not hold the lease and the
@@ -3756,7 +3865,7 @@ def refill_from_roadmaps(lane: ProductLane, repos: list[str], busy: set[str], st
                          owned_paths: Callable[[str], list[str]],
                          capable: dict[str, Any] | None = None, record_progress: bool = False,
                          release: tuple[Path, str] | None = None, draft_locally: bool = False,
-                         lease_pool: Any = None) -> list[dict[str, Any]]:
+                         lease_pool: Any = None, godot_checkpoint_workflows: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Backlog plus runtime-admitted roadmap items; a repository with no dispatchable item gets one planning pass.
 
     Owner delegation 2026-11-01 (issue #594): the owner-approved roadmap authorizes development, so an
@@ -3810,7 +3919,11 @@ def refill_from_roadmaps(lane: ProductLane, repos: list[str], busy: set[str], st
         hand_to_capable_builder(lane, name, report, capable, hold_for_local=draft_locally and release is not None,
                                 queue=capable_queue, clone=clone)
         build_native_requests(lane, name, report, clone, head, release)
-        build_godot_requests(lane, name, report, clone, head, release, lease_pool)
+        if godot_checkpoint_workflows:
+            build_godot_requests(lane, name, report, clone, head, release, lease_pool,
+                                 checkpoint_workflows=godot_checkpoint_workflows)
+        else:
+            build_godot_requests(lane, name, report, clone, head, release, lease_pool)
         if draft_locally:
             draft_with_local_builder(lane, name, report, clone, head, release, lease_pool)
             planning_later.append((name, report, clone, head))
