@@ -1632,7 +1632,8 @@ def harvest(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], activ
         head = handback["head_sha"]
         current = transition_packet(current, packet_id, state="PREFLIGHT_UNVERIFIED", exact_head_sha=head,
                                     evidence_ref=f"local://iron-god-products/{packet_id}/handback")
-        passed, checks = supervisor_recheck(lane, packet, head, gates)
+        passed, checks = (checkpoints.recheck_continuation(lane, packet, head, gates)
+                          if packet.get("continuation") else supervisor_recheck(lane, packet, head, gates))
         if active.get("development_slot") is True:
             exact = slot_path is not None and head == active.get("verification_head")
             evidence = handback.get("verification") or []
@@ -1666,7 +1667,9 @@ def harvest(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], activ
                 _git(lane.clone(repo), "update-ref", ref, head)
             current = accept_locally(current, packet_id, accepted_ref=ref, accepted_sha=head,
                                      evidence_ref=f"local://iron-god-products/{packet_id}/verification")
-        if passed and packet.get("repair"):
+        if passed and packet.get("continuation"):
+            outcome["status"] = "ACCEPTED_LOCAL"
+        elif passed and packet.get("repair"):
             # The repaired head replaces the pull request's verified head; its findings are now repaired.
             items = lane.publications()["items"]
             pub = items[packet["repair"]["publication"]]
@@ -1707,7 +1710,10 @@ def harvest(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], activ
     else:
         outcome["status"] = current["packets"][packet_id]["state"]
     checkpoint = None
-    if slot_path is not None and authority_check is not None and handback["status"] == "FAIL":
+    if packet.get("continuation"):
+        checkpoints.stage_resume(lane, packet, active, handback, accepted=outcome["status"] == "ACCEPTED_LOCAL",
+                                 gates=gates, authority_check=authority_check, slot_path=slot_path)
+    elif slot_path is not None and authority_check is not None and handback["status"] == "FAIL":
         checkpoint = preserve_incomplete_checkpoint(lane, packet, active, handback, gates, authority_check)
         if checkpoint is not None:
             outcome["checkpoint"] = {"head_sha": checkpoint["head_sha"], "ref": checkpoint["ref"],
@@ -1817,6 +1823,11 @@ def reconcile_verification_slots(lane: ProductLane, release_repo: Path, pool: Ru
                     backlog.record_item(lane.root, row["task_id"], packet_id=row["packet_id"],
                                         outcome="ENVIRONMENT_FAILURE: EXECUTION_AUTHORITY_REVOKED")
                 path.unlink()
+                continue
+            if record and checkpoints.recover_resume(lane, row, record):
+                path.unlink()
+                (lane.root / "verification-ready" / (row["packet_id"] + ".json")).unlink(missing_ok=True)
+                results.append({"status": "CHECKPOINT_RESUME_RECOVERED", "packet_id": row["packet_id"]})
                 continue
             if record and _recover_checkpoint_release(lane, row, record):
                 path.unlink()
@@ -1974,6 +1985,8 @@ def advance_product_lane(
         return _report(lane, recovery)
     checkpoint_events = checkpoints.advance(lane, release_repo, config, authority_check=authority_check,
                                             owned_paths=owned_paths) if not draining else []
+    if not draining:
+        checkpoint_events += checkpoints.advance_resumes(lane, release_repo, config, authority_check=authority_check)
     original_owned_paths = owned_paths
     def owned_paths(repo: str) -> list[str]:
         return checkpoints.checkpoint_owned_paths(lane, original_owned_paths, repo)
@@ -2074,6 +2087,50 @@ def advance_product_lane(
         if refused:
             return _report(lane, {"status": "WAITING_FOR_CALIBRATION", "reason": refused})
     publications = lane.publications()["items"]
+    if mve is None and config.get("checkpoint_continuation") is True:
+        for checkpoint_id in sorted(publications):
+            try:
+                selected = checkpoints.adoption(lane, release_repo, config, checkpoint_id,
+                    ceiling=ceiling, authority_check=authority_check)
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.TimeoutExpired) as exc:
+                working_memory.record(lane.state_root, publications[checkpoint_id]["repository"], "CHECKPOINT_ADOPTION_DEFERRED",
+                                      detail=f"{type(exc).__name__}: {str(exc)[:180]}")
+                continue
+            if selected is None:
+                continue
+            resume_item, context, foreign = selected
+            repo = resume_item["repository"]
+            route_decision = model_routing.route(resume_item["level"], measured or {}, free, after_pressure=pressure) if use_routing else None
+            if route_decision is not None and route_decision.model is None:
+                continue
+            proof = {"generation": getattr(owner_decision, "generation", None),
+                     "supervisor_instance_id": getattr(owner_decision, "supervisor_instance_id", None), "release_sha": release_sha}
+            if not slots.same_authority(authority_check(), proof) or not resources().get("admitted"):
+                continue
+            try:
+                lease = pool.acquire(WORKER_LEASE_RUNTIME, WORKER_LEASE_ID, owner_pid=os.getpid())
+            except RuntimeError:
+                break
+            def guard() -> bool:
+                try:
+                    return (slots.same_authority(authority_check(), proof) and
+                            checkpoints.adoption(lane, release_repo, config, checkpoint_id, ceiling=ceiling,
+                                                 authority_check=authority_check) == selected)
+                except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.TimeoutExpired):
+                    return False  # a lost observation cannot start a stale worker or stop other repos
+            try:
+                result = dispatch(lane, release_repo, ledger, repo, release_sha=release_sha, spawn=spawn,
+                    sync=lambda _lane, _repo: (_lane.clone(_repo), context["head_sha"]),
+                    owned_paths=lambda _: foreign, lease_id=lease.lease_id, item=resume_item,
+                    model=route_decision.model if route_decision else None,
+                    route=route_decision.as_dict() if route_decision else None, expected_base=context["head_sha"],
+                    slot_proof=proof, authority_check=authority_check, continuation=context, continuation_guard=guard)
+            except BaseException:
+                release_failed_dispatch(lane, pool, lease.lease_id)
+                raise
+            if result["status"] in {"DISPATCHED", "WORKER_LAUNCH_UNCONFIRMED"}:
+                return result
+            pool.release(WORKER_LEASE_ID, lease.lease_id)
     stranded = [pid for pid, item in publications.items() if item["state"] == "REPAIRING"]
     for pid in stranded:  # no worker is active, so a REPAIRING publication lost its repair (e.g. a crash)
         item = publications[pid]
@@ -3421,7 +3478,8 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
              item: dict[str, Any] | None = None, model: str | None = None,
              route: dict[str, Any] | None = None, expected_base: str | None = None,
              slot_proof: dict | None = None, authority_check: Callable | None = None,
-             held_paths: set[str] | None = None) -> dict[str, Any]:
+             held_paths: set[str] | None = None, continuation: dict | None = None,
+             continuation_guard: Callable[[], bool] | None = None) -> dict[str, Any]:
     name = repo.split("/", 1)[-1]
     packet_id = allocate_product_packet_id(
         repo, occupied=ledger["packets"], packets=lane.packets,
@@ -3467,6 +3525,8 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
         _advance_cursor(lane, repo, packet_id)
         record_readiness(lane, repo, base, ready=False, reason="NO_PYTHON_PACKAGE")
         return _report(lane, {"status": "NOT_ELIGIBLE_NO_PYTHON_PACKAGE", "repository": repo})
+    if continuation is not None and (slot_proof is None or continuation_guard is None or not continuation_guard()):
+        return _report(lane, {"status": "CHECKPOINT_CONTINUATION_DEFERRED", "repository": repo})
     worktree = lane.worktrees / packet_id
     branch = f"iron-god/{name.lower()}/{packet_id.lower()}"
     added = _git(clone, "worktree", "add", "-b", branch, str(worktree), base)
@@ -3478,6 +3538,8 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
                                   roots=roots, avoid=avoid, memory_text=working_memory.excerpt(lane.state_root, repo),
                                   attempted=working_memory.attempted_functions(lane.state_root, repo),
                                   project=memory_project(release_repo, repo), item=item)
+    if continuation is not None:
+        packet["continuation"] = copy.deepcopy(continuation)
     if slot_proof is not None:
         packet["development_slot"] = {**slot_proof, "lease_id": lease_id, "reserved_paths": reserved_paths,
                                       "lane_root": str(lane.root.resolve())}
@@ -3496,6 +3558,8 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
             pass  # absent evidence must never block an otherwise permitted turn
     if slot_proof is not None and not slots.same_authority(authority_check(), slot_proof):
         return _report(lane, {"status": "WAITING_FOR_OWNER_AUTHORITY", "repository": repo})
+    if continuation is not None and not continuation_guard():
+        return _report(lane, {"status": "CHECKPOINT_CONTINUATION_DEFERRED", "repository": repo})
     updated = dispatch_canonical_slice(ledger, packet, transport="local_idle_worker")
     lane.save(updated, ledger)
     packet_path = lane.packets / f"{packet_id}.json"
@@ -3519,7 +3583,11 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
         reservation["milestone_context"] = copy.deepcopy(milestone)
     if slot_proof is not None:
         reservation.update(development_slot=True, reserved_paths=reserved_paths, slot_proof=slot_proof)
+    if continuation is not None:
+        reservation["continuation"] = copy.deepcopy(continuation)
     atomic_json(lane.active_path, reservation)
+    if continuation is not None:
+        checkpoints.reserve_resume(lane, continuation, packet_id)
     if slot_proof is not None and not slots.same_authority(authority_check(), slot_proof):
         lane.save(transition_packet(updated, packet_id, state="CANCELLED",
                                     evidence_ref="owner-controller:revoked-before-spawn"), updated)

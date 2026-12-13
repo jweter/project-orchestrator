@@ -228,3 +228,67 @@ def update_draft(clone: Path, repo: str, pid: str, pr: dict, head: str, *, candi
     if exact != {**pr, "head_sha": head} or observe_head(clone, branch) != head:
         raise CheckpointPublicationError("CHECKPOINT_PUBLICATION_UNCONFIRMED")
     return exact
+
+
+def other_pr_paths(repository: str, pid: str, pr: dict) -> list[str]:
+    """Exclude ONLY the exact owned draft, not every PR editing the same file."""
+    fields = PR_FIELDS + ",files,changedFiles"
+    rows = json.loads(_run("gh", "pr", "list", "--repo", repository, "--state", "open", "--limit", "100",
+                           "--json", fields))
+    if not isinstance(rows, list) or len(rows) >= 100 or any(not isinstance(r, dict) for r in rows):
+        raise CheckpointPublicationError("CHECKPOINT_OPEN_PR_SCOPE_UNVERIFIED")
+    own = [r for r in rows if r.get("number") == pr.get("number")]
+    if exact_draft(own, repository, branch_name(pid), pr["head_sha"]) != pr:
+        raise CheckpointPublicationError("CHECKPOINT_PR_IDENTITY_CHANGED")
+    held = set()
+    for r in rows:
+        if r.get("number") == pr["number"]:
+            continue
+        files = r.get("files")
+        count = r.get("changedFiles")
+        if (not isinstance(files, list) or type(count) is not int or len(files) != count
+                or any(not isinstance(f, dict) or not isinstance(f.get("path"), str) or not f["path"] for f in files)):
+            raise CheckpointPublicationError("CHECKPOINT_OPEN_PR_SCOPE_UNVERIFIED")
+        held.update(f["path"] for f in files)
+    return sorted(held)
+
+
+def ready_checkpoint(repository: str, pid: str, pr: dict, *, authorized: Callable[[], bool],
+                     current_claim: Callable[[], bool], ready_intent: bool) -> bool:
+    """Observe or promote the exact completed draft. The ordinary merge gate still applies."""
+    branch, number, head = branch_name(pid), pr["number"], pr["head_sha"]
+    def observe() -> dict:
+        row = json.loads(_run("gh", "pr", "view", str(number), "--repo", repository, "--json",
+                              PR_FIELDS + ",statusCheckRollup"))
+        if not isinstance(row, dict) or type(row.get("isDraft")) is not bool:
+            raise CheckpointPublicationError("CHECKPOINT_READY_OBSERVATION_INVALID")
+        # Validate identity independently of the draft bit to recover a lost ready response.
+        if exact_draft([{**row, "isDraft": True}], repository, branch, head) != pr:
+            raise CheckpointPublicationError("CHECKPOINT_PR_IDENTITY_CHANGED")
+        return row
+    row = observe()
+    if not row["isDraft"]:
+        if not ready_intent:
+            raise CheckpointPublicationError("CHECKPOINT_UNEXPECTED_READY")
+        return True
+    checks = row.get("statusCheckRollup")
+    if not isinstance(checks, list) or not checks:
+        return False
+    failed = [str(c.get("name") or "unnamed check") for c in checks if isinstance(c, dict)
+              and c.get("status") == "COMPLETED" and c.get("conclusion") in {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED"}]
+    if failed:
+        raise CheckpointPublicationError("CHECKPOINT_CI_FAILED: " + ", ".join(failed)[:200])
+    if any(not isinstance(c, dict) or c.get("status") != "COMPLETED" or
+           c.get("conclusion") not in {"SUCCESS", "NEUTRAL", "SKIPPED"} for c in checks):
+        return False
+    if not any(c.get("conclusion") == "SUCCESS" for c in checks):
+        return False
+    if not ready_intent or authorized() is not True or current_claim() is not True:
+        raise CheckpointPublicationError("CHECKPOINT_READY_NOT_AUTHORIZED")
+    # Refresh immediately before mutation. GitHub's ready operation has no head-CAS;
+    # re-observe after it and rely on the normal exact-head review/merge gate.
+    fresh = observe()
+    if fresh != row or authorized() is not True or current_claim() is not True:
+        return False
+    _run("gh", "pr", "ready", str(number), "--repo", repository)
+    return observe()["isDraft"] is False

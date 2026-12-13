@@ -5,6 +5,7 @@ on:
     branches:
       - "orchestrator/**"
       - "agent/**"
+      - "iron-god/checkpoint/**"  # verify incomplete drafts without auto-promoting them
   workflow_dispatch:
 
 permissions:

@@ -179,3 +179,59 @@ def test_advance_branch_is_fast_forward_and_compare_and_swap(tmp_path):
     assert cp.remote_head(clone, BRANCH) == second
     cp.advance_branch(clone, BRANCH, second, third)
     assert cp.remote_head(clone, BRANCH) == third
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_other_pr_scope_excludes_only_owned_draft(world, monkeypatch, changed):
+    state, _, publish = world
+    pr = publish()
+    own = {**state["prs"][0], "files": [{"path": "pkg/module.py"}], "changedFiles": 1}
+    if changed:
+        own["headRefOid"] = BASE
+    foreign = {"number": 5, "files": [{"path": "pkg/module.py"}, {"path": "pkg/other.py"}], "changedFiles": 2}
+    import json
+    monkeypatch.setattr(cp, "_run", lambda *_: json.dumps([own, foreign]))
+    if changed:
+        with pytest.raises(cp.CheckpointPublicationError, match="PR_IDENTITY_CHANGED"):
+            cp.other_pr_paths(REPO, PID, pr)
+    else:
+        assert cp.other_pr_paths(REPO, PID, pr) == ["pkg/module.py", "pkg/other.py"]
+
+
+@pytest.mark.parametrize("mode", ["green", "pending", "failed", "denied", "stale", "already_ready"])
+def test_ready_requires_exact_completed_draft_checks_and_current_claim(world, monkeypatch, mode):
+    state, _, publish = world
+    pr = publish()
+    import json
+    row = {**state["prs"][0], "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}]}
+    if mode == "pending":
+        row["statusCheckRollup"][0]["status"] = "IN_PROGRESS"
+    if mode == "failed":
+        row["statusCheckRollup"][0].update(name="unit tests", conclusion="FAILURE")
+    if mode == "stale":
+        row["headRefOid"] = BASE
+    if mode == "already_ready":
+        row["isDraft"] = False
+    calls = []
+    def run(*args):
+        if "ready" in args:
+            calls.append(args)
+            row["isDraft"] = False
+            return ""
+        return json.dumps(row)
+    monkeypatch.setattr(cp, "_run", run)
+    kwargs = dict(authorized=lambda: mode != "denied", current_claim=lambda: True, ready_intent=True)
+    if mode in {"stale", "denied", "failed"}:
+        with pytest.raises(cp.CheckpointPublicationError):
+            cp.ready_checkpoint(REPO, PID, pr, **kwargs)
+    else:
+        assert cp.ready_checkpoint(REPO, PID, pr, **kwargs) is (mode != "pending")
+    assert len(calls) == (1 if mode == "green" else 0)
+
+
+def test_checkpoint_branch_runs_full_preflight_without_automatic_ready():
+    root = Path(__file__).resolve().parents[1]
+    preflight = (root / ".github/workflows/preflight.yml").read_text(encoding="utf-8")
+    promotion = (root / ".github/workflows/promote-preflight-green.yml").read_text(encoding="utf-8")
+    assert '"iron-god/checkpoint/**"' in preflight
+    assert "iron-god/checkpoint/" in promotion and "Checkpoint draft requires explicit implementation completion." in promotion

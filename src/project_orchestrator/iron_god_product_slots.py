@@ -155,6 +155,7 @@ def worker_reservation(root: Path, packet: dict) -> dict | None:
     row = active if active and active.get("packet_id") == pid else _read(root / "verifying" / (pid + ".json"))
     if (row is not None and row.get("development_slot") is True
             and all(row.get(k) == packet[k] for k in ("packet_id", "base_sha", "branch", "repository", "worktree"))
+            and row.get("continuation") == packet.get("continuation")
             and row.get("lease_id") == proof["lease_id"]
             and row.get("reserved_paths") == proof["reserved_paths"]
             and row.get("slot_proof") == {k: proof[k] for k in ("release_sha", "generation", "supervisor_instance_id")}):
