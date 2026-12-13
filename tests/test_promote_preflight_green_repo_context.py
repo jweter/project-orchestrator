@@ -42,3 +42,12 @@ def test_deleted_branch_terminal_path_cannot_promote_draft():
     assert 'if [ "$MERGED" = "1" ]; then' in workflow
     assert "if: steps.branch_gate.outputs.already_merged != 'true'" in workflow
     assert 'if [ "$PR_HEAD" != "$EXPECTED_HEAD_SHA" ]; then' in workflow
+
+
+def test_checkpoint_branch_cannot_auto_promote_even_with_green_preflight():
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    hold = workflow.split('case "$BRANCH" in', 1)[1].split("esac", 1)[0]
+    for prefix in ("iron-god/checkpoint/*", "orchestrator/checkpoint/*", "agent/checkpoint/*"):
+        assert prefix in hold
+    assert "exit 0" in hold
+    assert workflow.index('case "$BRANCH" in') < workflow.index('gh pr ready "$PR_NUMBER"')
