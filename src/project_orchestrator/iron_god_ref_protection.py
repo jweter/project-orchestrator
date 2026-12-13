@@ -20,6 +20,7 @@ ACCEPTED_PREFIX = "refs/iron-god/accepted/"
 CANDIDATE_PREFIX = "refs/iron-god/candidate/"
 MILESTONE_PREFIX = "refs/iron-god/milestone/"
 RECOVERY_PREFIX = "refs/iron-god/recovery/"
+CHECKPOINT_PREFIX = "refs/iron-god/checkpoints/"  # incomplete evidence, never accepted progress
 BASELINE_PREFIX = "refs/iron-god/baseline/"  # the cumulative accepted baseline (#597); advance-only, never deleted
 
 PROTECTED_PREFIXES = (
@@ -27,6 +28,7 @@ PROTECTED_PREFIXES = (
     CANDIDATE_PREFIX,
     MILESTONE_PREFIX,
     RECOVERY_PREFIX,
+    CHECKPOINT_PREFIX,
     BASELINE_PREFIX,
 )
 
@@ -37,6 +39,7 @@ NO_DELETE_PREFIXES = (
     ACCEPTED_PREFIX,
     MILESTONE_PREFIX,
     RECOVERY_PREFIX,
+    CHECKPOINT_PREFIX,
     BASELINE_PREFIX,
 )
 

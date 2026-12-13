@@ -22,7 +22,7 @@ ZERO = "0" * 40
 def lane_anchor_template() -> str:
     """The lane's per-packet ref prefix, read from its source so a rename there is noticed."""
     text = (SRC / "iron_god_product_lane.py").read_text(encoding="utf-8")
-    match = re.search(r'f"(refs/iron-god/[a-z_/-]+)/\{', text)
+    match = re.search(r'ref = f"(refs/iron-god/[a-z_/-]+)/\{', text)
     assert match, "the lane's accepted-ref pattern was not found; update this test with the lane"
     return match.group(1)
 
@@ -32,7 +32,11 @@ def cumulative_baseline_ref() -> str:
 
 
 def all_ref_names() -> dict[str, str]:
+    text = (SRC / "iron_god_product_lane.py").read_text(encoding="utf-8")
+    checkpoint = re.search(r'"ref": f"(refs/iron-god/[a-z_/-]+)/\{', text)
+    assert checkpoint and checkpoint.group(1) == "refs/iron-god/checkpoints"
     names = {f"{lane_anchor_template()}/<packet-id>": "product lane anchor",
+             f"{checkpoint.group(1)}/<packet-id>": "incomplete checkpoint anchor",
              cumulative_baseline_ref(): "LocalGitRefs cumulative baseline",
              f"{iron_god_candidate_refs.REF_PREFIX}/<slice-id>": "candidate anchor",
              f"{iron_god_milestone_refs.REF_PREFIX}/<milestone-id>": "milestone anchor"}
