@@ -50,7 +50,7 @@ def checks(**state: str) -> list[dict]:
 
 
 def facts(**over: Any) -> dict:
-    base = {"repository": REPO, "number": 7, "title": TITLE, "author": "jweter", "draft": False, "state": "OPEN",
+    base = {"repository": REPO, "number": 7, "title": TITLE, "author": "jweter", "draft": False, "state": "OPEN", "head_branch": "iron-god/product/ordinary",
             "base": "main", "head": HEAD, "merge_state": "CLEAN", "review_decision": None,
             "created_at": (NOW - timedelta(hours=2)).isoformat(), "checks": checks(),
             "files": [file_row("pkg/cache.py"), file_row("tests/test_cache.py")], "threads": [],
@@ -253,7 +253,7 @@ class FakePort:
 
     @staticmethod
     def summary(**over: Any) -> dict:
-        row = {"number": 7, "title": TITLE, "isDraft": False, "headRefOid": HEAD, "baseRefName": "main",
+        row = {"number": 7, "title": TITLE, "isDraft": False, "headRefOid": HEAD, "headRefName": "iron-god/product/ordinary", "baseRefName": "main",
                "author": {"login": "jweter"}, "createdAt": (NOW - timedelta(hours=2)).isoformat(),
                "mergeStateStatus": "CLEAN", "reviewDecision": "", "statusCheckRollup": checks(), "state": "OPEN"}
         row.update(over)
@@ -792,3 +792,16 @@ def test_merger_surfaces_scoped_review_work_without_granting_repair(tmp_path):
     (row,) = run(tmp_path, port)
     assert row["decision"] == pm.IGNORE and row["next_action"] == "OWNER_PR_OUTSIDE_ROADMAP_MERGER"
     assert not any(call[0] in {"merge", "ready"} for call in port.calls)
+
+
+def test_checkpoint_draft_waits_even_with_green_checks(tmp_path):
+    port = FakePort()
+    for prefix in pm.CHECKPOINT_BRANCH_PREFIXES:
+        port.pulls[REPO] = [FakePort.summary(isDraft=True, headRefName=prefix + "task-1")]
+        (row,) = run(tmp_path, port)
+        assert row["decision"] == pm.WAIT and "DRAFT_IMPLEMENTATION_INCOMPLETE" in row["reasons"]
+        assert not row["promoted"] and not row["merged"]
+    port.pulls[REPO] = [FakePort.summary(isDraft=True, headRefName=None)]
+    (row,) = run(tmp_path, port)
+    assert row["decision"] == pm.WAIT and "DRAFT_BRANCH_UNVERIFIED" in row["reasons"]
+    assert not any(call[0] in {"ready", "merge"} for call in port.calls)
