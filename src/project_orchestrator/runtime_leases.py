@@ -10,6 +10,14 @@ BENCHMARK_WORKER_ID = "iron-god-benchmark-worker"
 PACKET_CODING_PREFIX = "iron-god-product-coding:"
 
 
+def _requires_lane_reconciliation(worker_id):
+    # A supervisor-owned coding lease may still have a live child or an
+    # ambiguous launch after the supervisor exits. Only the durable product
+    # lane can prove that its exact reservation is settled.
+    return worker_id == BENCHMARK_WORKER_ID or worker_id.startswith(PACKET_CODING_PREFIX)
+
+
+
 def _check_ollama_cohort(runtime_id, worker_id, leases):
     """Only independently fenced packet coders may share a qualified pool.
 
@@ -268,6 +276,8 @@ class RuntimeLeasePool:
                 if not isinstance(record,dict): continue
                 if record.get("worker_id") == BENCHMARK_WORKER_ID:
                     raise RuntimeError("RUNTIME_BENCHMARK_RECONCILIATION_REQUIRED")
+                if isinstance(record.get("worker_id"), str) and record["worker_id"].startswith(PACKET_CODING_PREFIX):
+                    raise RuntimeError("RUNTIME_CODING_RECONCILIATION_REQUIRED")
                 try: pid=int(record.get("owner_pid",0))
                 except (TypeError,ValueError): pid=0
                 expected=record.get("owner_fingerprint")
@@ -304,7 +314,7 @@ class RuntimeLeasePool:
     def _recover_stale_locked(self)->list[str]:
         removed=[]
         for worker,lease in self._leases.items():
-            if worker != BENCHMARK_WORKER_ID and _proven_stale_owner(
+            if not _requires_lane_reconciliation(worker) and _proven_stale_owner(
                     lease.owner_pid,lease.owner_fingerprint,self._pid_alive,self._fingerprint):
                 removed.append(worker)
         if removed:
@@ -361,7 +371,7 @@ class RuntimeLeasePool:
                 self._reload()
             stale = {
                 key for key, lease in self._leases.items()
-                if key != BENCHMARK_WORKER_ID and _proven_stale_owner(
+                if not _requires_lane_reconciliation(key) and _proven_stale_owner(
                     lease.owner_pid,lease.owner_fingerprint,self._pid_alive,self._fingerprint)
             }
             live = {key: lease for key, lease in self._leases.items() if key not in stale}
@@ -548,6 +558,8 @@ class RuntimeLeasePool:
             current=self._leases.get(worker_id)
             if worker_id == BENCHMARK_WORKER_ID:
                 return False  # only the explicit evidence-bound methods may release it
+            if worker_id.startswith(PACKET_CODING_PREFIX) and lease_id is None:
+                return False  # packet leases require an exact generation
             if current is None or (lease_id is not None and current.lease_id!=lease_id):
                 return False
             del self._leases[worker_id]
@@ -641,7 +653,7 @@ class RuntimeLeasePool:
             # Do not persist recovery separately: denial must preserve state.
             stale = {
                 key for key, lease in self._leases.items()
-                if key != BENCHMARK_WORKER_ID and _proven_stale_owner(
+                if not _requires_lane_reconciliation(key) and _proven_stale_owner(
                     lease.owner_pid,lease.owner_fingerprint,self._pid_alive,self._fingerprint)
             }
             if worker_id in stale or any(lease.worker_id in stale for lease in owned.values()):
@@ -649,6 +661,8 @@ class RuntimeLeasePool:
             for rid in requested_resources:
                 if not rid.startswith("resource:") or rid not in self._capacities:
                     raise RuntimeError(f"RUNTIME_CAPACITY_UNKNOWN:{rid}")
+                _check_ollama_cohort(rid, f"{worker_id}:{rid}",
+                                     (lease for key, lease in self._leases.items() if key not in stale))
                 live_count = sum(
                     lease.runtime_id == rid and key not in stale
                     for key, lease in self._leases.items()
@@ -723,7 +737,7 @@ class RuntimeLeasePool:
             if self.state_path:
                 self._reload()
             for worker_id,lease in list(self._leases.items()):
-                if (worker_id != BENCHMARK_WORKER_ID and lease.owner_pid==pid
+                if (not _requires_lane_reconciliation(worker_id) and lease.owner_pid==pid
                         and lease.owner_fingerprint==fp and worker_id not in active_worker_ids):
                     del self._leases[worker_id]
                     removed.append(worker_id)

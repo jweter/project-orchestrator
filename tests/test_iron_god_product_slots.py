@@ -986,3 +986,35 @@ def test_armed_launch_reconciles_exact_child_startup_receipt(world, monkeypatch,
         assert path.exists() and world.pool.running(coding.RUNTIME) == 1
         assert slots.worker_reservation(world.product.root, packet)["launch_state"] == "SPAWN_UNCONFIRMED"
     assert len(world.launches) == 1 and Path(row["worktree"]).exists()
+
+
+@pytest.mark.parametrize("mode", ["no_packet", "packet_only", "wrong_packet", "startup", "handback", "receipt", "issued"])
+def test_recover_only_unreserved_unissued_packet_leases(world, monkeypatch, mode):
+    from project_orchestrator import iron_god_coding_slots as coding
+    from project_orchestrator.iron_god_canon_lane import WORKER_LEASE_ID
+    install_milestone(world, monkeypatch, 1)
+    pid = "orphan-coding-fixture"
+    if mode == "issued":
+        assert world.step()["status"] == "DISPATCHED"
+        packet = world.launches[0]
+        pid = packet["packet_id"]
+        active = world.product.active()
+        assert world.pool.release(WORKER_LEASE_ID, active["lease_id"])
+        world.product.active_path.unlink()
+    lease = world.pool.acquire(coding.RUNTIME, coding.worker_id(pid))
+    if mode in {"packet_only", "wrong_packet"}:
+        atomic_json(world.product.packets / (pid + ".json"), {"packet_id": pid,
+            "development_slot": {"lease_worker_id": lease.worker_id, "lease_id": lease.lease_id if mode == "packet_only" else "foreign"}})
+    if mode == "startup":
+        atomic_json(coding.startup_path(world.product.root, pid), {"fixture": True})
+    if mode == "handback":
+        atomic_json(world.product.handbacks / (pid + ".json"), {"fixture": True})
+    if mode == "receipt":
+        atomic_json(world.product.root / "verification-ready" / (pid + ".json"), {"fixture": True})
+    events = lane.recover_unreserved_coding_leases(world.product, world.pool)
+    if mode in {"no_packet", "packet_only"}:
+        assert events == [{"status": "CODING_UNRESERVED_LEASE_RECOVERED", "packet_id": pid}]
+        assert world.pool.running(coding.RUNTIME) == 0
+    else:
+        assert events[0]["status"].endswith("UNVERIFIED")
+        assert world.pool.assert_fence(lease.worker_id, lease.lease_id) == lease

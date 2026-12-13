@@ -830,3 +830,26 @@ def test_failed_lock_initialization_does_not_delete_replacement(tmp_path, monkey
             pool.acquire("native-windows", "worker")
     assert lock.exists()  # uncertain ownership is preserved, not removed
     assert replacement.read_text(encoding="utf-8") == '{"token": "successor"}'
+
+
+
+def test_packet_coding_lease_survives_generic_stale_and_owned_reconciliation(tmp_path):
+    from project_orchestrator.runtime_leases import PACKET_CODING_PREFIX
+    path = tmp_path / "leases.json"
+    alive = {77: True, 88: True}
+    caps = {"native-windows": 2, "resource:ollama": 2}
+    pool = RuntimeLeasePool(caps, path, lambda p: f"start:{p}", lambda p: alive[p])
+    key = PACKET_CODING_PREFIX + "packet"
+    lease = pool.acquire("resource:ollama", key, owner_pid=77)
+    assert not pool.release(key)
+    assert pool.reconcile_owned_workers(set(), owner_pid=77) == []
+    alive[77] = False
+    new = RuntimeLeasePool(caps, path, lambda p: f"start:{p}", lambda p: alive[p])
+    assert new.recover_stale() == []
+    assert new.snapshot()["leases"] == [lease.__dict__]
+    with pytest.raises(RuntimeError, match="RUNTIME_OLLAMA_COHORT_CONFLICT"):
+        new.acquire_worker("native-windows", "legacy", ("resource:ollama",), owner_pid=88)
+    parent, _ = new.acquire_worker("native-windows", "legacy", (), owner_pid=88)
+    with pytest.raises(RuntimeError, match="RUNTIME_OLLAMA_COHORT_CONFLICT"):
+        new.transition_resources("legacy", parent.lease_id, {}, ("resource:ollama",))
+    assert new.release(key, lease.lease_id)

@@ -1867,6 +1867,48 @@ def recover_unstarted_coding(lane: ProductLane, path: Path, row: dict, pool: Run
     return True
 
 
+def recover_unreserved_coding_leases(lane: ProductLane, pool: RuntimeLeasePool) -> list[dict]:
+    """Recover only the acquisition-before-reservation crash window.
+
+    Called by the sole resident writer, never by generic stale-owner cleanup.
+    A child cannot launch until reservation, ledger, backlog and arm intent
+    exist. Any evidence that issuance progressed beyond that boundary retains
+    the exact lease until normal packet reconciliation settles it.
+    """
+    coding_rows = coding.records(lane.root)
+    verification_rows = slots.verification_slots(lane.root)
+    held = {r["packet_id"] for _, r in [*coding_rows, *verification_rows]}
+    legacy = slots._read(lane.active_path)
+    if legacy is not None:
+        held.add(legacy["packet_id"])
+    ledger = lane.ledger()["packets"]
+    state = backlog.load_state(lane.root)
+    issued = {pid for item in state.get("items", {}).values() for pid in item.get("packets", [])}
+    events = []
+    prefix = coding.worker_id("x")[:-1]
+    for lease in pool.snapshot()["leases"]:
+        worker_id = lease["worker_id"]
+        if not worker_id.startswith(prefix):
+            continue
+        pid = slots.packet_key(worker_id[len(prefix):])
+        if lease["runtime_id"] != coding.RUNTIME or pid in held:
+            continue
+        if (pid in ledger or pid in issued or slots.ready_receipt(lane.root, pid) is not None
+                or coding.startup_path(lane.root, pid).exists() or (lane.handbacks / (pid + ".json")).exists()):
+            events.append({"status": "CODING_ORPHAN_ISSUANCE_UNVERIFIED", "packet_id": pid})
+            continue
+        packet = slots._read(lane.packets / (pid + ".json"))
+        if packet is not None:
+            proof = packet.get("development_slot") or {}
+            if (packet.get("packet_id") != pid or proof.get("lease_worker_id") != worker_id
+                    or proof.get("lease_id") != lease["lease_id"]):
+                events.append({"status": "CODING_ORPHAN_IDENTITY_UNVERIFIED", "packet_id": pid})
+                continue
+        if pool.release(worker_id, lease["lease_id"]):
+            events.append({"status": "CODING_UNRESERVED_LEASE_RECOVERED", "packet_id": pid})
+    return events
+
+
 def reconcile_coding_slots(lane: ProductLane, release_repo: Path, pool: RuntimeLeasePool,
                            *, permitted: bool, stop: Callable, gates: Callable,
                            liveness: Callable[[dict], str], authority_check: Callable) -> list[dict]:
@@ -2119,6 +2161,7 @@ def advance_product_lane(
             gates=gates or (lambda *args: default_gates(release_repo)(*args)), liveness=liveness,
             authority_check=authority_check)
         coding_pending = coding.records(lane.root)
+        coding_events.extend(recover_unreserved_coding_leases(lane, pool))
     except (OSError, ValueError, RuntimeError) as exc:
         return _report(lane, {"status": "PRODUCT_VERIFICATION_STATE_UNVERIFIED", "detail": str(exc)})
     completed = [*coding_events, *completed]
