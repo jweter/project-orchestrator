@@ -484,7 +484,7 @@ def test_checkpoint_worker_resumes_exact_code_and_preserves_oracle(world, monkey
         assert git(tree, "rev-parse", "HEAD") == head and not checks
 
 
-@pytest.mark.parametrize("early_partial", [False, True])
+@pytest.mark.parametrize("early_partial", [False, True, "interrupted", "interrupted_after_ledger"])
 def test_resident_repeated_continuation_of_same_draft_until_completion(world, monkeypatch, early_partial):
     from scripts import iron_god_product_worker as worker
     cp, packet, _, head, creates = checkpoint_commissioning(world, monkeypatch, with_oracle=True, real_git=True)
@@ -517,7 +517,9 @@ def test_resident_repeated_continuation_of_same_draft_until_completion(world, mo
         return True
     monkeypatch.setattr(cp.transport, "ready_checkpoint", mark_ready)
     # Exercise scheduler -> canonical dispatch -> actual worker -> exact-head slot harvest -> original PR.
-    world.policy["portfolio_rotation"].update(checkpoint_continuation=True, early_test_checkpoints=early_partial)
+    interruption_case = isinstance(early_partial, str)
+    world.policy["portfolio_rotation"].update(checkpoint_continuation=True, early_test_checkpoints=early_partial is True,
+                                                interrupted_checkpoints=interruption_case)
     previous = head
     for complete in (False, True):
         turn = world.step() if len(world.launches) == 1 else {"status": "DISPATCHED"}
@@ -546,6 +548,34 @@ def test_resident_repeated_continuation_of_same_draft_until_completion(world, mo
                 return {"ok": False, "returncode": 1, "command": f"python -m pytest -q {test_path}",
                         "output_tail": f"E   assert 1 == 2\nFAILED {test_path}::test_value - AssertionError"}
             return {"ok": True}
+        if interruption_case and not complete:
+            original_head = git(tree, "rev-parse", "HEAD")
+            agent(tree, "", [module], lambda: None)
+            original_status = git(tree, "status", "--porcelain")
+            world.processes[active["worker"]["pid"]] = "DEAD"
+            if early_partial == "interrupted_after_ledger":
+                old_save = lane.ProductLane.save
+                def save(self, updated, prior):
+                    if updated["packets"][resumed["packet_id"]]["state"] == "PARKED":
+                        old_save(self, updated, prior)
+                        raise RuntimeError("interrupted continuation ledger crash")
+                    return old_save(self, updated, prior)
+                with monkeypatch.context() as patch:
+                    patch.setattr(lane.ProductLane, "save", save)
+                    with pytest.raises(RuntimeError, match="interrupted continuation ledger crash"):
+                        world.step(draining=True)
+            world.step(draining=True)
+            assert git(tree, "rev-parse", "HEAD") == original_head
+            assert git(tree, "status", "--porcelain") == original_status
+            assert (tree / test).read_bytes() == oracle
+            partial = world.product.publications()["items"][pid]
+            assert partial["state"] == "CHECKPOINT_UPDATE_PENDING" and not partial["pending_complete"]
+            assert partial["last_resume"]["status"] == "ENVIRONMENT_FAILURE"
+            assert world.product.occupied() == 0
+            previous = partial["pending_head"]
+            world.step()
+            assert updated[-1] == previous and len(creates) == 1
+            continue
         original_mark = slots.mark_verification_ready
         with monkeypatch.context() as patch:
             patch.setattr(slots, "mark_verification_ready", lambda root, packet, head, _pid:
@@ -659,3 +689,98 @@ def test_initial_failed_slice_test_checkpoint(world, monkeypatch, mode):
     history = lane.backlog.load_state(world.product.root)["items"][packet["slice"]["id"]]
     assert history["outcome"] == lane.backlog.CHECKPOINT_INCOMPLETE and history["test_failed_packets"] == [pid]
     assert not world.github.merged and len(world.launches) == 1
+
+
+@pytest.mark.parametrize("mode", ["dirty", "committed", "outside", "tampered", "alive", "denied", "disabled", "corrupt", "crash_before_ledger", "crash_after_ledger"])
+def test_interrupted_worker_preserves_only_exact_approved_work(world, monkeypatch, mode):
+    from scripts import iron_god_product_worker as worker
+    from project_orchestrator import iron_god_resident_checkpoints as cp
+    install_milestone(world, monkeypatch, 1)
+    world.policy["portfolio_rotation"].update(checkpoint_publication=True, checkpoint_continuation=True,
+                                                interrupted_checkpoints=mode != "disabled")
+    assert world.step()["status"] == "DISPATCHED"
+    packet = world.launches[-1]
+    active = world.product.active()
+    tree = Path(packet["worktree"])
+    plan = worker.validate_plan(packet["slice"]["build"], tree, packet["base_sha"], packet)
+    module, test = plan["module_path"], plan["test_path"]
+    (tree / module).write_text("def add_two(value):\n    return value + 1\n", encoding="utf-8")
+    (tree / test).write_text(worker.render_tests(plan), encoding="utf-8")
+    if mode == "outside":
+        (tree / "unrelated.py").write_text("# not approved\n", encoding="utf-8")
+    if mode == "tampered":
+        (tree / test).write_text("def test_fake(): pass\n", encoding="utf-8")
+    if mode == "committed":
+        git(tree, "add", "--", module, test)
+        git(tree, "-c", "user.name=Fixture", "-c", "user.email=f@example.com", "commit", "-qm", "partial code")
+        slots.mark_verification_ready(world.product.root, packet, git(tree, "rev-parse", "HEAD"), active["worker"]["pid"])
+        world.step(draining=True)
+    if mode == "corrupt":
+        world.product.handbacks.mkdir(parents=True, exist_ok=True)
+        (world.product.handbacks / (packet["packet_id"] + ".json")).write_text("{broken", encoding="utf-8")
+    original_head = git(tree, "rev-parse", "HEAD")
+    original_status = git(tree, "status", "--porcelain", "--untracked-files=all")
+    original_index = git(tree, "write-tree")
+    original_bytes = (tree / module).read_bytes(), (tree / test).read_bytes()
+    if mode != "alive":
+        world.processes[active["worker"]["pid"]] = "DEAD"
+    if mode == "denied":
+        world.identity["decision"] = DENIED
+    pid = packet["packet_id"]
+    report = world.product.reports / (pid + "-checkpoint.json")
+    if mode in {"crash_before_ledger", "crash_after_ledger"}:
+        old_save = lane.ProductLane.save
+        def save(self, updated, previous):
+            if updated["packets"][pid]["state"] == "PARKED":
+                if mode == "crash_after_ledger":
+                    old_save(self, updated, previous)
+                raise RuntimeError("simulated resident crash")
+            return old_save(self, updated, previous)
+        with monkeypatch.context() as patch:
+            patch.setattr(lane.ProductLane, "save", save)
+            with pytest.raises(RuntimeError, match="simulated resident crash"):
+                world.step(draining=True)
+        first = json.loads(report.read_text())
+        assert world.product.active()["packet_id"] == pid
+        world.step(draining=True)
+        assert json.loads(report.read_text()) == first
+    else:
+        world.step(draining=True)
+    if mode not in {"dirty", "committed", "crash_before_ledger", "crash_after_ledger"}:
+        assert not report.exists()
+        assert not world.product.publications()["items"]
+        return
+    row = json.loads(report.read_text())
+    assert row["failure_stage"] == "INTERRUPTED" and row["liveness"] == "DEAD"
+    assert row["completion_verified"] is False and row["preflight_passed"] is False
+    assert git(tree, "rev-parse", "HEAD") == original_head
+    assert git(tree, "status", "--porcelain", "--untracked-files=all") == original_status
+    assert git(tree, "write-tree") == original_index
+    assert ((tree / module).read_bytes(), (tree / test).read_bytes()) == original_bytes
+    clone = world.product.clone(packet["repository"])
+    assert git(clone, "rev-parse", row["ref"]) == row["head_sha"]
+    assert git(clone, "show", f"{row['head_sha']}:{module}") == original_bytes[0].decode().replace("\r\n", "\n").strip()
+    record = world.product.ledger()["packets"][pid]
+    assert record["state"] == "PARKED" and record["worker_status"] == "ENVIRONMENT_FAILURE"
+    assert record["exact_head_sha"] == row["head_sha"]
+    history = lane.backlog.load_state(world.product.root)["items"][packet["slice"]["id"]]
+    assert history["outcome"] == "ENVIRONMENT_FAILURE: WORKER_EXITED_WITHOUT_HANDBACK"
+    assert history["attempts"] == 1 and not history.get("test_failed_packets")
+    assert world.product.occupied() == 0
+    calls = []
+    monkeypatch.setattr(cp, "protection_ready", lambda _: True)
+    monkeypatch.setattr(cp.transport, "publish_checkpoint", lambda clone, row, **kw:
+        calls.append(row) or {"number": 42, "url": f"https://github.com/{row['repository']}/pull/42",
+            "head_sha": row["head_sha"], "branch": cp.transport.branch_name(pid), "is_draft": True})
+    monkeypatch.setattr(cp.transport, "verify_draft", lambda *_: (_ for _ in ()).throw(RuntimeError("fixture pause")))
+    world.step()
+    assert len(calls) == 1 and world.product.publications()["items"][pid]["state"] == "CHECKPOINT_DRAFT"
+    assert len(world.launches) == 1 and not world.github.merged
+    monkeypatch.setattr(cp.transport, "verify_draft", lambda clone, repo, pid, pr: pr)
+    monkeypatch.setattr(cp.transport, "other_pr_paths", lambda *_: [])
+    result = world.step()
+    assert result["status"] == "DISPATCHED", result
+    next_packet = world.launches[-1]
+    assert next_packet["base_sha"] == row["head_sha"] and next_packet["continuation"]["checkpoint_packet_id"] == pid
+    assert "interrupted" in next_packet["continuation"]["failure_tail"].lower() or "exited" in next_packet["continuation"]["failure_tail"].lower()
+    assert (Path(next_packet["worktree"]) / module).read_text() == original_bytes[0].decode().replace("\r\n", "\n")
