@@ -1466,13 +1466,16 @@ def _checkpoint_identity(lane: ProductLane, packet: dict, active: dict, handback
     item = packet.get("slice") or {}
     verification = handback.get("verification") or []
     native = verification[-1] if isinstance(verification, list) and verification else None
+    from .iron_god_checkpoint_evidence import early_failure
+    early = early_failure(packet, handback, head)
+    native_failed = (handback.get("summary") == "canonical preflight failed"
+        and isinstance(native, dict) and native.get("command") == "python engineering/preflight.py"
+        and native.get("ok") is False and type(native.get("returncode")) is int
+        and native["returncode"] != 0 and native.get("head_sha") == head)
     if (active.get("development_slot") is not True or active.get("launch_state") != "SPAWN_CONFIRMED"
             or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)
             or packet.get("repair") or not item.get("id") or item["id"] != active.get("task_id")
-            or handback.get("status") != "FAIL" or handback.get("summary") != "canonical preflight failed"
-            or not isinstance(native, dict) or native.get("command") != "python engineering/preflight.py"
-            or native.get("ok") is not False or type(native.get("returncode")) is not int
-            or native["returncode"] == 0 or native.get("head_sha") != head
+            or handback.get("status") != "FAIL" or not (early or native_failed)
             or handback.get("head_sha") != head or handback.get("repository") != packet.get("repository")
             or handback.get("branch") != packet.get("branch") or handback.get("probe_id") != pid):
         return None
@@ -1484,12 +1487,13 @@ def _checkpoint_identity(lane: ProductLane, packet: dict, active: dict, handback
     criteria = packet["planning"]["acceptance_criteria"]
     if not isinstance(criteria, list) or not criteria or not all(isinstance(c, str) and c for c in criteria):
         return None
-    return {"schema_version": 1, "kind": "INCOMPLETE_IMPLEMENTATION", "packet_id": pid,
+    return {**({"failure_stage": "SLICE_TESTS", "failure_returncode": native["returncode"]} if early else {}),
+            "schema_version": 1, "kind": "INCOMPLETE_IMPLEMENTATION", "packet_id": pid,
             "repository": packet["repository"], "slice_id": item["id"], "roadmap_ref": item["roadmap_ref"],
             "base_sha": packet["base_sha"], "head_sha": head, "branch": packet["branch"],
             "lease_id": active["lease_id"], "worker": active["worker"],
             "reserved_paths": active["reserved_paths"], "remaining_criteria": criteria,
-            "preflight_returncode": native["returncode"], "preflight_passed": False,
+            "preflight_returncode": None if early else native["returncode"], "preflight_passed": False,
             "ref": f"refs/iron-god/checkpoints/{pid.lower()}",
             "handback": f"local://iron-god-products/{pid}/handback",
             "completion_verified": False, "published": False}
@@ -1519,7 +1523,22 @@ def preserve_incomplete_checkpoint(lane: ProductLane, packet: dict, active: dict
     if (branch.returncode or branch.stdout.strip() != head or current.returncode or current.stdout.strip() != head
             or clean.returncode or clean.stdout.strip()):
         return None
-    passed, checks = supervisor_recheck(lane, packet, head, gates)
+    def checkpoint_gates(ws: Path, base: str, paths: list[str]) -> str | None:
+        if row.get("failure_stage") == "SLICE_TESTS":
+            # Re-derive the literal oracle from the original admitted packet in the detached verifier.
+            # Do not trust the worker's own plan or a digest supplied by that worker.
+            from scripts.iron_god_product_worker import PlanRejected, render_tests, validate_plan
+            try:
+                plan = validate_plan(packet["slice"]["build"], ws, base, packet)
+                test = ws / plan["test_path"]
+                if (set(paths) != {plan["module_path"], plan["test_path"]} or not test.is_file()
+                        or test.is_symlink() or test.read_text(encoding="utf-8") != render_tests(plan)):
+                    return "CHECKPOINT_APPROVED_ORACLE_MISMATCH"
+            except (OSError, ValueError, TypeError, KeyError, PlanRejected):
+                return "CHECKPOINT_APPROVED_ORACLE_UNVERIFIED"
+        return gates(ws, base, paths)
+
+    passed, checks = supervisor_recheck(lane, packet, head, checkpoint_gates)
     if not passed:
         return None
     if not slots.same_authority(authority_check(), active["slot_proof"]):
@@ -1585,10 +1604,11 @@ def _recover_checkpoint_release(lane: ProductLane, active: dict, record: dict) -
     if (state.get("packets") or [None])[-1] != pid:
         return False
     # Reproduce the original failure accounting if the crash preceded it.
+    failure_outcome = "FAIL: SLICE_TESTS_FAILED" if row.get("failure_stage") == "SLICE_TESTS" else "FAIL: canonical preflight failed"
     if state.get("outcome") == "DISPATCHED":
         backlog.record_item(lane.root, row["slice_id"], packet_id=pid,
-                            outcome="FAIL: canonical preflight failed", failed_source_fingerprint=fingerprint)
-    elif state.get("outcome") != "FAIL: canonical preflight failed":
+                            outcome=failure_outcome, failed_source_fingerprint=fingerprint)
+    elif state.get("outcome") != failure_outcome:
         return False
     return True
 
@@ -2125,7 +2145,8 @@ def advance_product_lane(
                     owned_paths=lambda _: foreign, lease_id=lease.lease_id, item=resume_item,
                     model=route_decision.model if route_decision else None,
                     route=route_decision.as_dict() if route_decision else None, expected_base=context["head_sha"],
-                    slot_proof=proof, authority_check=authority_check, continuation=context, continuation_guard=guard)
+                    slot_proof=proof, authority_check=authority_check, continuation=context, continuation_guard=guard,
+                    early_test_checkpoints=config.get("early_test_checkpoints") is True)
             except BaseException:
                 release_failed_dispatch(lane, pool, lease.lease_id)
                 raise
@@ -2445,6 +2466,9 @@ def advance_product_lane(
                           route=decision.as_dict() if decision is not None else None,
                           expected_base=mve["base_sha"] if mve is not None else None,
                           slot_proof=proof, authority_check=authority_check if proof is not None else None,
+                          early_test_checkpoints=(config.get("early_test_checkpoints") is True and
+                                                  config.get("checkpoint_publication") is True and
+                                                  config.get("checkpoint_continuation") is True and mve is None),
                           held_paths=({path for _, row in verifying if row["repository"] == repo
                                        for path in row.get("reserved_paths", [])}
                                       | {path for row in publication_holds.get(repo, [])
@@ -3481,7 +3505,8 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
              route: dict[str, Any] | None = None, expected_base: str | None = None,
              slot_proof: dict | None = None, authority_check: Callable | None = None,
              held_paths: set[str] | None = None, continuation: dict | None = None,
-             continuation_guard: Callable[[], bool] | None = None) -> dict[str, Any]:
+             continuation_guard: Callable[[], bool] | None = None,
+             early_test_checkpoints: bool = False) -> dict[str, Any]:
     name = repo.split("/", 1)[-1]
     packet_id = allocate_product_packet_id(
         repo, occupied=ledger["packets"], packets=lane.packets,
@@ -3540,6 +3565,8 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
                                   roots=roots, avoid=avoid, memory_text=working_memory.excerpt(lane.state_root, repo),
                                   attempted=working_memory.attempted_functions(lane.state_root, repo),
                                   project=memory_project(release_repo, repo), item=item)
+    if early_test_checkpoints and slot_proof is not None:
+        packet["early_test_checkpoints"] = True
     if continuation is not None:
         packet["continuation"] = copy.deepcopy(continuation)
     if slot_proof is not None:

@@ -1,0 +1,38 @@
+"""Classify a narrowly scoped failing pytest run, never an environment outage."""
+from __future__ import annotations
+
+import re
+
+
+def targeted_failure(result: object, test: str) -> bool:
+    if not isinstance(result, dict) or not isinstance(test, str) or not re.fullmatch(
+            r"(?:[A-Za-z_][A-Za-z0-9_]*/)*test_[A-Za-z0-9_]+[.]py", test):
+        return False
+    command = result.get("command")
+    tail = result.get("output_tail")
+    return (isinstance(command, str) and command in {f"python -m pytest -q {test}", f"python -m pytest {test}"}
+            and result.get("ok") is False and type(result.get("returncode")) is int
+            and result["returncode"] == 1 and not result.get("environment_unusable")
+            and not result.get("authority_revoked") and isinstance(tail, str)
+            and re.search(r"(?m)^FAILED[ \t]+" + re.escape(test) + r"::", tail) is not None
+            and (re.search(r"(?m)^E[ \t]+assert\b", tail) is not None or "AssertionError" in tail))
+
+
+def test_path(packet: dict) -> str | None:
+    spec = packet.get("slice") or {}
+    # Only the measured build lane: directed function-edit contracts require a separate adapter.
+    tests = spec.get("tests")
+    if (packet.get("early_test_checkpoints") is True and packet.get("development_slot")
+            and spec.get("build") and not spec.get("direct") and isinstance(tests, list) and len(tests) == 1
+            and isinstance(tests[0], str)):
+        return tests[0]
+    return None
+
+
+def early_failure(packet: dict, handback: dict, head: str) -> bool:
+    test = test_path(packet)
+    evidence = handback.get("verification")
+    return bool(test and handback.get("status") == "FAIL" and handback.get("summary") in {
+        "SLICE_TESTS_FAILED", "CHECKPOINT_CONTINUATION_TESTS_FAILED"}
+        and isinstance(evidence, list) and evidence and targeted_failure(evidence[-1], test)
+        and evidence[-1].get("head_sha") == head and evidence[-1].get("checkpoint_stage") == "SLICE_TESTS")

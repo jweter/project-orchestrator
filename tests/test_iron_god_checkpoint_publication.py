@@ -235,3 +235,18 @@ def test_checkpoint_branch_runs_full_preflight_without_automatic_ready():
     promotion = (root / ".github/workflows/promote-preflight-green.yml").read_text(encoding="utf-8")
     assert '"iron-god/checkpoint/**"' in preflight
     assert "iron-god/checkpoint/" in promotion and "Checkpoint draft requires explicit implementation completion." in promotion
+
+
+def test_early_checkpoint_description_does_not_claim_native_preflight_ran(world):
+    state, row, publish = world
+    row.update(failure_stage="SLICE_TESTS", failure_returncode=1, preflight_returncode=None)
+    bodies = []
+    def create(repo, branch, title, body):
+        bodies.append(body)
+        state["creates"] += 1
+        state["prs"] = [{"number": 4, "url": f"https://github.com/{REPO}/pull/4", "state": "OPEN",
+                         "isDraft": True, "isCrossRepository": False, "headRefName": branch,
+                         "headRefOid": HEAD, "headRepository": {"nameWithOwner": REPO}, "baseRefName": "main"}]
+    assert publish(open_draft=create)["is_draft"]
+    assert "Targeted slice tests failed; native preflight not run." in bodies[0]
+    assert "Native preflight failed." not in bodies[0]
