@@ -125,3 +125,53 @@ def test_level_one_test_path_in_top_level_tests_counts_as_the_deliverable_test()
     assert backlog.exclusion(out[0], state, items=out, done=set(), max_level=1)[0] == backlog.MAIN_PRESENCE
     # a higher-level slice's `tests` list is not the canonical destination
     assert presence.deliverable_request({**item, "level": 2}) == {"allowed_paths": [IMPL]}
+
+
+def test_dispatch_does_not_fetch_unrelated_history_and_idle_still_explains_it(tmp_path_factory):
+    from project_orchestrator import iron_god_product_lane as lane_mod
+    from tests.test_iron_god_product_lane import FakeGitHub, PERMIT, REPOS, backlog_env, backlog_item, make_env, remote
+
+    root = tmp_path_factory.mktemp("ig-dispatch")
+    templates = root / "templates"
+    for repo in REPOS:
+        remote(templates, repo.split("/")[1])
+    env = make_env(root / "isolated", templates)
+    old_repo, ready_repo = REPOS[:2]
+    spent = backlog_item("OLD-1", old_repo)
+    spent["build"]["module_path"] = "pkg/core.py"
+    spent["tests"] = ["tests/test_core.py"]
+    ready = backlog_item("READY-1", ready_repo)
+    lane = lane_mod.ProductLane(env.state)
+    lane.root.mkdir(parents=True)
+    for attempt in range(backlog.MAX_ITEM_ATTEMPTS):
+        backlog.record_item(lane.root, spent["id"], packet_id=f"fixture-{attempt}", outcome="FAIL: fixture")
+    fetches = []
+    launched = []
+
+    def sync(product_lane, repo):
+        fetches.append(repo)
+        return env.sync(product_lane, repo)
+
+    def spawn(_release, packet, _handback, **_kw):
+        launched.append(packet)
+        return {"pid": 1, "process_start_fingerprint": "fixture:1", "host": "fixture"}
+
+    def step(items):
+        backlog_env(env, items)
+        env.policy["portfolio_rotation"].update(roadmap_refill=False, dev_mode=None)
+        return lane_mod.advance_product_lane(
+            env.state, env.release, supervisor={}, release_sha="a" * 40, allow_dispatch=True,
+            decide=lambda: PERMIT, capability=lambda _: None, resources=lambda: {"admitted": True},
+            sync=sync, owned_paths=lambda _: [], spawn=spawn, lease_pool=env.pool,
+            github=FakeGitHub(), policy=env.policy)
+
+    idle = step([spent])
+    assert idle["status"] == "IDLE_NO_APPROVED_BACKLOG_ITEM"
+    assert fetches == [old_repo] and not launched
+    assert idle["exclusions"][old_repo]["excluded"][backlog.MAIN_PRESENCE] == 1
+    fetches.clear()
+
+    dispatched = step([spent, ready])
+    assert dispatched["status"] == "DISPATCHED", dispatched
+    assert dispatched["backlog_item"] == ready["id"]
+    assert fetches == [ready_repo] and len(launched) == 1
