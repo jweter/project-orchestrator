@@ -27,7 +27,7 @@ def identity(lane, packet: dict, active: dict) -> dict | None:
     tests = spec.get("tests")
     build = spec.get("build")
     module = build.get("module_path") if isinstance(build, dict) else None
-    if (packet.get("interrupted_checkpoints") is not True or packet.get("continuation") or packet.get("repair")
+    if (packet.get("interrupted_checkpoints") is not True or packet.get("repair")
             or spec.get("direct") or not isinstance(module, str) or not isinstance(tests, list) or len(tests) != 1
             or not all(isinstance(p, str) and re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*/)*[A-Za-z_][A-Za-z0-9_]*[.]py", p)
                        for p in (module, tests[0]))
@@ -45,7 +45,24 @@ def identity(lane, packet: dict, active: dict) -> dict | None:
     criteria = packet["planning"]["acceptance_criteria"]
     if not isinstance(criteria, list) or not criteria or not all(isinstance(c, str) and c for c in criteria):
         return None
-    return {"schema_version": 1, "kind": "INCOMPLETE_IMPLEMENTATION", "packet_id": pid,
+    context = packet.get("continuation")
+    if context is not None:
+        if not isinstance(context, dict) or context.get("head_sha") != packet["base_sha"]:
+            return None
+        original = context.get("original_base_sha")
+        checkpoint_id = slots.packet_key(context["checkpoint_packet_id"])
+        pub = lane.publications()["items"].get(checkpoint_id, {})
+        if (not isinstance(original, str) or not re.fullmatch(r"[0-9a-f]{40}", original)
+                or pub.get("resume_packet") != pid or pub.get("head_sha") != context["head_sha"]
+                or pub.get("pr") != context["pr"] or pub.get("slice_id") != spec["id"]
+                or pub.get("repository") != packet["repository"]
+                or pub.get("state") not in {"CHECKPOINT_RESUMING", "CHECKPOINT_UPDATE_PENDING"}):
+            return None
+        original_packet = json.loads((lane.packets / (checkpoint_id + ".json")).read_text(encoding="utf-8"))
+        if original_packet.get("base_sha") != original or original_packet.get("slice") != spec:
+            return None
+    return {**({"continuation": context} if context else {}),
+            "schema_version": 1, "kind": "INCOMPLETE_IMPLEMENTATION", "packet_id": pid,
             "repository": packet["repository"], "slice_id": spec["id"], "roadmap_ref": spec["roadmap_ref"],
             "base_sha": packet["base_sha"], "branch": packet["branch"], "lease_id": active["lease_id"],
             "worker": active["worker"], "reserved_paths": active["reserved_paths"], "remaining_criteria": criteria,
@@ -81,6 +98,14 @@ def preserve(lane, packet: dict, active: dict, *, gates: Callable, authorized: C
     pid, base = row["packet_id"], row["base_sha"]
     clone, tree = lane.clone(row["repository"]), Path(packet["worktree"])
     paths = set(row["reserved_paths"])
+    context = row.get("continuation")
+    original_base = context["original_base_sha"] if context else base
+    spec = packet["slice"]
+    module, test = spec["build"]["module_path"], spec["tests"][0]
+    delta = {module} if context else paths
+    if context and (pl._git(clone, "merge-base", "--is-ancestor", original_base, base).returncode
+                    or set(pl.changed_between(clone, original_base, base)) != paths):
+        return None
     def observed() -> tuple[str, dict[str, bytes]] | None:
         common = pl._git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir")
         expected = pl._git(clone, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -103,7 +128,7 @@ def preserve(lane, packet: dict, active: dict, *, gates: Callable, authorized: C
             if result.returncode:
                 return None
             changed.update(p for p in result.stdout.split("\0") if p)
-        if changed != paths:
+        if changed != delta:
             return None
         # Do not snapshot symlink/junction targets or files outside the exact worker tree.
         for path in paths:
@@ -121,9 +146,17 @@ def preserve(lane, packet: dict, active: dict, *, gates: Callable, authorized: C
         return None
     parent, sources = initial
     try:
-        plan = validate_plan(packet["slice"]["build"], tree, base, packet)
+        if context:
+            inherited = pl._git(clone, "show", f"{base}:{test}")
+            if inherited.returncode:
+                return None
+            oracle = inherited.stdout
+            plan = {"module_path": module, "test_path": test}
+        else:
+            plan = validate_plan(packet["slice"]["build"], tree, base, packet)
+            oracle = render_tests(plan)
         if (set(paths) != {plan["module_path"], plan["test_path"]}
-                or sources[plan["test_path"]].decode("utf-8").replace("\r\n", "\n") != render_tests(plan)
+                or sources[plan["test_path"]].decode("utf-8").replace("\r\n", "\n") != oracle
                 or not sources[plan["module_path"]].strip()):
             return None
     except (OSError, ValueError, TypeError, KeyError, PlanRejected):
@@ -136,7 +169,7 @@ def preserve(lane, packet: dict, active: dict, *, gates: Callable, authorized: C
         index = Path(tmp) / "index"
         date = active["dispatched_at_utc"]
         _git_index(tree, index, "read-tree", parent, date=date)
-        _git_index(tree, index, "add", "--", *sorted(paths), date=date)
+        _git_index(tree, index, "add", "--", *sorted(delta), date=date)
         staged_tree = _git_index(tree, index, "write-tree", date=date)
         parent_tree = pl._git(clone, "rev-parse", parent + "^{tree}")
         if parent_tree.returncode or not fence() or observed() != initial:
@@ -146,12 +179,15 @@ def preserve(lane, packet: dict, active: dict, *, gates: Callable, authorized: C
     if head == base or not re.fullmatch(r"[0-9a-f]{40}", head):
         return None
     def verify(ws: Path, original: str, changed: list[str]) -> str | None:
-        if (set(changed) != paths or (ws / plan["test_path"]).read_text(encoding="utf-8") != render_tests(plan)
+        if (set(changed) != paths or (ws / plan["test_path"]).read_text(encoding="utf-8") != oracle
                 or (ws / plan["module_path"]).read_text(encoding="utf-8") !=
                 sources[plan["module_path"]].decode("utf-8").replace("\r\n", "\n")):
             return "INTERRUPTED_CHECKPOINT_SCOPE_OR_ORACLE_CHANGED"
         return gates(ws, original, changed)
-    passed, checks = pl.supervisor_recheck(lane, packet, head, verify)
+    if context and (set(pl.changed_between(clone, base, head)) != delta
+                    or pl._git(clone, "merge-base", "--is-ancestor", base, head).returncode):
+        return None
+    passed, checks = pl.supervisor_recheck(lane, {**packet, "base_sha": original_base}, head, verify)
     if not passed or not fence() or observed() != initial:
         return None
     row.update(head_sha=head, interrupted_parent_sha=parent, source_fingerprint=source_fingerprint(sources),

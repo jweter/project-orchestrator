@@ -1747,7 +1747,8 @@ def harvest(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], activ
                                  "remaining_criteria": interruption["remaining_criteria"], "failure_stage": "INTERRUPTED"}
     if packet.get("continuation"):
         checkpoints.stage_resume(lane, packet, active, handback, accepted=outcome["status"] == "ACCEPTED_LOCAL",
-                                 gates=gates, authority_check=authority_check, slot_path=slot_path)
+                                 gates=gates, authority_check=authority_check, slot_path=slot_path,
+                                 interruption=interruption)
     elif slot_path is not None and authority_check is not None and handback["status"] == "FAIL":
         checkpoint = preserve_incomplete_checkpoint(lane, packet, active, handback, gates, authority_check)
         if checkpoint is not None:
@@ -2054,7 +2055,7 @@ def advance_product_lane(
         else:
             # Fail closed if a slot worker claims success without its committed-stage receipt.
             record = ledger["packets"].get(active["packet_id"], {})
-            if interrupted.recover_release(lane, active, record):
+            if checkpoints.recover_resume(lane, active, record) or interrupted.recover_release(lane, active, record):
                 lane.active_path.unlink(missing_ok=True)
                 _release(pool, active)
                 return _report(lane, {"status": "INTERRUPTED_CHECKPOINT_RECOVERED", "packet_id": active["packet_id"]})
@@ -2167,7 +2168,8 @@ def advance_product_lane(
                     model=route_decision.model if route_decision else None,
                     route=route_decision.as_dict() if route_decision else None, expected_base=context["head_sha"],
                     slot_proof=proof, authority_check=authority_check, continuation=context, continuation_guard=guard,
-                    early_test_checkpoints=config.get("early_test_checkpoints") is True)
+                    early_test_checkpoints=config.get("early_test_checkpoints") is True,
+                    interrupted_checkpoints=config.get("interrupted_checkpoints") is True)
             except BaseException:
                 release_failed_dispatch(lane, pool, lease.lease_id)
                 raise

@@ -484,7 +484,7 @@ def test_checkpoint_worker_resumes_exact_code_and_preserves_oracle(world, monkey
         assert git(tree, "rev-parse", "HEAD") == head and not checks
 
 
-@pytest.mark.parametrize("early_partial", [False, True])
+@pytest.mark.parametrize("early_partial", [False, True, "interrupted", "interrupted_after_ledger"])
 def test_resident_repeated_continuation_of_same_draft_until_completion(world, monkeypatch, early_partial):
     from scripts import iron_god_product_worker as worker
     cp, packet, _, head, creates = checkpoint_commissioning(world, monkeypatch, with_oracle=True, real_git=True)
@@ -517,7 +517,9 @@ def test_resident_repeated_continuation_of_same_draft_until_completion(world, mo
         return True
     monkeypatch.setattr(cp.transport, "ready_checkpoint", mark_ready)
     # Exercise scheduler -> canonical dispatch -> actual worker -> exact-head slot harvest -> original PR.
-    world.policy["portfolio_rotation"].update(checkpoint_continuation=True, early_test_checkpoints=early_partial)
+    interruption_case = isinstance(early_partial, str)
+    world.policy["portfolio_rotation"].update(checkpoint_continuation=True, early_test_checkpoints=early_partial is True,
+                                                interrupted_checkpoints=interruption_case)
     previous = head
     for complete in (False, True):
         turn = world.step() if len(world.launches) == 1 else {"status": "DISPATCHED"}
@@ -546,6 +548,34 @@ def test_resident_repeated_continuation_of_same_draft_until_completion(world, mo
                 return {"ok": False, "returncode": 1, "command": f"python -m pytest -q {test_path}",
                         "output_tail": f"E   assert 1 == 2\nFAILED {test_path}::test_value - AssertionError"}
             return {"ok": True}
+        if interruption_case and not complete:
+            original_head = git(tree, "rev-parse", "HEAD")
+            agent(tree, "", [module], lambda: None)
+            original_status = git(tree, "status", "--porcelain")
+            world.processes[active["worker"]["pid"]] = "DEAD"
+            if early_partial == "interrupted_after_ledger":
+                old_save = lane.ProductLane.save
+                def save(self, updated, prior):
+                    if updated["packets"][resumed["packet_id"]]["state"] == "PARKED":
+                        old_save(self, updated, prior)
+                        raise RuntimeError("interrupted continuation ledger crash")
+                    return old_save(self, updated, prior)
+                with monkeypatch.context() as patch:
+                    patch.setattr(lane.ProductLane, "save", save)
+                    with pytest.raises(RuntimeError, match="interrupted continuation ledger crash"):
+                        world.step(draining=True)
+            world.step(draining=True)
+            assert git(tree, "rev-parse", "HEAD") == original_head
+            assert git(tree, "status", "--porcelain") == original_status
+            assert (tree / test).read_bytes() == oracle
+            partial = world.product.publications()["items"][pid]
+            assert partial["state"] == "CHECKPOINT_UPDATE_PENDING" and not partial["pending_complete"]
+            assert partial["last_resume"]["status"] == "ENVIRONMENT_FAILURE"
+            assert world.product.occupied() == 0
+            previous = partial["pending_head"]
+            world.step()
+            assert updated[-1] == previous and len(creates) == 1
+            continue
         original_mark = slots.mark_verification_ready
         with monkeypatch.context() as patch:
             patch.setattr(slots, "mark_verification_ready", lambda root, packet, head, _pid:
