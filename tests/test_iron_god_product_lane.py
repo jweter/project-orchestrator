@@ -2184,7 +2184,8 @@ def test_an_empty_backlog_is_refilled_from_the_roadmap_and_the_item_merges_throu
 
     dispatched = step(env, runner, github)
     assert dispatched["status"] == "DISPATCHED" and dispatched["backlog_item"] == request["id"], dispatched
-    assert step(env, runner, github)["status"] == "ACCEPTED_LOCAL"
+    accepted = step(env, runner, github)
+    assert accepted["status"] == "ACCEPTED_LOCAL", accepted
     step(env, runner, github, allow=False)  # push + PR
     assert github.opened[0]["title"].startswith(f"Iron God [{request['id']}]")
     assert "Roadmap: engineering/capability-graph.json#cap-extra/extra-helper" in github.opened[0]["body"]
@@ -3673,3 +3674,29 @@ def test_approved_worker_preserves_admitted_test_path_and_graph_scope(env, modul
         packet["slice"]["tests"] = ["../test_extra.py"]
         with pytest.raises(WORKER.PlanRejected, match="PLAN_APPROVED_TEST_PATH_INVALID"):
             WORKER.validate_plan(packet["slice"]["build"], clone, base, packet)
+
+
+@pytest.mark.parametrize("missing_blob,label", [
+    ("engineering/control-plane.json", "CONTROL"),
+    ("engineering/capability-graph.json", "GRAPH"),
+])
+def test_roadmap_scope_reports_which_committed_blob_cannot_be_read(env, monkeypatch, missing_blob, label):
+    repo = REPOS[1]
+    publish_graph(env, repo)
+    checkout = env.tmp / "graph-work" / "VoiceStudio"
+    base = git(checkout, "rev-parse", "HEAD")
+    ref = "engineering/capability-graph.json#cap-extra/extra-helper"
+    packet = {"slice": {"roadmap_ref": ref, "origin": "roadmap-derived"}}
+
+    # Leave both files intact in the checkout: the scope fence requires the committed blobs.
+    (checkout / missing_blob).read_text(encoding="utf-8")
+    actual_git = WORKER._git
+
+    def failing_read(worktree, *args):
+        if args == ("show", f"{base}:{missing_blob}"):
+            return subprocess.CompletedProcess(args, 128, "", "fatal: path does not exist in this commit")
+        return actual_git(worktree, *args)
+
+    monkeypatch.setattr(WORKER, "_git", failing_read)
+    with pytest.raises(WORKER.PlanRejected, match=f"PLAN_ROADMAP_SCOPE_UNVERIFIABLE: {label}_GIT_EXIT_128_BLOB_MISSING"):
+        WORKER.approved_roadmap_paths(checkout, base, packet, "pkg/extra.py", "tests/test_extra.py")

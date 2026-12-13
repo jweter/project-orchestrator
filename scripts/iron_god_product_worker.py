@@ -275,24 +275,53 @@ def approved_roadmap_paths(worktree: Path, base: str, packet: dict[str, Any],
 
     match = re.fullmatch(r"(engineering/[A-Za-z0-9_.-]+[.]json)#([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)", ref)
     if not match or not re.fullmatch(r"[0-9a-f]{40}", base):
-        raise PlanRejected("PLAN_ROADMAP_SCOPE_UNVERIFIABLE")
+        raise PlanRejected("PLAN_ROADMAP_SCOPE_UNVERIFIABLE: INVALID_REF_OR_BASE")
     source, capability, ident = match.groups()
+
+    def read_committed(path: str, label: str) -> dict[str, Any]:
+        try:
+            result = _git(worktree, "show", f"{base}:{path}")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise PlanRejected(
+                f"PLAN_ROADMAP_SCOPE_UNVERIFIABLE: {label}_READ_{type(exc).__name__}"
+            ) from exc
+        if result.returncode:
+            stderr = (result.stderr or "").lower()
+            reason = next((code for marker, code in (
+                ("filename too long", "PATH_TOO_LONG"),
+                ("dubious ownership", "DUBIOUS_OWNERSHIP"),
+                ("not a git repository", "NOT_A_REPOSITORY"),
+                ("bad object", "BAD_OBJECT"),
+                ("invalid object", "BAD_OBJECT"),
+                ("does not exist in", "BLOB_MISSING"),
+                ("could not read", "OBJECT_READ_FAILED"),
+            ) if marker in stderr), "UNKNOWN")
+            raise PlanRejected(
+                f"PLAN_ROADMAP_SCOPE_UNVERIFIABLE: {label}_GIT_EXIT_{result.returncode}_{reason}"
+            )
+        try:
+            return acceptance._object(result.stdout)
+        except (ValueError, TypeError) as exc:
+            raise PlanRejected(f"PLAN_ROADMAP_SCOPE_UNVERIFIABLE: {label}_INVALID_JSON") from exc
+
+    config = read_committed("engineering/control-plane.json", "CONTROL")
+    graph = read_committed(source, "GRAPH")
     try:
-        control = _git(worktree, "show", f"{base}:engineering/control-plane.json")
-        graph = _git(worktree, "show", f"{base}:{source}")
-        if control.returncode or graph.returncode:
-            raise ValueError("missing authority")
-        config = acceptance._object(control.stdout)
-        if config.get("capability_graph") != source or source not in config.get("authoritative_documents", []):
-            raise ValueError("undeclared authority")
-        contract = acceptance._slice(acceptance._object(graph.stdout), capability, ident)
+        declared = (config.get("capability_graph") == source
+                    and source in config.get("authoritative_documents", []))
+    except TypeError as exc:
+        raise PlanRejected("PLAN_ROADMAP_SCOPE_UNVERIFIABLE: INVALID_CONTROL_DECLARATION") from exc
+    if not declared:
+        raise PlanRejected("PLAN_ROADMAP_SCOPE_UNVERIFIABLE: GRAPH_NOT_DECLARED")
+    try:
+        contract = acceptance._slice(graph, capability, ident)
         allowed, forbidden = contract["allowed_paths"], contract.get("forbidden_paths", [])
         if (not isinstance(allowed, list) or not allowed
                 or not isinstance(forbidden, list)
                 or not all(isinstance(x, str) and x for x in allowed + forbidden)):
             raise ValueError("invalid scope")
-    except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
-        raise PlanRejected("PLAN_ROADMAP_SCOPE_UNVERIFIABLE") from exc
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise PlanRejected("PLAN_ROADMAP_SCOPE_UNVERIFIABLE: INVALID_SLICE_SCOPE") from exc
     if any(not _matches(path, allowed) or _matches(path, forbidden) for path in (module, test)):
         raise PlanRejected("PLAN_PATH_OUTSIDE_ROADMAP_SCOPE")
 
