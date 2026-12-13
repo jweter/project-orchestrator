@@ -1,0 +1,153 @@
+"""Draft-only transport for an independently validated incomplete checkpoint.
+
+The resident must supply its existing durable claim, current authorization and
+promotion protection proof. This module does not discover work, acquire leases,
+accept a candidate, promote a PR or merge. A retry observes the same branch/PR.
+"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from pathlib import Path
+from typing import Any, Callable
+
+
+BRANCH_PREFIX = "iron-god/checkpoint/"
+PR_FIELDS = "number,url,state,isDraft,headRefName,headRefOid,headRepository,isCrossRepository,baseRefName"
+
+
+class CheckpointPublicationError(RuntimeError):
+    pass
+
+
+def branch_name(packet_id: str) -> str:
+    if not isinstance(packet_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", packet_id):
+        raise CheckpointPublicationError("CHECKPOINT_PACKET_INVALID")
+    return BRANCH_PREFIX + packet_id.lower()
+
+
+def _run(*args: str) -> str:
+    result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                            check=False, timeout=300)
+    if result.returncode:
+        raise CheckpointPublicationError(f"CHECKPOINT_TRANSPORT_FAILED: {result.stderr[-300:]}")
+    return result.stdout.strip()
+
+
+def remote_head(clone: Path, branch: str) -> str | None:
+    ref = "refs/heads/" + branch
+    raw = _run("git", "-C", str(clone), "ls-remote", "--refs", "origin", ref)
+    if not raw:
+        return None
+    fields = raw.split()
+    if len(fields) != 2 or fields[1] != ref or not re.fullmatch(r"[0-9a-f]{40}", fields[0]):
+        raise CheckpointPublicationError("CHECKPOINT_REMOTE_REF_UNVERIFIED")
+    return fields[0]
+
+
+def create_branch(clone: Path, branch: str, head: str) -> None:
+    if not branch.startswith(BRANCH_PREFIX) or branch_name(branch.removeprefix(BRANCH_PREFIX)) != branch:
+        raise CheckpointPublicationError("CHECKPOINT_BRANCH_INVALID")
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise CheckpointPublicationError("CHECKPOINT_HEAD_INVALID")
+    ref = "refs/heads/" + branch
+    # An empty expected ref is Git's atomic create-only lease: it cannot
+    # overwrite an existing branch, even with a fast-forward candidate.
+    _run("git", "-C", str(clone), "push", f"--force-with-lease={ref}:", "origin", f"{head}:{ref}")
+
+
+def list_prs(repository: str, branch: str) -> list[dict]:
+    rows = json.loads(_run("gh", "pr", "list", "--repo", repository, "--state", "all", "--head", branch,
+                           "--limit", "100", "--json", PR_FIELDS))
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise CheckpointPublicationError("CHECKPOINT_PR_LOOKUP_UNVERIFIED")
+    return rows
+
+
+def create_draft(repository: str, branch: str, title: str, body: str) -> None:
+    _run("gh", "pr", "create", "--repo", repository, "--base", "main", "--head", branch,
+         "--draft", "--title", title, "--body", body)
+
+
+def exact_draft(rows: list[dict], repo: str, branch: str, head: str) -> dict | None:
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise CheckpointPublicationError("CHECKPOINT_PR_LOOKUP_UNVERIFIED")
+    if not rows:
+        return None
+    if len(rows) != 1:
+        raise CheckpointPublicationError("CHECKPOINT_PR_AMBIGUOUS")
+    pr = rows[0]
+    number = pr.get("number")
+    source = pr.get("headRepository")
+    if (type(number) is not int or number <= 0 or pr.get("url") != f"https://github.com/{repo}/pull/{number}"
+            or pr.get("state") != "OPEN" or pr.get("isDraft") is not True
+            or pr.get("isCrossRepository") is not False or pr.get("headRefName") != branch
+            or pr.get("headRefOid") != head or pr.get("baseRefName") != "main"
+            or not isinstance(source, dict) or source.get("nameWithOwner") != repo):
+        raise CheckpointPublicationError("CHECKPOINT_PR_IDENTITY_CHANGED")
+    return {"number": number, "url": pr["url"], "branch": branch, "head_sha": head, "is_draft": True}
+
+
+def publish_checkpoint(clone: Path, checkpoint: dict[str, Any], *,
+                       authorized: Callable[[], bool], protection_ready: Callable[[str], bool],
+                       current_claim: Callable[[], bool],
+                       observe_head: Callable = remote_head, observe_prs: Callable = list_prs,
+                       push_new: Callable = create_branch, open_draft: Callable = create_draft) -> dict:
+    """Create or recover one exact draft; no delivery/acceptance credit is issued.
+
+    Must be called under the resident's existing publication ownership boundary;
+    injected claim/authority/protection checks must re-read real evidence.
+    """
+    repo, pid, head, base = (checkpoint.get(k) for k in ("repository", "packet_id", "head_sha", "base_sha"))
+    branch = branch_name(pid)
+    if (not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+            or not all(isinstance(s, str) and re.fullmatch(r"[0-9a-f]{40}", s) and s != "0" * 40 for s in (head, base))
+            or head == base or checkpoint.get("kind") != "INCOMPLETE_IMPLEMENTATION"
+            or checkpoint.get("completion_verified") is not False or checkpoint.get("preflight_passed") is not False
+            or checkpoint.get("published") is not False
+            or checkpoint.get("ref") != f"refs/iron-god/checkpoints/{pid.lower()}"):
+        raise CheckpointPublicationError("CHECKPOINT_RECORD_INVALID")
+    criteria = checkpoint.get("remaining_criteria")
+    if not isinstance(criteria, list) or not criteria or not all(isinstance(c, str) and c for c in criteria):
+        raise CheckpointPublicationError("CHECKPOINT_CRITERIA_INVALID")
+    origin = _run("git", "-C", str(clone), "remote", "get-url", "--push", "origin")
+    fetch = _run("git", "-C", str(clone), "remote", "get-url", "origin")
+    urls = {f"https://github.com/{repo}", f"https://github.com/{repo}.git", f"git@github.com:{repo}.git",
+            f"ssh://git@github.com/{repo}.git"}
+    if origin not in urls or fetch not in urls:
+        raise CheckpointPublicationError("CHECKPOINT_ORIGIN_MISMATCH")
+    if _run("git", "-C", str(clone), "rev-parse", "--verify", checkpoint["ref"]) != head:
+        raise CheckpointPublicationError("CHECKPOINT_PIN_CHANGED")
+    _run("git", "-C", str(clone), "merge-base", "--is-ancestor", base, head)
+
+    def fence() -> None:
+        if authorized() is not True or current_claim() is not True or protection_ready(repo) is not True:
+            raise CheckpointPublicationError("CHECKPOINT_PUBLICATION_NOT_AUTHORIZED")
+
+    fence()
+    observed = observe_head(clone, branch)
+    if observed not in {None, head}:
+        raise CheckpointPublicationError("CHECKPOINT_REMOTE_HEAD_CHANGED")
+    pr = exact_draft(observe_prs(repo, branch), repo, branch, head)
+    if pr is not None:
+        if observed != head:
+            raise CheckpointPublicationError("CHECKPOINT_REMOTE_HEAD_UNVERIFIED")
+        return pr
+    if observed is None:
+        fence()
+        push_new(clone, branch, head)
+    if observe_head(clone, branch) != head:
+        raise CheckpointPublicationError("CHECKPOINT_REMOTE_HEAD_CHANGED")
+    # A previous create may have succeeded before its caller recorded the PR.
+    pr = exact_draft(observe_prs(repo, branch), repo, branch, head)
+    if pr is None:
+        fence()
+        open_draft(repo, branch, f"Iron God incomplete checkpoint [{pid}]"[:120],
+                   f"Incomplete implementation; not accepted or ready for merge.\n\nPacket: {pid}\n"
+                   f"Original base: {base}\nCheckpoint head: {head}\nNative preflight failed.\n\n"
+                   "Remaining acceptance criteria:\n" + "\n".join(f"- {c}" for c in criteria))
+        pr = exact_draft(observe_prs(repo, branch), repo, branch, head)
+    if pr is None or observe_head(clone, branch) != head:
+        raise CheckpointPublicationError("CHECKPOINT_PUBLICATION_UNCONFIRMED")
+    return pr
