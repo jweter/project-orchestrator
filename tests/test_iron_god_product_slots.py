@@ -87,12 +87,15 @@ def install_milestone(env, monkeypatch, n, *, conflicting=False):
     return items
 
 
-def commit_ready(env):
+def commit_ready(env, *, with_oracle=False):
     packet = env.launches[-1]
     active = env.product.active()
     tree = Path(packet["worktree"])
     source = tree / packet["slice"]["build"]["module_path"]
     source.write_text("def add_two(value):\n    return value + 2\n", encoding="utf-8")
+    if with_oracle:
+        test = tree / packet["slice"]["tests"][0]
+        test.write_text("from pkg.module_00 import add_two\ndef test_value():\n    assert add_two(1) == 3\n", encoding="utf-8")
     git(tree, "add", ".")
     git(tree, "-c", "user.name=Fixture", "-c", "user.email=f@example.com", "commit", "-qm", "Implement helper")
     head = git(tree, "rev-parse", "HEAD")
@@ -231,10 +234,10 @@ def test_generation_drain_harvests_without_dispatching_new_slices(world, monkeyp
     assert len(world.launches) == 1
 
 
-def fail_committed_preflight(world, monkeypatch, *, wrong_head=False, dirty=False):
+def fail_committed_preflight(world, monkeypatch, *, wrong_head=False, dirty=False, with_oracle=False):
     install_milestone(world, monkeypatch, 1)
     assert world.step()["status"] == "DISPATCHED"
-    packet, active, head = commit_ready(world)
+    packet, active, head = commit_ready(world, with_oracle=with_oracle)
     assert world.step()["status"] == "VERIFYING_PRODUCT_SLOTS"
     # Simulate the native failure handback with a real nonzero process exit.
     proc = subprocess.run([sys.executable, "-c", "raise SystemExit(1)"],
@@ -419,3 +422,61 @@ def test_checkpoint_commissioning_does_not_run_when_protection_is_missing(world,
     monkeypatch.setattr(cp, "protection_ready", lambda _: False)
     world.step()
     assert not calls and packet["packet_id"] not in world.product.publications()["items"]
+
+
+@pytest.mark.parametrize("mode", ["complete", "test_tamper", "no_change", "outside", "failed_preflight", "stale_preflight", "baseline_match"])
+def test_checkpoint_worker_resumes_exact_code_and_preserves_oracle(world, monkeypatch, mode):
+    import copy
+    from scripts import iron_god_product_worker as worker
+    packet, _, head = fail_committed_preflight(world, monkeypatch, with_oracle=True)
+    world.step(draining=True)
+    clone = world.product.clone(packet["repository"])
+    branch = "checkpoint-test-" + mode
+    tree = world.tmp / "ct"
+    git(clone, "worktree", "add", "-b", branch, str(tree), head)
+    resumed = copy.deepcopy(packet)
+    resumed.update(packet_id="CONTINUATION-1", base_sha=head, branch=branch, worktree=str(tree))
+    resumed["planning"]["source_head_sha"] = head
+    resumed["continuation"] = {"original_base_sha": packet["base_sha"], "checkpoint_packet_id": packet["packet_id"],
+        "head_sha": head, "failure_tail": "fixture native check failure", "pr": {"number": 42,
+        "branch": "iron-god/checkpoint/" + packet["packet_id"].lower(), "head_sha": head, "is_draft": True,
+        "url": f"https://github.com/{packet['repository']}/pull/42"}}
+    module = resumed["slice"]["build"]["module_path"]
+    test = resumed["slice"]["tests"][0]
+    oracle = (tree / test).read_bytes()
+    checks = []
+    def agent(ws, prompt, files, check):
+        check()
+        assert files == [module] and "fixture native check failure" in prompt
+        if mode != "no_change":
+            with (ws / module).open("a", encoding="utf-8") as f:
+                f.write("\n# corrected candidate\n")
+        if mode == "test_tamper":
+            (ws / test).write_text("# replaced oracle", encoding="utf-8")
+        if mode == "outside":
+            (ws / "unauthorized.py").write_text("# out of scope", encoding="utf-8")
+    def gate(ws, base, paths):
+        assert base == packet["base_sha"] and set(paths) == {module, test}
+        checks.append(base)
+    def native(ws, check, timeout):
+        check()
+        ok = mode != "failed_preflight"
+        return {"command": "python engineering/preflight.py", "head_sha": head if mode == "stale_preflight" else git(ws, "rev-parse", "HEAD"),
+                "ok": ok, "returncode": 0 if ok else 1, "baseline_match": mode == "baseline_match",
+                "output_tail": "fixture"}
+    result = worker.execute_product_packet(resumed, authority=lambda: True, run_agent=agent, gates=gate,
+        preflight=native, format_files=lambda *_: "unchanged", directed_tests=lambda *_: {"ok": True})
+    expected = {"complete": "PASS", "test_tamper": "REVIEW_REQUIRED", "outside": "REVIEW_REQUIRED",
+                "no_change": "FAIL", "failed_preflight": "FAIL", "stale_preflight": "ENVIRONMENT_FAILURE",
+                "baseline_match": "ENVIRONMENT_FAILURE"}[mode]
+    assert result["status"] == expected, result
+    if mode in {"complete", "failed_preflight"}:
+        assert result["head_sha"] != head and checks == [packet["base_sha"]]
+        assert (tree / test).read_bytes() == oracle
+        assert git(tree, "rev-parse", "HEAD^") == head
+        assert result["verification"][-1]["head_sha"] == result["head_sha"]
+    elif mode in {"stale_preflight", "baseline_match"}:
+        assert result["head_sha"] != head and checks == [packet["base_sha"]]
+        assert "CHECKPOINT_NATIVE_EVIDENCE_UNVERIFIED" in result["summary"]
+    else:
+        assert git(tree, "rev-parse", "HEAD") == head and not checks

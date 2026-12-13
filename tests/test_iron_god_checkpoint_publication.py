@@ -126,3 +126,56 @@ def test_create_response_lost_after_github_accepts_it(world):
         publish(open_draft=ambiguous)
     assert publish()["number"] == 4
     assert state["pushes"] == state["creates"] == 1
+
+
+def test_same_branch_update_uses_exact_prior_and_is_replayable(world, monkeypatch):
+    state, _, publish = world
+    pr = publish()
+    new_head = "c" * 40
+    def run(*args):
+        if "get-url" in args:
+            return f"https://github.com/{REPO}.git"
+        if "rev-parse" in args:
+            return new_head
+        assert "merge-base" in args
+        return ""
+    monkeypatch.setattr(cp, "_run", run)
+    def push(clone, branch, previous, head):
+        assert branch == BRANCH and previous == HEAD and head == new_head
+        state.update(head=head, pushes=state["pushes"] + 1)
+        state["prs"][0]["headRefOid"] = head
+    kwargs = dict(candidate_ref="refs/iron-god/accepted/continuation-1", authorized=lambda: state["allowed"],
+                  current_claim=lambda: state["claim"], protection_ready=lambda _: state["protected"],
+                  observe_head=lambda *_: state["head"], observe_prs=lambda *_: state["prs"], push=push)
+    result = cp.update_draft(Path("clone"), REPO, PID, pr, new_head, **kwargs)
+    assert result == cp.update_draft(Path("clone"), REPO, PID, pr, new_head, **kwargs)
+    assert result["number"] == pr["number"] and result["is_draft"] is True and result["head_sha"] == new_head
+    assert state["pushes"] == 2 and state["creates"] == 1
+    state["head"] = BASE
+    with pytest.raises(cp.CheckpointPublicationError, match="REMOTE_HEAD_CHANGED"):
+        cp.update_draft(Path("clone"), REPO, PID, pr, new_head, **kwargs)
+    assert state["pushes"] == 2
+
+
+def test_advance_branch_is_fast_forward_and_compare_and_swap(tmp_path):
+    import subprocess
+    def git(cwd, *args):
+        return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
+    git(tmp_path, "init", "--bare", "remote.git")
+    git(tmp_path, "init", "-b", "main", "clone")
+    clone = tmp_path / "clone"
+    git(clone, "remote", "add", "origin", str(tmp_path / "remote.git"))
+    heads = []
+    for message in ("first", "second", "third"):
+        git(clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-m", message)
+        heads.append(git(clone, "rev-parse", "HEAD"))
+    first, second, third = heads
+    cp.create_branch(clone, BRANCH, first)
+    cp.advance_branch(clone, BRANCH, first, second)
+    with pytest.raises(cp.CheckpointPublicationError):
+        cp.advance_branch(clone, BRANCH, first, third)
+    with pytest.raises(cp.CheckpointPublicationError):
+        cp.advance_branch(clone, BRANCH, second, first)
+    assert cp.remote_head(clone, BRANCH) == second
+    cp.advance_branch(clone, BRANCH, second, third)
+    assert cp.remote_head(clone, BRANCH) == third
