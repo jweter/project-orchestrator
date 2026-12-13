@@ -2232,6 +2232,9 @@ def advance_product_lane(
             gates=gates or (lambda *args: default_gates(release_repo)(*args)), liveness=liveness,
             authority_check=authority_check)
         coding_pending = coding.records(lane.root)
+        if lane.active_path.exists() and not lane.active():
+            return _report(lane, {"status": "ACTIVE_WORKER_STATE_UNVERIFIED",
+                                  "detail": "Preserve the existing active record and reconcile its identity before dispatch"})
         coding_events.extend(recover_unreserved_coding_leases(lane, pool))
     except (OSError, ValueError, RuntimeError) as exc:
         return _report(lane, {"status": "PRODUCT_VERIFICATION_STATE_UNVERIFIED", "detail": str(exc)})
