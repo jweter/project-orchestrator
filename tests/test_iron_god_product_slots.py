@@ -336,3 +336,86 @@ def test_corrupt_checkpoint_pin_never_releases_crashed_reservation(world, monkey
     git(world.product.clone(packet["repository"]), "update-ref", row["ref"], packet["base_sha"], head)
     world.step(draining=True)
     assert world.product.occupied() == 1 and len(world.launches) == 1 and not world.github.pushed
+
+
+def checkpoint_commissioning(world, monkeypatch, *, interrupted=False):
+    from project_orchestrator import iron_god_resident_checkpoints as cp
+    packet, active, head = fail_committed_preflight(world, monkeypatch)
+    world.step(draining=True)  # preserve, release old worker; no publication on a generation drain
+    calls = []
+    world.policy["portfolio_rotation"]["checkpoint_publication"] = True
+    monkeypatch.setattr(cp, "protection_ready", lambda _: True)
+    def publish(clone, row, *, authorized, current_claim, protection_ready):
+        assert authorized() and current_claim() and protection_ready(row["repository"])
+        assert row["head_sha"] == head and row["packet_id"] == packet["packet_id"]
+        assert world.product.occupied() == 0
+        calls.append(row["head_sha"])
+        if interrupted and len(calls) == 1:
+            raise OSError("simulated response lost")
+        return {"number": 42, "url": f"https://github.com/{row['repository']}/pull/42",
+                "head_sha": head, "branch": cp.transport.branch_name(row["packet_id"]), "is_draft": True}
+    monkeypatch.setattr(cp.transport, "publish_checkpoint", publish)
+    return cp, packet, active, head, calls
+
+
+def test_resident_publishes_exact_incomplete_draft_without_acceptance(world, monkeypatch):
+    cp, packet, _, head, calls = checkpoint_commissioning(world, monkeypatch)
+    world.step()
+    pub = world.product.publications()["items"][packet["packet_id"]]
+    assert pub["state"] == "CHECKPOINT_DRAFT" and pub["pr"]["head_sha"] == head
+    state = lane.backlog.load_state(world.product.root)["items"][packet["slice"]["id"]]
+    assert state["outcome"] == lane.backlog.CHECKPOINT_INCOMPLETE and state["attempts"] == 1
+    assert state["engineering_failure_packets"][packet["packet_id"]] == "NATIVE_PREFLIGHT_FAILED"
+    assert world.product.ledger()["packets"][packet["packet_id"]]["state"] == "BLOCKED"
+    assert cp.checkpoint_owned_paths(world.product, lambda _: [], packet["repository"]) == pub["reserved_paths"]
+    assert cp.checkpoint_owned_paths(world.product, lambda _: [], REPOS[0]) == []
+    assert cleanup.classify(world.product.root, Path(packet["worktree"]))["class"] == "PUBLICATION_OPEN"
+    world.step()
+    assert len(calls) == len(world.launches) == 1 and not world.github.pushed
+
+
+def test_resident_recovers_publication_intent_after_transport_error(world, monkeypatch):
+    _, packet, _, head, calls = checkpoint_commissioning(world, monkeypatch, interrupted=True)
+    world.step()
+    pub = world.product.publications()["items"][packet["packet_id"]]
+    assert pub["state"] == "CHECKPOINT_PENDING" and "response lost" in pub["reason"]
+    # A stale worker result or scheduling note cannot steal the pending claim.
+    lane.backlog.record_item(world.product.root, packet["slice"]["id"], packet_id=packet["packet_id"], outcome="FAIL")
+    lane.backlog.record_block(world.product.root, packet["slice"]["id"], outcome="BLOCKED_CONFLICT")
+    world.step()
+    assert world.product.publications()["items"][packet["packet_id"]]["state"] == "CHECKPOINT_DRAFT"
+    assert calls == [head, head] and len(world.launches) == 1
+
+
+def test_checkpoint_publication_denied_owner_never_calls_transport(world, monkeypatch):
+    _, packet, _, _, calls = checkpoint_commissioning(world, monkeypatch)
+    world.identity["decision"] = DENIED
+    world.step()
+    assert not calls and packet["packet_id"] not in world.product.publications()["items"]
+
+
+def test_checkpoint_publication_never_treats_corrupt_ledger_as_empty(world, monkeypatch):
+    _, _, _, _, calls = checkpoint_commissioning(world, monkeypatch)
+    world.product.publications_path.write_text("{broken", encoding="utf-8")
+    assert world.step()["status"] == "PRODUCT_PUBLICATION_STATE_UNVERIFIED"
+    assert not calls and world.product.publications_path.read_text() == "{broken"
+
+
+def test_checkpoint_holds_only_its_slice_and_unrelated_work_still_dispatches(world, monkeypatch):
+    _, packet, _, _, calls = checkpoint_commissioning(world, monkeypatch)
+    path = world.release / lane.backlog.BACKLOG_PATH
+    data = json.loads(path.read_text())
+    other = backlog_item("OTHER", REPOS[0])
+    data["items"].append(other)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    result = world.step()
+    assert result["status"] == "DISPATCHED" and result["repository"] == REPOS[0], result
+    assert len(calls) == 1 and len(world.launches) == 2
+    assert world.product.publications()["items"][packet["packet_id"]]["state"] == "CHECKPOINT_DRAFT"
+
+
+def test_checkpoint_commissioning_does_not_run_when_protection_is_missing(world, monkeypatch):
+    cp, packet, _, _, calls = checkpoint_commissioning(world, monkeypatch)
+    monkeypatch.setattr(cp, "protection_ready", lambda _: False)
+    world.step()
+    assert not calls and packet["packet_id"] not in world.product.publications()["items"]

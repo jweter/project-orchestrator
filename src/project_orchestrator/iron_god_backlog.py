@@ -79,7 +79,8 @@ DIRECT_ATTEMPTS = 1  # measured: a repeated directed edit re-emits the same answ
 AGENT_ID = "iron-god"  # the assignee this engine builds; every other assignee owns its own items
 EXTERNAL_MERGE_REVALIDATION_REQUIRED = "EXTERNAL_MERGE_REVALIDATION_REQUIRED"
 ENGINEERING_RECOVERY_RESERVED = "ENGINEERING_RECOVERY_RESERVED"
-IN_FLIGHT = {"DISPATCHED", "ACCEPTED_LOCAL", "PR_BLOCKED", EXTERNAL_MERGE_REVALIDATION_REQUIRED,
+CHECKPOINT_INCOMPLETE = "CHECKPOINT_INCOMPLETE"
+IN_FLIGHT = {CHECKPOINT_INCOMPLETE, "DISPATCHED", "ACCEPTED_LOCAL", "PR_BLOCKED", EXTERNAL_MERGE_REVALIDATION_REQUIRED,
              ENGINEERING_RECOVERY_RESERVED}
 EXTERNAL = "COMPLETED_EXTERNALLY"  # verified on main by the worker: approved tests pass and the module changed
 
@@ -233,6 +234,8 @@ def _record_item_unlocked(lane_root: Path, item_id: str, *, packet_id: str, outc
     """One attempt's outcome; MERGED marks the item done for dependency and dispatch purposes."""
     state = load_state(lane_root)
     row = state.setdefault("items", {}).setdefault(item_id, {"attempts": 0, "packets": []})
+    if row.get("outcome") == CHECKPOINT_INCOMPLETE:
+        return row  # explicit continuation transition required; never overwrite with a late handback
     recovery = row.get("engineering_recovery_reservation")
     if isinstance(recovery, dict):
         if packet_id != recovery.get("packet_id"):
@@ -356,6 +359,28 @@ def record_item(lane_root: Path, item_id: str, *, packet_id: str, outcome: str,
         release_lifecycle_lock(lock)
 
 
+def claim_incomplete_checkpoint(lane_root: Path, item_id: str, *, packet_id: str, head_sha: str) -> bool:
+    """Bind the existing failed packet to its draft; no new attempt or delivery credit."""
+    if not isinstance(head_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", head_sha) or head_sha == "0" * 40:
+        return False
+    lock = acquire_lifecycle_lock(state_path(lane_root))
+    try:
+        state = load_state(lane_root)
+        row = state["items"].get(item_id, {})
+        if (row.get("packets") or [None])[-1] != packet_id:
+            return False
+        identity = {"packet_id": packet_id, "head_sha": head_sha}
+        if row.get("outcome") == CHECKPOINT_INCOMPLETE:
+            return row.get("incomplete_checkpoint") == identity
+        if row.get("outcome") != "FAIL: canonical preflight failed" or row.get("engineering_recovery_reservation"):
+            return False
+        row.update(outcome=CHECKPOINT_INCOMPLETE, incomplete_checkpoint=identity, updated_at_utc=_now())
+        atomic_json(state_path(lane_root), state)
+        return True
+    finally:
+        release_lifecycle_lock(lock)
+
+
 def record_external_merge_observation(lane_root: Path, item_id: str, *, packet_id: str) -> None:
     """Retain the exact packet's reservation and retry history; never infer acceptance."""
     lock = acquire_lifecycle_lock(state_path(lane_root))
@@ -412,6 +437,8 @@ def _record_block_unlocked(lane_root: Path, item_id: str, *, outcome: str) -> di
     """A turn that did not start (e.g. its files are under another developer's open PR): no attempt is used."""
     state = load_state(lane_root)
     row = state.setdefault("items", {}).setdefault(item_id, {"attempts": 0, "packets": []})
+    if row.get("outcome") == CHECKPOINT_INCOMPLETE:
+        return row  # a scheduling note cannot erase an incomplete draft claim
     if "engineering_recovery_reservation" in row:
         return row  # a scheduling note cannot erase an exact recovery reservation
     # Accepted outcomes are terminal: late worker reports or scheduling blocks
