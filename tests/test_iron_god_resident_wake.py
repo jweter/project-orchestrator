@@ -177,3 +177,32 @@ def test_commit_hint_rejects_bad_identity_and_owner_reclaim_wins(tmp_path, wake)
         assert hint(tmp_path)  # revoked authority did not consume the hint
     finally:
         pool.shutdown()
+
+
+@pytest.mark.parametrize("status,hint,draining,expected", [
+    ("DISPATCHED", True, False, True), ("DISPATCHED", False, False, False),
+    ("WAITING_FOR_RUNTIME_LEASE", True, False, False), ("DISPATCHED", True, True, False),
+    ("ACCEPTED_LOCAL", False, False, True),
+])
+def test_parallel_refill_wake_only_after_confirmed_dispatch(tmp_path, monkeypatch, wake, status, hint, draining, expected):
+    from project_orchestrator import iron_god_canon_lane, iron_god_product_lane
+    from project_orchestrator.state_io import atomic_json
+    monkeypatch.setattr(iron_god_canon_lane, "load_policy", lambda _: {"policy": "fixture"})
+    monkeypatch.setattr(iron_god_canon_lane, "advance_commissioning_lane", lambda *a, **kw: {"status": "IDLE_NO_READY_SLICE"})
+    state = tmp_path / "state"
+    persisted = state / "iron-god-products" / "lane-status.json"
+    def advance(*args, **kwargs):
+        assert not wake.is_set()
+        result = {"status": status, "parallel_refill_hint": hint}
+        atomic_json(persisted, result)
+        return result
+    monkeypatch.setattr(iron_god_product_lane, "advance_product_lane", advance)
+    supervisor_runtime.commissioning_products(state, tmp_path, [], supervisor={}, release_sha="a" * 40, draining=draining)
+    assert persisted.exists() and wake.is_set() is expected
+    if expected:
+        pool = ParallelWorkerPool()
+        try:
+            assert supervisor_runtime.wait_for_completion_or_reclaim(pool, 300, state, wake=wake,
+                owner_status_fn=lambda _: "OWNER_CONTROL_ACTIVE") == "OWNER_RECLAIMED"
+        finally:
+            pool.shutdown()

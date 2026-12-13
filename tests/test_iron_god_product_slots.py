@@ -857,6 +857,9 @@ def test_parallel_resident_dispatches_nineteen_independent_coding_workers(world,
         assert turn["status"] == "DISPATCHED", turn
         assert turn["workforce"]["coding_reserved"] == i + 1
         assert turn["workforce"]["coding_dispatch_limit"] == 19
+        assert turn["parallel_refill_hint"] is (i < 18)
+        assert turn["workforce"]["model_generation_limit"] == 1
+        assert turn["workforce"]["model_execution_mode"] == "EXCLUSIVE_MODEL_SLOT"
     assert world.product.active() is None
     assert len(world.launches) == len(coding.records(world.product.root)) == world.pool.running(coding.RUNTIME) == 19
     assert len({p["development_slot"]["lease_worker_id"] for p in world.launches}) == 19

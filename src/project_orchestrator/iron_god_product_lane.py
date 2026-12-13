@@ -250,6 +250,10 @@ def _report(lane: ProductLane, payload: dict[str, Any]) -> dict[str, Any]:
                      "occupied": slots.active_count(lane.root),
                      "coding_reserved": slots.coding_count(lane.root),
                      "coding_dispatch_limit": getattr(lane, "coding_dispatch_limit", 1),
+                     # Reservation capacity is not inference capacity: all
+                     # guarded_generate/guarded_session callers still serialize.
+                     "model_execution_mode": "EXCLUSIVE_MODEL_SLOT",
+                     "model_generation_limit": 1,
                      "verifying": [{"packet_id": row["packet_id"], "repository": row["repository"],
                                     "head_sha": row.get("verification_head")} for _, row in verifying]}
     except (OSError, ValueError):
@@ -3973,8 +3977,21 @@ def launch_coding_packet(lane: ProductLane, release_repo: Path, ledger: dict, pa
     _advance_cursor(lane, repo, pid)
     working_memory.record(lane.state_root, repo, "DISPATCHED", packet_id=pid, detail=f"base {packet['base_sha']}",
                           active={"packet_id": pid, "repository": repo, "worker_pid": worker["pid"], "started_at_utc": _now()})
+    # This hint is only a request for another ordinary resident pass. No
+    # dispatch occurs here, and every next pass must recheck owner, memory,
+    # backlog, capacity and scope. A failed probe cannot undo a real launch.
+    refill = False
+    try:
+        snapshot = pool.snapshot()
+        refill = (slots.same_authority(authority_check(), reservation["slot_proof"])
+                  and slots.active_count(lane.root) < lane.slot_limit
+                  and slots.coding_count(lane.root) < lane.coding_dispatch_limit
+                  and snapshot["running"][WORKER_LEASE_RUNTIME] < snapshot["capacities"][WORKER_LEASE_RUNTIME])
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
+        pass
     return _report(lane, {"status": "DISPATCHED", "packet_id": pid, "repository": repo, "base_sha": packet["base_sha"],
-                          "worker_pid": worker["pid"], "scope": roots, "backlog_item": reservation["task_id"]})
+                          "worker_pid": worker["pid"], "scope": roots, "backlog_item": reservation["task_id"],
+                          "parallel_refill_hint": refill})
 
 
 def _repair_stamp(clone: Path) -> str:
