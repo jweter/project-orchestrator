@@ -1318,6 +1318,7 @@ def recover_ci_observation(lane: ProductLane, github: GitHub, packet_id: str,
                "BLOCKED_CI_OBSERVATION_TIMEOUT"}
     if (item.get("state") != "BLOCKED" or item.get("reason") not in reasons
             or not item.get("pr") or item.get("lane") in {"godot", "cpp"}
+            or not isinstance(item.get("branch"), str) or not item["branch"]
             or item.get("external_merge_observed")):
         return False
     head, repo, number = item["head_sha"], item["repository"], item["pr"]["number"]

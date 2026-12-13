@@ -3759,7 +3759,7 @@ def test_checkpoint_continuation_identity_requires_exact_same_repository_draft()
                                             require_draft=True) == "CONTINUATION_NOT_DRAFT"
 
 
-@pytest.mark.parametrize("mode", ["green", "red", "wrong_head", "draft", "race", "unverified", "repeated", "owner_review"])
+@pytest.mark.parametrize("mode", ["green", "red", "wrong_head", "draft", "race", "unverified", "repeated", "owner_review", "missing_branch"])
 def test_ci_block_recovers_exact_verified_head_without_bypassing_review(compact_env, monkeypatch, mode):
     env = compact_env
     backlog_env(env, [backlog_item("RS-1", REPOS[1])])
@@ -3788,12 +3788,17 @@ def test_ci_block_recovers_exact_verified_head_without_bypassing_review(compact_
     if mode == "repeated":
         blocked["recovered_ci_green"] = {"head_sha": head}
         pl._save_publications(lane, {pid: blocked})
+    if mode == "missing_branch":
+        blocked.pop("branch")
+        pl._save_publications(lane, {pid: blocked})
     merge = "review" if mode == "owner_review" else "auto"
     pl.advance_publications(lane, env.release, github=github, memory_root=env.memory, merge=merge)
     recovered = only_item(env)
     if mode not in {"green", "owner_review"}:
         assert recovered["state"] == "BLOCKED"
         assert not github.merged
+        if mode == "missing_branch":
+            assert len(observations) == 1  # terminal observation only, no CI recovery probe
         return
     assert recovered["state"] == "AWAITING_CI"
     assert recovered["recovered_ci_green"]["head_sha"] == head
