@@ -145,3 +145,45 @@ def test_existing_draft_does_not_exempt_another_pr(world):
     with pytest.raises(ValueError, match="CLAIM_UNVERIFIED"):
         advance()
     assert cp.remote_head(clone, branch) == head and state["creates"] == 1
+
+
+@pytest.mark.parametrize("mode", ["own_draft", "foreign", "oracle", "changed", "head_changed", "exhausted", "denied", "unprotected", "waiting", "stale_attempt", "race"])
+def test_adoption_exempts_only_exact_owned_draft(world, monkeypatch, mode):
+    state, req, clone, root, branch, commit, advance = world
+    head = commit(1)
+    pr = advance()
+    job = gd.read_job(root, req)
+    job["attempts"] = 1
+    if mode == "exhausted":
+        job["attempts"] = gd.MAX_ATTEMPTS
+    if mode == "stale_attempt":
+        job["attempt_token"] = "a" * 12
+    if mode == "waiting":
+        job["state"] = "WAITING"
+        job["resume_checkpoint"] = job.pop("preserved_checkpoint")["checkpoint"]
+    atomic_json(gd.job_path(root, req), job)
+    current = {**req, "reserved_conflicts": [req["gdscript"]["module"]]}
+    if mode == "changed":
+        current["objective"] = "not the original approved request"
+    if mode == "oracle":
+        current["reserved_conflicts"].append(req["gdscript"]["test_script"])
+    if mode == "head_changed":
+        updated = commit(2)
+        cp.advance_branch(clone, branch, head, updated)
+    if mode == "race":
+        verify = cp.verify_draft
+        seen = []
+        def raced(*args, **kwargs):
+            seen.append(1)
+            if len(seen) == 2:
+                state["authorized"] = False
+            return verify(*args, **kwargs)
+        monkeypatch.setattr(cp, "verify_draft", raced)
+    def foreign(observed):
+        assert observed == pr
+        return [req["gdscript"]["module"]] if mode == "foreign" else []
+    before = gd.read_job(root, req)
+    result = draft.adoption(root, current, clone, authorized=lambda: mode != "denied" and state["authorized"],
+                            protection_ready=lambda _: mode != "unprotected", foreign_paths=foreign)
+    assert result == (req if mode in {"own_draft", "waiting"} else None)
+    assert gd.read_job(root, req) == before and state["creates"] == 1

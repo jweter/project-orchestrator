@@ -140,3 +140,58 @@ def advance(root: Path, request: dict, clone: Path, *, authorized: Callable[[], 
     job["draft_checkpoint"] = {**journal, "state": "DRAFT", "target_head": head, "pr": pr}
     atomic_json(path, job)
     return pr
+
+
+def adoption(root: Path, current: dict, clone: Path, *, authorized: Callable[[], bool],
+             protection_ready: Callable[[str], bool], foreign_paths: Callable[[dict], list[str]]) -> dict | None:
+    """Recover the original admitted request, exempting only its exact draft.
+
+    Read-only: a scheduler must re-run this proof just before dispatch and
+    still acquire the existing runtime lease. Never clear a foreign reservation.
+    """
+    if not isinstance(current, dict) or not isinstance(current.get("gdscript"), dict):
+        return None
+    job = gd.read_job(root, current)
+    original = job.get("request")
+    journal = job.get("draft_checkpoint") or {}
+    saved = job.get("preserved_checkpoint") or {}
+    candidate = saved.get("checkpoint") or job.get("resume_checkpoint")
+    pr = journal.get("pr")
+    if (job.get("state") not in {"FAILED", "WAITING"} or not isinstance(original, dict)
+            or not _same_request(original, current) or job.get("base") != original.get("exact_head")
+            or not gd.eligible(original, repository=current["repository"], base=current["exact_head"])
+            or type(job.get("attempts")) is not int or not 0 <= job["attempts"] < gd.MAX_ATTEMPTS
+            or not isinstance(candidate, dict) or not isinstance(pr, dict)
+            or journal.get("state") != "DRAFT" or journal.get("target_head") != pr.get("head_sha")
+            or candidate.get("head_sha") != pr.get("head_sha")
+            or (saved and saved.get("attempt_token") != job.get("attempt_token"))):
+        return None
+    pid = "godot-" + gd.job_path(root, original).stem
+    repo = original["repository"]
+    if (journal.get("packet_id") != pid or journal.get("base_sha") != original["exact_head"]
+            or journal.get("branch") != transport.branch_name(pid)):
+        return None
+    module = original["gdscript"]["module"]
+    conflicts = current.get("reserved_conflicts")
+    if not isinstance(conflicts, list) or any(not isinstance(p, str) or p != module for p in conflicts):
+        return None
+    scope = {module, original["gdscript"]["test_script"]}
+    if original.get("graph_path"):
+        scope.add(original["graph_path"])
+    def fence() -> bool:
+        return (authorized() is True and protection_ready(repo) is True
+                and gd.read_job(root, original) == job and gd.verify_resume(original, clone, candidate))
+    if not fence():
+        return None
+    try:
+        if transport.verify_draft(clone, repo, pid, pr) != pr:
+            return None
+        other = foreign_paths(pr)
+        if (not isinstance(other, list) or any(not isinstance(p, str) or not p for p in other)
+                or _overlap(other, scope)):
+            return None
+        if transport.verify_draft(clone, repo, pid, pr) != pr or not fence():
+            return None
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        return None
+    return original
