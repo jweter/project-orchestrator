@@ -1,7 +1,7 @@
 from scripts.green_pr_merger import decide
 
 def pr(**kw):
-    x={"isDraft":False,"baseRefName":"main","author":{"login":"jweter"},"mergeStateStatus":"CLEAN",
+    x={"isDraft":False,"headRefName":"orchestrator/ordinary","baseRefName":"main","author":{"login":"jweter"},"mergeStateStatus":"CLEAN",
        "reviewDecision":"","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}
     x.update(kw); return x
 
@@ -652,3 +652,19 @@ def test_authenticated_summary_requires_bot_edits_exact_sha_and_later_reaction(m
         changed["code_review"][field] = value
         changed_body = merger.CODEX_SUMMARY_MARKER + "\n<!-- codex-review-state:v1 " + json.dumps(changed) + " -->"
         assert not check(comment={**c, "body": changed_body}, record={**node, "body": changed_body})
+
+
+def test_checkpoint_green_draft_never_auto_promotes(monkeypatch):
+    import scripts.green_pr_merger as merger
+
+    monkeypatch.setattr(merger, "blocking_review_findings", lambda *args: False)
+    monkeypatch.setattr(merger, "review_settled", lambda *args: True)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("checkpoint must not be promoted")
+    monkeypatch.setattr(merger.subprocess, "run", forbidden)
+    for prefix in merger.CHECKPOINT_BRANCH_PREFIXES:
+        row = pr(isDraft=True, headRefName=prefix + "task-1", number=7,
+                 headRefOid="a" * 40, createdAt="2020-01-01T00:00:00Z")
+        assert merger.promote("owner/repo", row)["decision"] == "DRAFT_IMPLEMENTATION_INCOMPLETE"
+        assert merger.decide({**row, "isDraft": False}).eligible
+    assert merger.decide(pr(isDraft=True, headRefName=None), allow_draft=True).reason == "DRAFT_BRANCH_UNVERIFIED"

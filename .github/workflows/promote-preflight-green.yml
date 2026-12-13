@@ -102,6 +102,14 @@ jobs:
           EXPECTED_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
+          # A green checkpoint can still be missing required implementation.
+          # Only an explicit completion path may mark this draft ready.
+          case "$BRANCH" in
+            iron-god/checkpoint/*|orchestrator/checkpoint/*|agent/checkpoint/*)
+              echo "Checkpoint draft requires explicit implementation completion."
+              exit 0
+              ;;
+          esac
           PR_NUMBER="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [ -z "$PR_NUMBER" ]; then
             echo "No PR exists yet. The portfolio orchestrator may open one after observing this verified gate."

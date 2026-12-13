@@ -93,7 +93,8 @@ class FakeGitHub:
 
     def pull_request(self, repo, number):
         unresolved = any(not t["resolved"] for t in self.threads)
-        return {"number": number, "headRefOid": self.heads[self.branches[number]], "baseRefName": "main",
+        return {"number": number, "headRefOid": self.heads[self.branches[number]], "headRefName": self.branches[number],
+                "headRepository": {"nameWithOwner": repo}, "isCrossRepository": False, "baseRefName": "main",
                 "state": "OPEN", "isDraft": False, "reviewDecision": None,
                 "mergeStateStatus": "BLOCKED" if unresolved else self.merge_state,
                 "statusCheckRollup": [{"status": "COMPLETED" if b in self.CONCLUSION else "IN_PROGRESS",
@@ -3703,3 +3704,56 @@ def test_roadmap_scope_reports_which_committed_blob_cannot_be_read(env, monkeypa
     monkeypatch.setattr(WORKER, "_git", failing_read)
     with pytest.raises(WORKER.PlanRejected, match=f"PLAN_ROADMAP_SCOPE_UNVERIFIABLE: {label}_GIT_EXIT_128_BLOB_MISSING"):
         WORKER.approved_roadmap_paths(checkout, base, packet, "pkg/extra.py", "tests/test_extra.py")
+
+
+@pytest.mark.parametrize("mutation,reason", [
+    ({"headRefOid": "e" * 40}, "CONTINUATION_HEAD_CHANGED"),
+    ({"headRefName": "unrelated"}, "CONTINUATION_BRANCH_IDENTITY_UNVERIFIED"),
+    ({"isCrossRepository": True}, "CONTINUATION_BRANCH_IDENTITY_UNVERIFIED"),
+    ({"headRepository": None}, "CONTINUATION_BRANCH_IDENTITY_UNVERIFIED"),
+    ({"state": "CLOSED"}, "CONTINUATION_PR_NOT_OPEN_OR_MISMATCHED"),
+    ({"baseRefName": "release"}, "CONTINUATION_BASE_CHANGED"),
+])
+def test_review_continuation_refuses_changed_remote_identity_without_spending_attempt(compact_env, monkeypatch, mutation, reason):
+    env = compact_env
+    runner, github = Runner(), FakeGitHub(("pass",))
+    _pid, _item, head = published(env, runner, github)
+    github.threads = [review_thread("T1", head)]
+    step(env, runner, github, allow=False)
+    assert only_item(env)["state"] == "REPAIR_PENDING"
+    original = github.pull_request
+    monkeypatch.setattr(github, "pull_request", lambda repo, number: {**original(repo, number), **mutation})
+    result = step(env, runner, github)
+    assert result["reason"] == reason
+    assert only_item(env)["state"] == "BLOCKED"
+    assert only_item(env).get("repair_attempts", 0) == 0
+    assert runner.spawned == 1 and pl.ProductLane(env.state).active() is None
+
+
+def test_continuation_rechecks_head_after_worktree_creation(compact_env, monkeypatch):
+    env = compact_env
+    runner, github = Runner(), FakeGitHub(("pass",))
+    _pid, item, head = published(env, runner, github)
+    github.threads = [review_thread("T1", head)]
+    step(env, runner, github, allow=False)
+    original = pl._git
+    def moved(cwd, *args, **kw):
+        result = original(cwd, *args, **kw)
+        if args[:2] == ("worktree", "add") and "igr/" in str(args):
+            github.heads[item["branch"]] = "e" * 40
+        return result
+    monkeypatch.setattr(pl, "_git", moved)
+    result = step(env, runner, github)
+    assert result["reason"] == "CONTINUATION_HEAD_CHANGED"
+    assert only_item(env).get("repair_attempts", 0) == 0 and runner.spawned == 1
+
+
+def test_checkpoint_continuation_identity_requires_exact_same_repository_draft():
+    head = "a" * 40
+    branch = "iron-god/checkpoint/task-1"
+    row = {"number": 1, "headRefOid": head, "headRefName": branch, "baseRefName": "main",
+           "headRepository": {"nameWithOwner": REPOS[0]}, "isCrossRepository": False,
+           "state": "OPEN", "isDraft": True}
+    assert pl.continuation_identity_problem(REPOS[0], branch, 1, head, row, require_draft=True) is None
+    assert pl.continuation_identity_problem(REPOS[0], branch, 1, head, {**row, "isDraft": False},
+                                            require_draft=True) == "CONTINUATION_NOT_DRAFT"

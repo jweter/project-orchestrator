@@ -742,7 +742,7 @@ def record_product_memory(release_repo: Path, packet: dict[str, Any], *, pr: dic
 class GitHub:
     """The only outward-facing operations of the lane: push, open, inspect and merge one pull request."""
 
-    PR_FIELDS = ("number,headRefOid,baseRefName,state,isDraft,mergeStateStatus,reviewDecision,"
+    PR_FIELDS = ("number,headRefOid,headRefName,headRepository,isCrossRepository,baseRefName,state,isDraft,mergeStateStatus,reviewDecision,"
                  "statusCheckRollup,createdAt,author,mergeCommit,mergedAt")
 
     def __init__(self, release_repo: Path | None = None) -> None:
@@ -1957,7 +1957,8 @@ def advance_product_lane(
         resources=resources)
     if recovery is not None:
         return _report(lane, recovery)
-    published = advance_publications(lane, release_repo, github=github or GitHub(release_repo), memory_root=memory_root,
+    github = github or GitHub(release_repo)
+    published = advance_publications(lane, release_repo, github=github, memory_root=memory_root,
                                      merge=merge, release_sha=release_sha,
                                      authority=lambda: evaluate_execution_authority(
                                          owner_controller.control_root(state_root), release_sha=release_sha))
@@ -2078,7 +2079,8 @@ def advance_product_lane(
                                   "detail": f"{type(exc).__name__}: {str(exc)[:200]}"})
         try:
             result = dispatch_repair(lane, release_repo, ledger, pid, publications, release_sha=release_sha,
-                                     spawn=spawn, owned_paths=owned_paths, lease_id=lease.lease_id)
+                                     spawn=spawn, owned_paths=owned_paths, lease_id=lease.lease_id,
+                                     github=github, authority_check=authority_check)
         except BaseException:
             release_failed_dispatch(lane, pool, lease.lease_id)
             raise
@@ -3542,9 +3544,35 @@ def _repair_stamp(clone: Path) -> str:
     return stamp
 
 
+def continuation_identity_problem(repository: str, branch: str, number: int, head: str,
+                                  observed: dict[str, Any], *, require_draft: bool = False) -> str | None:
+    """Compare a live PR with its existing claim, not with its title or author alone.
+
+    The same predicate supports incomplete draft adoption: a fork, retargeted branch, stale
+    head, missing field, or closed PR is never a valid continuation target.
+    """
+    if (not isinstance(branch, str) or not branch or type(number) is not int or number <= 0
+            or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)):
+        return "CONTINUATION_RECORD_INVALID"
+    if observed.get("number") != number or observed.get("state") != "OPEN":
+        return "CONTINUATION_PR_NOT_OPEN_OR_MISMATCHED"
+    if observed.get("baseRefName") != "main":
+        return "CONTINUATION_BASE_CHANGED"
+    source = observed.get("headRepository")
+    if (observed.get("isCrossRepository") is not False or not isinstance(source, dict)
+            or source.get("nameWithOwner") != repository or observed.get("headRefName") != branch):
+        return "CONTINUATION_BRANCH_IDENTITY_UNVERIFIED"
+    if observed.get("headRefOid") != head:
+        return "CONTINUATION_HEAD_CHANGED"
+    if require_draft and observed.get("isDraft") is not True:
+        return "CONTINUATION_NOT_DRAFT"
+    return None
+
+
 def dispatch_repair(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], publication_id: str,
                     publications: dict[str, Any], *, release_sha: str, spawn: Callable[..., dict[str, Any]],
-                    owned_paths: Callable[[str], list[str]], lease_id: str) -> dict[str, Any]:
+                    owned_paths: Callable[[str], list[str]], lease_id: str,
+                    github: GitHub, authority_check: Callable[[], Any]) -> dict[str, Any]:
     """Dispatch one bounded review repair: a directed edit of the slice's module on the exact PR head."""
     item = publications[publication_id]
     repo, head = item["repository"], item["head_sha"]
@@ -3567,6 +3595,28 @@ def dispatch_repair(lane: ProductLane, release_repo: Path, ledger: dict[str, Any
         return _report(lane, {"status": "REVIEW_REPAIR_NOT_DISPATCHED", "packet_id": publication_id,
                               "reason": reason[:300]})
 
+    def defer(reason: str, *, stale: bool = False) -> dict[str, Any]:
+        # An observation failure or an externally moved branch is not a failed
+        # model attempt. A stale candidate needs reconciliation, not blind edits.
+        if stale:
+            item.update(state="BLOCKED", reason=reason)
+            _save_publications(lane, publications)
+            _record_slice_outcome(lane, publication_id, "PR_BLOCKED")
+        return _report(lane, {"status": "REVIEW_REPAIR_NOT_DISPATCHED", "packet_id": publication_id,
+                              "repository": repo, "reason": reason})
+
+    def current_problem() -> str | None:
+        try:
+            observed = github.pull_request(repo, item["pr"]["number"])
+            return continuation_identity_problem(repo, item["branch"], item["pr"]["number"], head, observed)
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, subprocess.TimeoutExpired):
+            return "CONTINUATION_PR_OBSERVATION_UNAVAILABLE"
+
+    problem = current_problem()
+    if problem:
+        return defer(problem, stale=problem != "CONTINUATION_PR_OBSERVATION_UNAVAILABLE")
+    if getattr(authority_check(), "permitted", False) is not True:
+        return defer("WAITING_FOR_OWNER_AUTHORITY")
     module, test = item.get("repair_module"), item.get("repair_test")
     if not module or not test or not item.get("findings"):
         return block("REPAIR_RECORD_INCOMPLETE")
@@ -3593,6 +3643,18 @@ def dispatch_repair(lane: ProductLane, release_repo: Path, ledger: dict[str, Any
                              "and hand back exact evidence.")
     packet["repair"] = {"publication": publication_id, "attempt": attempt, "pr": item["pr"], "module_path": module,
                         "test_path": test, "findings": item.get("findings", []), "slice": original.get("slice")}
+    problem = current_problem()
+    if problem:
+        return defer(problem, stale=problem != "CONTINUATION_PR_OBSERVATION_UNAVAILABLE")
+    if getattr(authority_check(), "permitted", False) is not True:
+        return defer("WAITING_FOR_OWNER_AUTHORITY")
+    # The resident and runtime lease already serialize product dispatch. Never
+    # overwrite another claim if a direct caller or recovery has left one.
+    try:
+        if lane.active_path.exists() or slots.verification_slots(lane.root):
+            return defer("CONTINUATION_OWNERSHIP_BUSY")
+    except (OSError, ValueError):
+        return defer("CONTINUATION_OWNERSHIP_UNVERIFIED")
     updated = dispatch_canonical_slice(ledger, packet, transport="local_idle_worker")
     lane.save(updated, ledger)
     packet_path = lane.packets / f"{repair_id}.json"

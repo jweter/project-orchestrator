@@ -15,6 +15,7 @@ PASS_CONCLUSIONS={"SUCCESS","NEUTRAL","SKIPPED"}
 ALLOWED_AUTHORS={"jweter","dependabot[bot]","app/dependabot"}
 BLOCKING_RE=re.compile(r"(?i)(?:\bP[0-3]\b|blocking|must fix|security|incorrect|regression|data loss|usage limits?|review unavailable|unable to review|could not review)")
 ORCHESTRATOR_REPO="jweter/project-orchestrator"
+CHECKPOINT_BRANCH_PREFIXES=("iron-god/checkpoint/","orchestrator/checkpoint/","agent/checkpoint/")
 
 @dataclass(frozen=True)
 class MergeDecision:
@@ -22,7 +23,11 @@ class MergeDecision:
     reason: str
 
 def decide(pr:dict[str,Any], *, blocking_findings:bool=False, age_seconds:float=9999, review_settled:bool=True, allow_draft:bool=False, repository:str="")->MergeDecision:
-    if pr.get("isDraft") and not allow_draft: return MergeDecision(False,"DRAFT")
+    if pr.get("isDraft"):
+        if not allow_draft: return MergeDecision(False,"DRAFT")
+        branch=pr.get("headRefName")
+        if not isinstance(branch,str) or not branch: return MergeDecision(False,"DRAFT_BRANCH_UNVERIFIED")
+        if branch.startswith(CHECKPOINT_BRANCH_PREFIXES): return MergeDecision(False,"DRAFT_IMPLEMENTATION_INCOMPLETE")
     if pr.get("baseRefName")!="main": return MergeDecision(False,"BASE_NOT_MAIN")
     if pr.get("author",{}).get("login") not in ALLOWED_AUTHORS: return MergeDecision(False,"AUTHOR_NOT_ALLOWED")
     if not review_settled: return MergeDecision(False,"REVIEW_SETTLE_WINDOW")
@@ -65,7 +70,7 @@ def gh_paginated(endpoint:str)->list[dict[str,Any]]:
     return [item for page in pages if isinstance(page,list) for item in page if isinstance(item,dict)]
 
 def open_prs(repo:str)->list[dict[str,Any]]:
-    fields="number,title,isDraft,headRefOid,baseRefName,mergeStateStatus,reviewDecision,statusCheckRollup,createdAt,author"
+    fields="number,title,isDraft,headRefOid,headRefName,baseRefName,mergeStateStatus,reviewDecision,statusCheckRollup,createdAt,author"
     return gh_json(["pr","list","--repo",repo,"--state","open","--json",fields,"--limit","100"])
 
 def _age_seconds(created_at:str)->float:
@@ -493,7 +498,7 @@ def cycle(dry_run:bool=False)->list[dict[str,Any]]:
                     # merge decision so a stale draft snapshot can never authorize merge.
                     if promotion.get("promoted") and not dry_run:
                         refreshed=gh_json(["pr","view",str(pr["number"]),"--repo",repo,"--json",
-                            "number,isDraft,headRefOid,baseRefName,mergeStateStatus,reviewDecision,statusCheckRollup,createdAt,author"])
+                            "number,isDraft,headRefOid,headRefName,baseRefName,mergeStateStatus,reviewDecision,statusCheckRollup,createdAt,author"])
                         results.append(merge(repo,refreshed,dry_run))
                 else:
                     results.append(merge(repo,pr,dry_run))
