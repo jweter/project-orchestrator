@@ -2159,9 +2159,12 @@ def publish_graph(env, repo):
     git(work, "push", "-q", "origin", "main")
 
 
-def test_an_empty_backlog_is_refilled_from_the_roadmap_and_the_item_merges_through_the_normal_gates(env):
+def test_an_empty_backlog_is_refilled_from_the_roadmap_and_the_item_merges_through_the_normal_gates(compact_env):
     from project_orchestrator import iron_god_roadmap_refill as refill_mod
 
+    # This scenario creates a linked worker checkout with a long packet ID.
+    # Use the same short fixture as the other end-to-end roadmap loop.
+    env = compact_env
     backlog_env(env, [])
     # this test supplies the draft by hand (as an external planner would), so the local drafter stays out of it
     env.policy = {**env.policy, "portfolio_rotation": {**env.policy["portfolio_rotation"], "local_draft_author": False}}
