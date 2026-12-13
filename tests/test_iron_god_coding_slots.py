@@ -179,3 +179,35 @@ def test_parallel_coding_excludes_legacy_model_cohort_under_shared_lease_lock(tm
     assert pool.running(coding.RUNTIME) == 1
     assert pool.release(first, lease.lease_id)
     other.acquire(coding.RUNTIME, second)
+
+
+@pytest.mark.parametrize("alias", ["branch_case", "worktree_dot_segment", "worktree_case"])
+def test_parallel_claim_rejects_equivalent_branch_or_worktree_identity(world, alias):
+    root, pool, row, reserve = world
+    first = row(1)
+    reserve(first)
+    # Distinct file scopes do not make an alias of a held worktree or ref safe.
+    second = row(2)
+    if alias == "branch_case":
+        second["branch"] = first["branch"].upper()
+    elif alias == "worktree_dot_segment":
+        from pathlib import Path
+        worktree = Path(first["worktree"])
+        worktree.mkdir(parents=True)
+        (worktree / "nested").mkdir()
+        second["worktree"] = str(worktree / "nested" / "..")
+        second["repository"] = "jweter/VoiceStudio"
+    else:
+        from pathlib import Path
+        worktree = Path(first["worktree"])
+        second["worktree"] = str(worktree.with_name(worktree.name.upper()))
+        second["repository"] = "jweter/VoiceStudio"
+    expected = "CODING_SCOPE_ALREADY_HELD" if alias == "branch_case" else "CODING_RESERVATION_ALREADY_HELD"
+    with pytest.raises(ValueError, match=expected):
+        reserve(second)
+    assert coding.records(root) == [(coding.path_for(root, first["packet_id"]), first)]
+    assert pool.assert_fence(first["lease_worker_id"], first["lease_id"]).lease_id == first["lease_id"]
+    assert not coding.path_for(root, second["packet_id"]).exists()
+    # The caller still owns its exact pre-admission lease and may release it.
+    assert pool.release(second["lease_worker_id"], second["lease_id"])
+    assert pool.running(coding.RUNTIME) == 1
