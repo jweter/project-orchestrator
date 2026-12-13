@@ -138,6 +138,50 @@ def arm_spawn(root: Path, expected: dict) -> dict:
     return armed
 
 
+def startup_path(root: Path, packet_id: str) -> Path:
+    return root / "coding-started" / (slots.packet_key(packet_id) + ".json")
+
+
+def _startup_identity(row: dict) -> dict:
+    return {k: row[k] for k in ("packet_id", "repository", "base_sha", "branch", "worktree",
+                                "lease_id", "lease_worker_id", "slot_proof")}
+
+
+def record_startup(root: Path, packet: dict, worker: dict) -> None:
+    """Child receipt only; the worker still awaits resident confirmation.
+
+    The armed reservation and exact packet/lease identify a single launch.
+    A receipt does not grant authority or prove that a model ran.
+    """
+    row = slots.worker_reservation(root, packet)
+    if (row is None or row.get("spawn_intent") is not True
+            or (row["launch_state"] == "SPAWN_CONFIRMED" and row.get("worker") != worker)
+            or type(worker.get("pid")) is not int or worker["pid"] <= 0
+            or any(not isinstance(worker.get(k), str) or not worker[k].strip() for k in ("host", "process_start_fingerprint"))):
+        raise ValueError("CODING_STARTUP_IDENTITY_UNVERIFIED")
+    path = startup_path(root, row["packet_id"])
+    receipt = {**_startup_identity(row), "worker": worker}
+    prior = slots._read(path)
+    if prior is not None and prior != receipt:
+        raise ValueError("CODING_STARTUP_RECEIPT_CONFLICT")
+    if prior is None:
+        atomic_json(path, receipt)
+
+
+def startup_worker(root: Path, row: dict) -> dict | None:
+    if row.get("spawn_intent") is not True or row.get("launch_state") != "SPAWN_UNCONFIRMED":
+        return None
+    receipt = slots._read(startup_path(root, row["packet_id"]))
+    if receipt is None:
+        return None
+    worker = receipt.get("worker")
+    if (receipt != {**_startup_identity(row), "worker": worker} or not isinstance(worker, dict)
+            or type(worker.get("pid")) is not int or worker["pid"] <= 0
+            or any(not isinstance(worker.get(k), str) or not worker[k].strip() for k in ("host", "process_start_fingerprint"))):
+        raise ValueError("CODING_STARTUP_RECEIPT_UNVERIFIED")
+    return worker
+
+
 def confirm(root: Path, expected: dict, worker: dict) -> dict:
     """Record observed process identity, including when authority was revoked
     after spawn; a process that might exist must remain reserved for draining.

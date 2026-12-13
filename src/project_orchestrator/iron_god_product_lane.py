@@ -1889,7 +1889,23 @@ def reconcile_coding_slots(lane: ProductLane, release_repo: Path, pool: RuntimeL
                     note("CODING_PRESPAWN_IDENTITY_UNVERIFIED")
                 continue
             worker = row.get("worker")
-            if row["launch_state"] != "SPAWN_CONFIRMED" or not confirmed_worker_identity(worker):
+            if row["launch_state"] != "SPAWN_CONFIRMED":
+                worker = coding.startup_worker(lane.root, row)
+                packet = slots._read(lane.packets / (pid + ".json"))
+                record = lane.ledger()["packets"].get(pid)
+                claim = backlog.load_state(lane.root).get("items", {}).get(row.get("task_id"), {})
+                if (not confirmed_worker_identity(worker) or packet is None or slots.worker_reservation(lane.root, packet) != row
+                        or not record or record.get("state") != "DISPATCHED"
+                        or any(record.get(k) != row.get(k) for k in ("packet_id", "repository", "base_sha", "branch"))
+                        or claim.get("outcome") != "DISPATCHED" or (claim.get("packets") or [None])[-1] != pid
+                        or liveness(worker) not in {"ALIVE", "DEAD"}):
+                    note("WORKER_LAUNCH_UNCONFIRMED")
+                    continue
+                if permitted and slots.same_authority(authority_check(), row["slot_proof"]) and liveness(worker) == "ALIVE":
+                    # Recovery never grants a new lease to an old process.
+                    pool.assert_fence(row["lease_worker_id"], row["lease_id"])
+                row = coding.confirm(lane.root, row, worker)
+            if not confirmed_worker_identity(worker):
                 note("WORKER_LAUNCH_UNCONFIRMED")
                 continue
             authorized = permitted and slots.same_authority(authority_check(), row["slot_proof"])

@@ -944,3 +944,45 @@ def test_parallel_prespawn_recovery_preserves_ambiguous_launches(world, monkeypa
     assert prior.get("attempts", 0) == 0 and Path(row["worktree"]).exists()
     assert world.step()["status"] == "DISPATCHED"
     assert len(world.launches) == 1 and world.launches[0]["packet_id"] != row["packet_id"]
+
+
+@pytest.mark.parametrize("mode", ["alive", "dead", "revoked", "unknown", "wrong_lease", "missing", "stale_generation"])
+def test_armed_launch_reconciles_exact_child_startup_receipt(world, monkeypatch, mode):
+    from project_orchestrator import iron_god_coding_slots as coding
+    install_milestone(world, monkeypatch, 1)
+    world.policy["portfolio_rotation"]["parallel_coding"] = True
+    def lose_confirmation(*args):
+        raise OSError("lost parent confirmation")
+    with monkeypatch.context() as patch:
+        patch.setattr(coding, "confirm", lose_confirmation)
+        with pytest.raises(OSError, match="lost parent"):
+            world.step()
+    packet = world.launches[0]
+    path, row = coding.records(world.product.root)[0]
+    worker = {"pid": 100, "host": "fixture", "process_start_fingerprint": "fixture:100"}
+    assert row["spawn_intent"] is True and row["launch_state"] == "SPAWN_UNCONFIRMED"
+    if mode != "missing":
+        coding.record_startup(world.product.root, packet, worker)
+    if mode == "wrong_lease":
+        receipt_path = coding.startup_path(world.product.root, row["packet_id"])
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        atomic_json(receipt_path, {**receipt, "lease_id": "wrong"})
+    if mode in {"dead", "unknown"}:
+        world.processes[100] = mode.upper()
+    if mode == "revoked":
+        world.identity["decision"] = DENIED
+    elif mode == "stale_generation":
+        world.identity["decision"] = SimpleNamespace(permitted=True, generation=32, supervisor_instance_id="different")
+    events = lane.reconcile_coding_slots(world.product, world.release, world.pool, permitted=mode != "revoked",
+        stop=lambda w: world.processes.update({w["pid"]: "DEAD"}), gates=lambda *_: None,
+        liveness=lambda w: world.processes[w["pid"]], authority_check=lambda: world.identity["decision"])
+    if mode == "alive":
+        assert events[0]["status"] == "IMPLEMENTING" and slots.worker_reservation(world.product.root, packet)["worker"] == worker
+        assert world.pool.running(coding.RUNTIME) == 1
+    elif mode in {"revoked", "stale_generation", "dead"}:
+        assert not path.exists() and world.pool.running(coding.RUNTIME) == 0, events
+        assert world.processes[100] == "DEAD"
+    else:
+        assert path.exists() and world.pool.running(coding.RUNTIME) == 1
+        assert slots.worker_reservation(world.product.root, packet)["launch_state"] == "SPAWN_UNCONFIRMED"
+    assert len(world.launches) == 1 and Path(row["worktree"]).exists()
