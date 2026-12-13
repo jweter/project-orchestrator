@@ -211,3 +211,42 @@ def test_parallel_claim_rejects_equivalent_branch_or_worktree_identity(world, al
     # The caller still owns its exact pre-admission lease and may release it.
     assert pool.release(second["lease_worker_id"], second["lease_id"])
     assert pool.running(coding.RUNTIME) == 1
+
+
+@pytest.mark.parametrize("permitted", [False, True])
+def test_invalid_parallel_capacity_does_not_skip_worker_reconciliation(tmp_path, monkeypatch, permitted):
+    from project_orchestrator import iron_god_product_lane as lane
+
+    events = []
+    pool = SimpleNamespace(snapshot=lambda: {"capacities": {}, "leases": []})
+
+    def reconcile_coding(*args, **kwargs):
+        events.append(("coding", kwargs["permitted"]))
+        return []
+
+    def reconcile_verification(*args, **kwargs):
+        events.append(("verification", kwargs["permitted"]))
+        return [], []
+
+    def forbidden_spawn(*args, **kwargs):
+        pytest.fail("Unverified capacity must not admit a worker")
+
+    monkeypatch.setattr(lane, "reconcile_coding_slots", reconcile_coding)
+    monkeypatch.setattr(lane, "reconcile_verification_slots", reconcile_verification)
+    monkeypatch.setattr(lane, "external_native_turn", lambda *args, **kwargs: None)
+    monkeypatch.setattr(lane.checkpoints, "advance", lambda *args, **kwargs: [])
+    monkeypatch.setattr(lane.checkpoints, "advance_resumes", lambda *args, **kwargs: [])
+    monkeypatch.setattr(lane, "advance_publications", lambda *args, **kwargs: [])
+    monkeypatch.setattr(lane.engine_temp, "configure", lambda *_: None)
+    monkeypatch.setattr(lane, "_report", lambda _lane, payload: payload)
+    result = lane.advance_product_lane(
+        tmp_path / "state", tmp_path / "release", supervisor={}, release_sha="b" * 40,
+        allow_dispatch=True, decide=lambda: SimpleNamespace(permitted=permitted, reasons=()),
+        spawn=forbidden_spawn, lease_pool=pool, github=object(), gates=lambda *_: None,
+        policy={"portfolio_rotation": {"enabled": True, "planning": "backlog",
+                                      "development_slots": 19, "parallel_coding": True}},
+    )
+    assert events == [("coding", permitted), ("verification", permitted)]
+    assert result["status"] == (
+        "CODING_RUNTIME_CAPACITY_UNVERIFIED" if permitted else "WAITING_FOR_OWNER_AUTHORITY"
+    )
