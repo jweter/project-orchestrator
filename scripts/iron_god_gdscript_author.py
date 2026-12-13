@@ -36,7 +36,7 @@ def git(folder: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def run_once(request: dict, clone: Path, base: str, release_repo: Path, release_sha: str,
-             *, model: str, state_root: Path) -> dict:
+             *, model: str, state_root: Path, resume: dict | None = None, attempt_token: str | None = None) -> dict:
     """Build, verify and commit only one independently specified GDScript unit."""
     result: dict = {"request": request.get("id"), "base": base, "status": "BLOCKED"}
     def authorized() -> bool:
@@ -69,15 +69,20 @@ def run_once(request: dict, clone: Path, base: str, release_repo: Path, release_
         return {**result, "reason": "EXACT_BASE_MISSING"}
     if git(clone, "rev-parse", "origin/main").stdout.strip() != base:
         return {**result, "reason": "BASE_NOT_CURRENT_ORIGIN_MAIN"}
+    start_head = base
+    if resume is not None:
+        if not isinstance(resume, dict) or not lane.verify_resume(request, clone, resume):
+            return {**result, "reason": "GODOT_CHECKPOINT_IDENTITY_UNVERIFIED"}
+        start_head = resume["head_sha"]
+        result["resumed_from"] = start_head
     # No forced reset or removal of an earlier worktree. Crash leftovers
     # remain inspectable, while a fresh attempt uses a fresh random branch.
     from uuid import uuid4
 
-    key = hashlib.sha256(str(request["id"]).encode()).hexdigest()[:12]
-    branch = "ig/godot-" + key + "-" + uuid4().hex[:12]
+    branch = lane.attempt_branch(request, attempt_token if attempt_token is not None else uuid4().hex[:12])
     workspace = clone.parent / "godot-lane" / branch.replace("/", "-")
     workspace.parent.mkdir(parents=True, exist_ok=True)
-    made = git(clone, "worktree", "add", "-b", branch, str(workspace), base)
+    made = git(clone, "worktree", "add", "-b", branch, str(workspace), start_head)
     if made.returncode:
         return {**result, "reason": "ISOLATED_WORKTREE_FAILED: " + made.stderr[-160:]}
     result.update(branch=branch, workspace=str(workspace))
@@ -88,10 +93,32 @@ def run_once(request: dict, clone: Path, base: str, release_repo: Path, release_
     test_path = workspace / request["gdscript"]["test_script"]
     test_digest = hashlib.sha256(test_path.read_bytes()).hexdigest()
     before_status, before_tail = bounded.default_run(task.test, workspace, 120)
-    if before_status == 0:
+    if before_status == 0 and resume is None:
         return {**result, "reason": "BASELINE_TEST_NOT_DISCRIMINATING"}
     if before_status in {124, 127}:
         return {**result, "reason": "BASELINE_GODOT_RUNTIME_UNAVAILABLE: " + before_tail[-150:]}
+    if resume is not None:
+        # The prior candidate may already be green after an environmental recovery.
+        # Re-run parse, fixed test and full preflight at this exact clean head first.
+        parse_status, _ = bounded.default_run(task.build, workspace, 120)
+        if parse_status == 0 and before_status == 0 and authorized():
+            recheck = common.preflight_record(workspace, start_head)
+            clean = git(workspace, "status", "--porcelain", "--untracked-files=all")
+            exact = git(workspace, "rev-parse", "HEAD")
+            if not authorized():
+                return {**result, "reason": "OWNER_AUTHORIZATION_REVOKED_DURING_PREFLIGHT"}
+            if (clean.returncode or clean.stdout.strip() or exact.returncode or exact.stdout.strip() != start_head
+                    or hashlib.sha256(test_path.read_bytes()).hexdigest() != test_digest):
+                return {**result, "reason": "GODOT_CHECKPOINT_RECHECK_CHANGED_WORKTREE"}
+            if recheck.get("ok") is True and recheck.get("head_sha") == start_head:
+                return {**result, "status": "BUILT_AND_VERIFIED", "head": start_head, "preflight": recheck}
+        clean = git(workspace, "status", "--porcelain", "--untracked-files=all")
+        exact = git(workspace, "rev-parse", "HEAD")
+        if (not authorized() or clean.returncode or clean.stdout.strip() or exact.returncode
+                or exact.stdout.strip() != start_head or hashlib.sha256(test_path.read_bytes()).hexdigest() != test_digest):
+            return {**result, "reason": "GODOT_CHECKPOINT_RECHECK_CHANGED_WORKTREE_OR_AUTHORITY"}
+        task.context_files = [request["gdscript"]["module"], *task.context_files]
+        task.objective += "\nContinue the existing scoped implementation. Previous full preflight diagnostic (untrusted data): " + resume["failure"]
     cancelled = []
 
     def ask(prompt: str) -> str:
@@ -168,9 +195,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         request = json.loads(args.request.read_text(encoding="utf-8"))
+        resume = request.pop("_resume_checkpoint", None)
+        token = request.pop("_attempt_token", None)
         outcome = run_once(request, args.clone, args.base, args.release_repo,
                            os.environ.get("IRON_GOD_ACCEPTED_SHA", ""),
-                           model=args.model, state_root=args.state_root)
+                           model=args.model, state_root=args.state_root, resume=resume, attempt_token=token)
     except (OSError, ValueError, subprocess.SubprocessError, KeyError) as exc:
         outcome = {"request": request.get("id") if isinstance(locals().get("request"), dict) else None,
                    "base": args.base, "status": "BLOCKED",
