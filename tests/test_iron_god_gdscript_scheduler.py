@@ -742,3 +742,75 @@ def test_godot_preflight_checkpoint_is_pinned_and_reused(tmp_path, monkeypatch, 
         assert (result["head"] == head) == (mode == "worker_green")
         assert len(prompts) == (1 if mode == "worker_repair" else 0)
         assert git("rev-parse", "HEAD") == base
+
+
+@pytest.mark.parametrize("mode", ["dirty", "staged", "committed", "outside", "oracle", "denied", "unknown", "replay"])
+def test_interrupted_godot_attempt_snapshots_only_reserved_worktree(tmp_path, monkeypatch, mode):
+    import subprocess
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    def git(folder, *args):
+        return subprocess.check_output(["git", "-C", str(folder), *args], text=True).strip()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "fixture@example.com")
+    req = request()
+    module, oracle = (req["gdscript"][k] for k in ("module", "test_script"))
+    for path, data in ((module, "extends Node\nfunc value(): return 0\n"),
+                       (oracle, "extends SceneTree\nfunc _initialize(): quit(1)\n"),
+                       ("game/project.godot", "config_version=5\n")):
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(data)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "base")
+    base = git(repo, "rev-parse", "HEAD")
+    req["exact_head"] = base
+    state = tmp_path / "state"
+    launched = []
+    worker = {"pid": 8, "host": "fixture", "process_start_fingerprint": "start"}
+    monkeypatch.setattr(gd.builder, "toolchain_problems", lambda *_: [])
+    def step(may_start=True):
+        return gd.advance(state, req, base=base, clone=repo, may_start=may_start, reserve=lambda: "lease",
+            release=lambda _: None, spawn=lambda p, *_: launched.append(json.loads(p.read_text())) or worker,
+            liveness=lambda _: "UNKNOWN" if mode == "unknown" else "DEAD", authorized=lambda: mode != "denied")
+    assert step()["status"] == "STARTED"
+    job = gd.read_job(state, req)
+    token = launched[0]["_attempt_token"]
+    assert job["attempt_token"] == token and job["attempt_start"] == base
+    branch = gd.attempt_branch(req, token)
+    tree = repo.parent / "godot-lane" / branch.replace("/", "-")
+    git(repo, "worktree", "add", "-b", branch, str(tree), base)
+    (tree / module).write_text("extends Node\nfunc value(): return 2\n")
+    if mode in {"staged", "committed"}:
+        git(tree, "add", "--", module)
+    if mode == "committed":
+        git(tree, "commit", "-qm", "partial")
+    if mode == "outside":
+        (tree / "unrelated.txt").write_text("outside")
+    if mode == "oracle":
+        (tree / oracle).write_text("extends SceneTree\nfunc _initialize(): quit(0)\n")
+    prior = (git(tree, "rev-parse", "HEAD"), git(tree, "status", "--porcelain"),
+             git(tree, "write-tree"), (tree / module).read_bytes())
+    if mode == "unknown":
+        assert step(False)["status"] == "RUNNING" and len(launched) == 1
+        return
+    assert step(False)["status"] == "FAILED"
+    if mode == "replay":
+        failed = gd.read_job(state, req)
+        first = gd.interrupted_checkpoint(req, repo, failed, fence=lambda: True)
+        assert first and gd.interrupted_checkpoint(req, repo, failed, fence=lambda: True) == first
+    assert step()["status"] == "STARTED"
+    assert (git(tree, "rev-parse", "HEAD"), git(tree, "status", "--porcelain"),
+            git(tree, "write-tree"), (tree / module).read_bytes()) == prior
+    assert launched[-1]["_attempt_token"] != token
+    if mode in {"outside", "oracle", "denied"}:
+        assert "_resume_checkpoint" not in launched[-1]
+        return
+    resume = launched[-1]["_resume_checkpoint"]
+    assert resume["failure_stage"] == "INTERRUPTED" and gd.verify_resume(req, repo, resume)
+    assert git(repo, "show", f"{resume['head_sha']}:{module}").endswith("return 2")
+    assert git(repo, "rev-parse", resume["ref"]) == resume["head_sha"]
+    assert git(repo, "rev-parse", "HEAD") == base
+    assert gd.read_job(state, req)["attempts"] == 2
+    if mode == "replay":
+        assert resume == first

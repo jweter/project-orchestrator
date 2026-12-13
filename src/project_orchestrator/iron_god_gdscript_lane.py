@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any, Callable
+from uuid import uuid4
 
 from . import iron_god_gdscript_builder as builder
 from . import iron_god_cpp_builder as bounded
@@ -129,6 +132,113 @@ def checkpoint_ref(request: dict, head: str) -> str:
         json.dumps([request["repository"], request["id"], request["exact_head"], head], separators=(",", ":")).encode()).hexdigest()
 
 
+def attempt_branch(request: dict, token: str) -> str:
+    if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{12}", token):
+        raise ValueError("GODOT_ATTEMPT_TOKEN_INVALID")
+    key = hashlib.sha256(request["id"].encode()).hexdigest()[:12]
+    return f"ig/godot-{key}-{token}"
+
+
+def interrupted_checkpoint(request: dict, clone: Path, job: dict, *, fence: Callable[[], bool]) -> dict | None:
+    """Snapshot a proven-dead attempt using its pre-launch identity, not a branch scan.
+
+    Never change the abandoned worktree, real index, branch or acceptance status.
+    A deterministic commit and immutable pin make a crash before job save replayable.
+    """
+    interrupted = job.get("interruption") or {}
+    if (job.get("state") != "FAILED" or job.get("reason") != "WORKER_EXITED_WITHOUT_RESULT"
+            or interrupted.get("liveness") != "DEAD" or interrupted.get("result_missing") is not True
+            or interrupted.get("worker") != job.get("worker") or interrupted.get("base") != request["exact_head"]
+            or not job.get("attempt_token") or not fence()):
+        return None
+    base = request["exact_head"]
+    start = job.get("attempt_start")
+    branch = attempt_branch(request, job["attempt_token"])
+    tree = clone.parent / "godot-lane" / branch.replace("/", "-")
+    module, oracle = (request["gdscript"][k] for k in ("module", "test_script"))
+    if (not isinstance(start, str) or not HEX.fullmatch(start) or not tree.is_dir()
+            or builder.validate(request, tree) or (start != base and not checkpoint_scope(request, clone, base, start))):
+        return None
+    if start != base:
+        resume = job.get("resume_checkpoint") or {}
+        if resume.get("head_sha") != start or not verify_resume(request, clone, resume):
+            return None
+    target = tree / module
+    for node in (target, tree / oracle):
+        if any(p.is_symlink() or getattr(p, "is_junction", lambda: False)() for p in (node, *node.parents)
+               if p.is_relative_to(tree)) or not node.is_file() or node.stat().st_size > 256_000:
+            return None
+
+    def observe() -> tuple[str, bytes] | None:
+        common = _git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        expected = _git(clone, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        symbolic = _git(tree, "symbolic-ref", "HEAD")
+        current = _git(tree, "rev-parse", "HEAD")
+        if (common.returncode or expected.returncode or Path(common.stdout.strip()).resolve() != Path(expected.stdout.strip()).resolve()
+                or symbolic.returncode or symbolic.stdout.strip() != "refs/heads/" + branch or current.returncode):
+            return None
+        head = current.stdout.strip()
+        if _git(clone, "merge-base", "--is-ancestor", start, head).returncode:
+            return None
+        changed = set()
+        for args in (("diff", "--no-renames", "--name-only", "-z", base, head),
+                     ("diff", "--no-renames", "--name-only", "-z", "--cached", head),
+                     ("diff", "--no-renames", "--name-only", "-z"),
+                     ("ls-files", "--others", "--exclude-standard", "-z")):
+            result = _git(tree, *args)
+            if result.returncode:
+                return None
+            changed.update(x for x in result.stdout.split("\0") if x)
+        if changed != {module}:
+            return None
+        data = target.read_bytes()
+        if not data.strip() or len(data) > 256_000:
+            return None
+        data.decode("utf-8")
+        return head, data
+
+    initial = observe()
+    if initial is None or not fence():
+        return None
+    parent, data = initial
+    date = _git(clone, "show", "-s", "--format=%aI", parent)
+    if date.returncode:
+        return None
+    with tempfile.TemporaryDirectory(prefix="ig-godot-index-") as tmp:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index"),
+               "GIT_AUTHOR_NAME": "Iron God Recovery", "GIT_AUTHOR_EMAIL": "iron-god@localhost",
+               "GIT_COMMITTER_NAME": "Iron God Recovery", "GIT_COMMITTER_EMAIL": "iron-god@localhost",
+               "GIT_AUTHOR_DATE": date.stdout.strip(), "GIT_COMMITTER_DATE": date.stdout.strip()}
+        def index(*args: str) -> str:
+            out = subprocess.run(["git", "-C", str(tree), *args], env=env, capture_output=True,
+                                 text=True, encoding="utf-8", errors="replace", timeout=60, check=False)
+            if out.returncode:
+                raise ValueError("GODOT_SNAPSHOT_GIT_FAILED: " + out.stderr[-150:])
+            return out.stdout.strip()
+        index("read-tree", parent)
+        index("add", "--", module)
+        staged = index("write-tree")
+        if not fence() or observe() != initial:
+            return None
+        original_tree = _git(clone, "rev-parse", parent + "^{tree}")
+        if original_tree.returncode:
+            return None
+        head = parent if original_tree.stdout.strip() == staged else index(
+            "commit-tree", staged, "-p", parent, "-m", f"iron-god: interrupted Godot attempt {job['attempt_token']}")
+    saved = _git(clone, "show", f"{head}:{module}")
+    if (saved.returncode or saved.stdout.replace("\r\n", "\n") != data.decode("utf-8").replace("\r\n", "\n")
+            or not checkpoint_scope(request, clone, base, head) or observe() != initial or not fence()):
+        return None
+    ref = checkpoint_ref(request, head)
+    pin = _git(clone, "update-ref", ref, head, "0" * 40)
+    if pin.returncode:
+        existing = _git(clone, "rev-parse", "--verify", ref)
+        if existing.returncode or existing.stdout.strip() != head:
+            raise ValueError("GODOT_CHECKPOINT_PIN_CONFLICT")
+    return {"head_sha": head, "base_sha": base, "ref": ref, "failure_stage": "INTERRUPTED",
+            "failure": "Confirmed dead worker; Godot parse, tests and full preflight unverified."}
+
+
 def preflight_checkpoint(request: dict, clone: Path, job: dict) -> dict | None:
     """Pin only the previous author's exact scoped full-preflight failure.
 
@@ -166,7 +276,9 @@ def verify_resume(request: dict, clone: Path, resume: dict) -> bool:
     if (not isinstance(head, str) or not HEX.fullmatch(head) or resume.get("base_sha") != request["exact_head"]
             or resume.get("ref") != checkpoint_ref(request, head)
             or not isinstance(resume.get("failure"), str)
-            or not resume["failure"].startswith(f"exit 1, status FAILED, mode FULL, head {head[:12]}:")
+            or not (resume["failure"].startswith(f"exit 1, status FAILED, mode FULL, head {head[:12]}:")
+                    or (resume.get("failure_stage") == "INTERRUPTED" and resume["failure"] ==
+                        "Confirmed dead worker; Godot parse, tests and full preflight unverified."))
             or not checkpoint_scope(request, clone, request["exact_head"], head)):
         return False
     pinned = _git(clone, "rev-parse", "--verify", resume["ref"])
@@ -179,6 +291,7 @@ def advance(
     release: Callable[[str], None],
     spawn: Callable[[Path, Path, Path, str], dict[str, Any] | None],
     liveness: Callable[[dict[str, Any]], str],
+    authorized: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
     """Start one release-bound author or harvest its result, never replay blindly."""
     if not eligible(request, repository=request.get("repository", ""), base=base):
@@ -257,7 +370,9 @@ def advance(
     if builder.validate(request, clone) or builder.toolchain_problems():
         return {"status": "NOT_READY", "reason": "GDSCRIPT_SCOPE_OR_TOOLCHAIN_UNVERIFIED"}
     resume = preflight_checkpoint(request, clone, job)
-    if job.get("state") == "WAITING" and job.get("resume_checkpoint") is not None:
+    if resume is None and job.get("attempt_token"):
+        resume = interrupted_checkpoint(request, clone, job, fence=lambda: authorized() and confirmed_dead())
+    if resume is None and job.get("state") in {"WAITING", "FAILED"} and job.get("resume_checkpoint") is not None:
         resume = job["resume_checkpoint"]
         if not isinstance(resume, dict) or not verify_resume(request, clone, resume):
             return {"status": "NOT_READY", "reason": "GODOT_CHECKPOINT_IDENTITY_UNVERIFIED"}
@@ -282,7 +397,9 @@ def advance(
     # reconciliation instead of creating a second potentially live worker.
     for stale in ("result", "reason", "interruption", "released_lease_id"):
         job.pop(stale, None)
-    job.update(state="STARTING", base=base, lease_id=lease_id,
+    token = uuid4().hex[:12]
+    job.update(state="STARTING", base=base, lease_id=lease_id, attempt_token=token,
+               attempt_start=resume["head_sha"] if resume else base,
                request=request, result_path=str(result_file))
     atomic_json(path, job)
     if resume is not None:
@@ -291,7 +408,10 @@ def advance(
     else:
         job.pop("resume_checkpoint", None)
         atomic_json(path, job)
-    atomic_json(request_file, {**request, "_resume_checkpoint": resume} if resume else request)
+    payload = {**request, "_attempt_token": token}
+    if resume:
+        payload["_resume_checkpoint"] = resume
+    atomic_json(request_file, payload)
     result_file.unlink(missing_ok=True)
     try:
         worker = spawn(request_file, result_file, clone, base)

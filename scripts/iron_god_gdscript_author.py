@@ -36,7 +36,7 @@ def git(folder: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def run_once(request: dict, clone: Path, base: str, release_repo: Path, release_sha: str,
-             *, model: str, state_root: Path, resume: dict | None = None) -> dict:
+             *, model: str, state_root: Path, resume: dict | None = None, attempt_token: str | None = None) -> dict:
     """Build, verify and commit only one independently specified GDScript unit."""
     result: dict = {"request": request.get("id"), "base": base, "status": "BLOCKED"}
     def authorized() -> bool:
@@ -79,8 +79,7 @@ def run_once(request: dict, clone: Path, base: str, release_repo: Path, release_
     # remain inspectable, while a fresh attempt uses a fresh random branch.
     from uuid import uuid4
 
-    key = hashlib.sha256(str(request["id"]).encode()).hexdigest()[:12]
-    branch = "ig/godot-" + key + "-" + uuid4().hex[:12]
+    branch = lane.attempt_branch(request, attempt_token if attempt_token is not None else uuid4().hex[:12])
     workspace = clone.parent / "godot-lane" / branch.replace("/", "-")
     workspace.parent.mkdir(parents=True, exist_ok=True)
     made = git(clone, "worktree", "add", "-b", branch, str(workspace), start_head)
@@ -197,9 +196,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         request = json.loads(args.request.read_text(encoding="utf-8"))
         resume = request.pop("_resume_checkpoint", None)
+        token = request.pop("_attempt_token", None)
         outcome = run_once(request, args.clone, args.base, args.release_repo,
                            os.environ.get("IRON_GOD_ACCEPTED_SHA", ""),
-                           model=args.model, state_root=args.state_root, resume=resume)
+                           model=args.model, state_root=args.state_root, resume=resume, attempt_token=token)
     except (OSError, ValueError, subprocess.SubprocessError, KeyError) as exc:
         outcome = {"request": request.get("id") if isinstance(locals().get("request"), dict) else None,
                    "base": args.base, "status": "BLOCKED",

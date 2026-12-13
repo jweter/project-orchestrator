@@ -3128,6 +3128,8 @@ def build_godot_requests(lane: ProductLane, name: str, report: dict[str, Any], c
                     lane.reports / f"godot-{result_file.stem}.log",
                     model=selected.model, state_root=lane.state_root),
                 liveness=worker_liveness,
+                authorized=lambda: owner_controller.evaluate(
+                    owner_controller.control_root(lane.state_root), release_sha=release_sha).permitted is True,
             )
             if result["status"] == "BUILT":
                 result = gdscript_lane.finalize(
