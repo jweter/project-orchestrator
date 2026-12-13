@@ -247,6 +247,8 @@ def _report(lane: ProductLane, payload: dict[str, Any]) -> dict[str, Any]:
         verifying = slots.verification_slots(lane.root)
         workforce = {"supervisors": 1, "development_limit": getattr(lane, "slot_limit", 1),
                      "occupied": slots.active_count(lane.root),
+                     "coding_reserved": slots.coding_count(lane.root),
+                     "coding_dispatch_limit": 1,  # singleton resident until multi-slot dispatch is wired
                      "verifying": [{"packet_id": row["packet_id"], "repository": row["repository"],
                                     "head_sha": row.get("verification_head")} for _, row in verifying]}
     except (OSError, ValueError):

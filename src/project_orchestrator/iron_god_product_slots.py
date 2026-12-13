@@ -61,15 +61,22 @@ def verification_slots(root: Path) -> list[tuple[Path, dict]]:
     return result
 
 
+def coding_count(root: Path) -> int:
+    from . import iron_god_coding_slots as coding
+    return int(_read(root / "active.json") is not None) + len(coding.records(root))
+
+
 def active_count(root: Path) -> int:
-    return int(_read(root / "active.json") is not None) + len(verification_slots(root))
+    return coding_count(root) + len(verification_slots(root))
 
 
 def owns_worktree(root: Path, packet_id: str) -> bool:
     """Unknown reservation state keeps the worktree."""
     try:
+        from . import iron_god_coding_slots as coding
         active = _read(root / "active.json")
         return (active is not None and active.get("packet_id") == packet_id
+                or any(row["packet_id"] == packet_id for _, row in coding.records(root))
                 or any(row["packet_id"] == packet_id for _, row in verification_slots(root)))
     except (OSError, ValueError):
         return True
@@ -151,12 +158,22 @@ def worker_reservation(root: Path, packet: dict) -> dict | None:
     """Check the immutable identity on either side of the atomic phase move."""
     pid = packet_key(packet["packet_id"])
     proof = packet["development_slot"]
-    active = _read(root / "active.json")
-    row = active if active and active.get("packet_id") == pid else _read(root / "verifying" / (pid + ".json"))
+    if "lease_worker_id" in proof:
+        from . import iron_god_coding_slots as coding
+        if proof["lease_worker_id"] != coding.worker_id(pid):
+            return None
+        active = _read(coding.path_for(root, pid))
+        row = active if active is not None else _read(root / "verifying" / (pid + ".json"))
+        if row is not None:
+            coding._validate(row)
+    else:
+        active = _read(root / "active.json")
+        row = active if active and active.get("packet_id") == pid else _read(root / "verifying" / (pid + ".json"))
     if (row is not None and row.get("development_slot") is True
             and all(row.get(k) == packet[k] for k in ("packet_id", "base_sha", "branch", "repository", "worktree"))
             and row.get("continuation") == packet.get("continuation")
             and row.get("lease_id") == proof["lease_id"]
+            and row.get("lease_worker_id") == proof.get("lease_worker_id")
             and row.get("reserved_paths") == proof["reserved_paths"]
             and row.get("slot_proof") == {k: proof[k] for k in ("release_sha", "generation", "supervisor_instance_id")}):
         return row

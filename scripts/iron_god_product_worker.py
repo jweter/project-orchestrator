@@ -2284,7 +2284,7 @@ def main(argv: list[str] | None = None) -> int:
                     return False
                 if "verification_head" not in reservation:
                     try:
-                        default_lease_pool().assert_fence(WORKER_LEASE_ID, slot["lease_id"])
+                        default_lease_pool().assert_fence(slot.get("lease_worker_id", WORKER_LEASE_ID), slot["lease_id"])
                     except RuntimeError:
                         # The owner may have read the old record just before it
                         # was atomically moved and its coding lease released.
