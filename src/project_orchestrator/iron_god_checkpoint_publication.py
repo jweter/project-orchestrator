@@ -143,9 +143,12 @@ def publish_checkpoint(clone: Path, checkpoint: dict[str, Any], *,
     pr = exact_draft(observe_prs(repo, branch), repo, branch, head)
     if pr is None:
         fence()
+        stage = checkpoint.get("failure_stage")
+        diagnostic = ("Worker exited before returning verification; tests and native preflight remain unverified."
+                      if stage == "INTERRUPTED" else "Native preflight failed.")
         open_draft(repo, branch, f"Iron God incomplete checkpoint [{pid}]"[:120],
                    f"Incomplete implementation; not accepted or ready for merge.\n\nPacket: {pid}\n"
-                   f"Original base: {base}\nCheckpoint head: {head}\nNative preflight failed.\n\n"
+                   f"Original base: {base}\nCheckpoint head: {head}\n{diagnostic}\n\n"
                    "Remaining acceptance criteria:\n" + "\n".join(f"- {c}" for c in criteria))
         pr = exact_draft(observe_prs(repo, branch), repo, branch, head)
     if pr is None or observe_head(clone, branch) != head:
