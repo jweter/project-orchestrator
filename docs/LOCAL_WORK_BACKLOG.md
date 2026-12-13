@@ -75,8 +75,9 @@ Set `capability_level` to 2 and give a complete `directed_edit` (`module_path`, 
 Hand-authoring fed one repository out of seven, so the lane idled once the capable budget was spent. Two engine prompts now
 ask the stronger builder to write them, with the rules above carried in the prompt itself:
 
-- **Every capable build dispatch** (`iron_god_capable_builder.local_follow_on`) also appends up to three Level 1 slices to the
-  graph, in the same pull request, for pure logic the roadmap's next outcome needs. None is a valid answer; busywork is not.
+- **Every capable build dispatch** (`iron_god_capable_builder.local_follow_on`) appends all justified Level 1 slices to the
+  graph, in the same pull request, for pure logic the roadmap's next outcome needs. The owner removed the fixed three-slice
+  ceiling on 2026-12-13. None is a valid answer; busywork is not. The count is driven by the roadmap and valid scope, not a quota.
   It is skipped for planning tasks and for repositories with no Python package.
 - **Every planning dispatch** (`iron_god_roadmap_refill.planning_request`) must split the next work so pure logic sits in
   Level 1 slices and wiring, I/O and user interface sit in Level 3+ slices that depend on them.

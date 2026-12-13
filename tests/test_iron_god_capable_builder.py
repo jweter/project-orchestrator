@@ -378,7 +378,9 @@ def test_the_evidence_pull_request_targets_the_repositorys_declared_graph_path()
 def test_a_build_dispatch_asks_for_local_sized_follow_on_slices_with_the_measured_contract() -> None:
     prompt = cb.render_prompt(request())
     assert "Leave work for the free local builder" in prompt
-    assert f"up to {cb.LOCAL_FOLLOW_ON_LIMIT} local slices" in prompt and "engineering/capability-graph.json" in prompt
+    assert "append all justified local slices" in prompt and "engineering/capability-graph.json" in prompt
+    assert "no fixed count limit" in prompt and "up to 3 local slices" not in prompt
+    assert "no fixed count limit" in cb.render_prompt(request(), in_engine=True)
     # the clauses the local lane's validator and the measured failures require
     for clause in ("ONE new pure function in a NEW module", "capability_level 1", "at most 580 characters",
                    "FIRST sentence is the exact rule", "at least three items", "COMPUTED by running a reference implementation",

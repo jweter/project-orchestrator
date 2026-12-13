@@ -69,6 +69,7 @@ from . import iron_god_merge_readiness as readiness
 from . import iron_god_owner_control as owner_controller
 from . import iron_god_roadmap_refill as roadmap_refill
 from . import iron_god_temp as engine_temp
+from .iron_god_resident_wake import observe_child_exit
 from .iron_god_workspace import product_workspace
 from .iron_god_packet_identity import allocate_product_packet_id
 from . import iron_god_working_memory as working_memory
@@ -649,8 +650,10 @@ def spawn_product_worker(release_repo: Path, packet_path: Path, handback_path: P
             cwd=str(release_repo), env=env, stdout=log, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, creationflags=flags,
         )
-    return {"pid": process.pid, "process_start_fingerprint": owner_controller.process_start_fingerprint(process.pid)
-            or "", "host": owner_controller.socket.gethostname()}
+    fingerprint = owner_controller.process_start_fingerprint(process.pid) or ""
+    observe_child_exit(process)
+    return {"pid": process.pid, "process_start_fingerprint": fingerprint,
+            "host": owner_controller.socket.gethostname()}
 
 
 def default_gates(release_repo: Path) -> Callable[[Path, str, list[str]], str | None]:

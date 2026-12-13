@@ -117,7 +117,6 @@ def _rows(state_dir: Path) -> list[dict[str, Any]]:
 
 NO_PR_NOTE = "STALE_NO_PULL_REQUEST_OBSERVED"
 GRAPH_PATH = "engineering/capability-graph.json"
-LOCAL_FOLLOW_ON_LIMIT = 3
 NO_LOCAL_BUILDER_PREFIX = "NO_PYTHON_PACKAGE"  # the refill's reason for a repository the local builder cannot build
 PLANNING_SLICE = "extend-capability-graph"     # the refill's planning task: it writes slices already, by its own rules
 
@@ -150,7 +149,8 @@ def local_follow_on(request: dict[str, Any], graph_path: str) -> str | None:
         return None
     return (
         "Leave work for the free local builder (it develops between your dispatches and is idle without slices of its size). "
-        f"In this same pull request, also append up to {LOCAL_FOLLOW_ON_LIMIT} local slices to the capability this slice "
+        "In this same pull request, append all justified local slices for the next roadmap outcome (no fixed count limit) "
+        "to the capability this slice "
         "belongs to, placed after it, for pure logic that the roadmap's NEXT outcome needs and that you did not build here. "
         "Small pieces of a bigger feature count; work that serves no stated roadmap outcome does not, and adding none is the "
         "correct result when no such logic exists (say so in the pull request description). Do not build these slices "
