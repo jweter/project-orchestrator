@@ -9,8 +9,13 @@ does not fetch, push, merge or authorize any action.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from pathlib import Path
+import re
 
 from .iron_god_publication_job import PublicationJob
+from .iron_god_publication_observer import GitHubPublicationObserver
+from .iron_god_portfolio_merger import PORTFOLIO_REPOS
+from .iron_god_state_reconstruction import _git_read
 
 
 class PostMergeSyncError(RuntimeError):
@@ -114,3 +119,85 @@ def synchronize_after_merge(
             if job.publication_id not in updated_ids
         ),
     )
+
+class ReleaseSyncObserver(GitHubPublicationObserver):
+    """Read authenticated merge evidence and the protected local commit.
+
+    This proposes synchronization only. It never fetches, writes refs,
+    updates the queue or grants publication authority.
+    """
+
+    def observe(self, clone: Path, job: PublicationJob, pr_number: int,
+                queued_jobs: tuple[PublicationJob, ...]) -> PostMergeSyncResult:
+        try:
+            if (job.repository not in PORTFOLIO_REPOS or job.current_state != "MERGED"
+                    or type(pr_number) is not int or pr_number <= 0
+                    or not all(_exact_sha(v) for v in (job.accepted_sha, job.github_base_sha))
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", job.publication_id)
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", job.milestone_id)
+                    or job.publication_branch != "iron-god/publication/" + job.publication_id):
+                raise PostMergeSyncError("RELEASE_IDENTITY_UNVERIFIED")
+            root = f"repos/{job.repository}"
+            pin = "refs/iron-god/milestone/" + job.milestone_id
+
+            def local_tree() -> str:
+                if Path(_git_read(clone, "rev-parse", "--show-toplevel")).resolve() != clone.resolve():
+                    raise PostMergeSyncError("LOCAL_REPOSITORY_UNVERIFIED")
+                if _git_read(clone, "remote", "get-url", "--all", "origin") not in {
+                    f"https://github.com/{job.repository}", f"https://github.com/{job.repository}.git"
+                }:
+                    raise PostMergeSyncError("LOCAL_REPOSITORY_UNVERIFIED")
+                if (_git_read(clone, "rev-parse", "--verify", pin) != job.accepted_sha
+                        or _git_read(clone, "cat-file", "-t", job.accepted_sha) != "commit"):
+                    raise PostMergeSyncError("LOCAL_MILESTONE_UNVERIFIED")
+                return _git_read(clone, "rev-parse", job.accepted_sha + "^{tree}")
+
+            def remote_evidence() -> tuple:
+                meta = self._get(root)
+                if (meta["full_name"] != job.repository or type(meta["id"]) is not int
+                        or meta["id"] <= 0 or meta["default_branch"] != "main"):
+                    raise PostMergeSyncError("REMOTE_REPOSITORY_UNVERIFIED")
+                row = self._get(f"{root}/pulls/{pr_number}")
+                sha = row["merge_commit_sha"]
+                if (row["number"] != pr_number or row["merged"] is not True
+                        or row["state"] != "closed" or row["draft"] is not False
+                        or row["head"]["repo"]["id"] != meta["id"]
+                        or row["base"]["repo"]["id"] != meta["id"]
+                        or row["head"]["ref"] != job.publication_branch
+                        or row["head"]["sha"] != job.accepted_sha
+                        or row["base"]["ref"] != "main" or not _exact_sha(sha)):
+                    raise PostMergeSyncError("REMOTE_PULL_UNVERIFIED")
+                commit = self._get(f"{root}/commits/{sha}")
+                # The project uses squash merges. The actual single parent,
+                # not the mutable PR base snapshot, proves the released base.
+                if (commit["sha"] != sha or not isinstance(commit["parents"], list)
+                        or len(commit["parents"]) != 1
+                        or commit["parents"][0]["sha"] != job.github_base_sha):
+                    raise PostMergeSyncError("REMOTE_MERGE_PARENT_UNVERIFIED")
+                tree = commit["commit"]["tree"]["sha"]
+                tip = self._get(f"{root}/git/ref/heads/main")
+                if tip["ref"] != "refs/heads/main" or tip["object"]["type"] != "commit":
+                    raise PostMergeSyncError("REMOTE_DEFAULT_UNVERIFIED")
+                return meta["id"], sha, tree, tip["object"]["sha"]
+
+            tree = local_tree()
+            before = remote_evidence()
+            if remote_evidence() != before or local_tree() != tree:
+                raise PostMergeSyncError("RELEASE_EVIDENCE_CHANGED")
+            result = synchronize_after_merge(
+                job, queued_jobs, observed_remote_merged_sha=before[1],
+                observed_remote_default_sha=before[3], verified_accepted_tree_sha=tree,
+                observed_remote_merged_tree_sha=before[2],
+            )
+            # A squash usually breaks commit ancestry for subsequent local
+            # candidates. Do not treat a rewritten queue base as publishable.
+            # Retain all proposed successors for explicit reconciliation.
+            return replace(result, rebased_queued_jobs=(),
+                           reconciliation_required_ids=(
+                               result.reconciliation_required_ids
+                               + tuple(j.publication_id for j in result.rebased_queued_jobs)
+                           ))
+        except PostMergeSyncError:
+            raise
+        except Exception as exc:
+            raise PostMergeSyncError("RELEASE_OBSERVATION_UNAVAILABLE") from exc

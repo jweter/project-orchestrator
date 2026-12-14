@@ -90,11 +90,9 @@ def worker_liveness(worker: dict | None) -> str:
         return "UNKNOWN"
     if worker.get("host") != socket.gethostname():
         return "UNKNOWN"
-    try:
-        pid = int(worker["pid"])
-    except (KeyError, TypeError, ValueError):
-        return "UNKNOWN"
-    if pid <= 0:
+    pid = worker.get("pid")
+    # A coerced float/bool/string can identify a different process.
+    if type(pid) is not int or not 0 < pid <= 0xFFFFFFFF:
         return "UNKNOWN"
     # On Windows, os.kill(pid, 0) is destructive; use a read-only handle.
     if sys.platform == "win32":
@@ -273,12 +271,14 @@ def recover_stale_grant_claims(
             if not isinstance(record, dict) or record.get("state") != "CLAIMED":
                 continue
             try:
-                heartbeat = datetime.fromisoformat(record.get("last_heartbeat_at", record["claimed_at"]))
+                heartbeat = datetime.fromisoformat(record.get("last_heartbeat_at", record.get("claimed_at")))
                 if heartbeat.tzinfo is None:
                     heartbeat = heartbeat.replace(tzinfo=UTC)
+                claim_expired = (current - heartbeat).total_seconds() > CLAIM_LEASE_SECONDS
             except (KeyError, TypeError, ValueError):
-                continue
-            claim_expired = (current - heartbeat).total_seconds() > CLAIM_LEASE_SECONDS
+                # Invalid age cannot prove expiry. Confirmed worker death
+                # is independently sufficient to enter existing recovery.
+                claim_expired = False
             # A positively identified dead local worker cannot still own useful
             # work. Probe before the lease-age gate so that its lane is released
             # immediately. ALIVE and UNKNOWN owners retain the existing lease
@@ -448,7 +448,10 @@ def _preservation_record_eligible(record: dict) -> bool:
     evidence = record.get("preserved_work_evidence")
     return (record.get("state") == "ABANDONED"
             and record.get("recovery_state") == "QUARANTINED"
-            and record.get("result_status") == "CLAIM_LEASE_EXPIRED_WORKER_DEAD"
+            and record.get("result_status") in {
+                "CLAIM_LEASE_EXPIRED_WORKER_DEAD", "CLAIM_WORKER_DEAD_FAST_RECOVERY",
+                "CLAIM_LEASE_QUARANTINE_WORKER_DEAD",
+            }
             and not record.get("recovery_generation")
             and isinstance(evidence, dict) and evidence.get("capture_status") == "CAPTURED"
             and record.get("preserved_work_revalidation") in {"PRESERVED_WORK_EXACT", "PRESERVED_WORK_CHANGED"}
@@ -653,7 +656,10 @@ def terminalize_abandoned_preclaim_quarantines(
             if record != snapshot.get(grant_id):
                 continue
             result_status = str(record.get("result_status") or "")
-            if result_status == "CLAIM_LEASE_EXPIRED_WORKER_DEAD":
+            if result_status in {
+                "CLAIM_LEASE_EXPIRED_WORKER_DEAD", "CLAIM_WORKER_DEAD_FAST_RECOVERY",
+                "CLAIM_LEASE_QUARANTINE_WORKER_DEAD",
+            }:
                 proof = preserved_proofs.get(grant_id)
                 if not isinstance(proof, dict):
                     continue

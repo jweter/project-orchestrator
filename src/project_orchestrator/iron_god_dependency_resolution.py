@@ -52,13 +52,30 @@ def resolve_dependencies(
     in `milestone_id_by_capability` -- an unmapped dependency is never
     silently treated as resolved or unresolved.
     """
+    def valid_id(value: object) -> bool:
+        return isinstance(value, str) and bool(value.strip()) and value == value.strip()
+
+    if not valid_id(capability_id):
+        raise DependencyResolutionError("invalid capability identity")
+    if not isinstance(depends_on, tuple) or not all(valid_id(dep) for dep in depends_on):
+        raise DependencyResolutionError("invalid dependency identities")
+    if capability_id in depends_on or len(set(depends_on)) != len(depends_on):
+        raise DependencyResolutionError("self or duplicate dependency")
+    if not isinstance(milestone_id_by_capability, dict):
+        raise DependencyResolutionError("invalid milestone mapping")
+    # Validate the entire supplied mapping, including aliases to capabilities
+    # outside this dependency set. A single milestone cannot be assigned to
+    # several distinct capabilities by an ambiguous mapping.
+    if any(not valid_id(cap) or not valid_id(mid)
+           for cap, mid in milestone_id_by_capability.items()):
+        raise DependencyResolutionError("invalid milestone identity")
+    if len(set(milestone_id_by_capability.values())) != len(milestone_id_by_capability):
+        raise DependencyResolutionError("ambiguous milestone mapping")
+    if any(dep not in milestone_id_by_capability for dep in depends_on):
+        raise DependencyResolutionError("missing dependency milestone mapping")
+
     results: list[DependencyResolution] = []
     for dependency_id in depends_on:
-        if dependency_id not in milestone_id_by_capability:
-            raise DependencyResolutionError(
-                f"no milestone mapping known for dependency {dependency_id!r} "
-                f"of capability {capability_id!r}"
-            )
         milestone_id = milestone_id_by_capability[dependency_id]
         state = reconstruct_slice_state(repo_root, dependency_id, milestone_id)
 
