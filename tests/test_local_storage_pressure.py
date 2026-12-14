@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from project_orchestrator.local_storage_pressure import (
     BLOCKED,
     HEALTHY,
@@ -74,3 +76,40 @@ def test_default_probe_reads_real_disk_usage(tmp_path):
     report = check_storage_pressure(tmp_path)
     assert report.classification in (HEALTHY, STORAGE_PRESSURE, BLOCKED)
     assert report.free_bytes is None or isinstance(report.free_bytes, int)
+
+
+@pytest.mark.parametrize("usage", [
+    DiskUsageProbe(0, 0, 0),
+    DiskUsageProbe(100, -1, 100),
+    DiskUsageProbe(100, 0, -1),
+    DiskUsageProbe(100, 80, 80),
+    DiskUsageProbe(100, 0, 10**12),
+    DiskUsageProbe(10**12, 0, float("nan")),
+    DiskUsageProbe(10**12, 0, float("inf")),
+    DiskUsageProbe(10**12, 0, True),
+    None,
+])
+def test_invalid_disk_telemetry_fails_closed(tmp_path, usage):
+    report = check_storage_pressure(tmp_path, probe=lambda _: usage)
+    assert report.classification == BLOCKED
+    assert report.free_bytes is None
+
+
+@pytest.mark.parametrize("policy", [
+    {"hard_threshold_bytes": HARD_SAFETY_THRESHOLD_BYTES - 1},
+    {"hard_threshold_bytes": 0},
+    {"hard_threshold_bytes": True},
+    {"hard_threshold_bytes": float("nan")},
+    {"warning_margin_bytes": -1},
+    {"warning_margin_bytes": float("inf")},
+])
+def test_invalid_policy_cannot_lower_safety_floor(tmp_path, policy):
+    report = check_storage_pressure(tmp_path, probe=_probe(10**11), **policy)
+    assert report.classification == BLOCKED
+    assert report.free_bytes is None
+
+
+def test_reserved_space_is_valid_telemetry(tmp_path):
+    free = HARD_SAFETY_THRESHOLD_BYTES + WARNING_MARGIN_BYTES
+    usage = DiskUsageProbe(10**12, 10**11, free)
+    assert check_storage_pressure(tmp_path, probe=lambda _: usage).classification == HEALTHY
