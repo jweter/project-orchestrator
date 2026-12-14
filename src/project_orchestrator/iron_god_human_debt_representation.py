@@ -50,6 +50,23 @@ def extract_human_debt(
     an automated PASS or FAIL on a subjective category is never
     trusted.
     """
+    try:
+        evidence.validate()
+    except (AttributeError, ValueError) as exc:
+        raise HumanDebtRepresentationError("invalid Product Reality evidence") from exc
+    if not isinstance(human_debt_categories, frozenset) or any(
+        not isinstance(name, str) or not name.strip() or name != name.strip()
+        for name in human_debt_categories
+    ):
+        raise HumanDebtRepresentationError("invalid subjective category taxonomy")
+    if len({name.casefold() for name in human_debt_categories}) != len(human_debt_categories):
+        raise HumanDebtRepresentationError("ambiguous subjective category taxonomy")
+    names = {row.category for row in evidence.category_results}
+    if human_debt_categories - names:
+        raise HumanDebtRepresentationError("missing required subjective category evidence")
+    if any(row.status == HUMAN_DEBT and row.category not in human_debt_categories
+           for row in evidence.category_results):
+        raise HumanDebtRepresentationError("deterministic category cannot be delegated to human debt")
     items: list[HumanDebtItem] = []
     for result in evidence.category_results:
         if result.category not in human_debt_categories:

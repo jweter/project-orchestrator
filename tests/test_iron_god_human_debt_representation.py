@@ -44,12 +44,12 @@ def test_human_debt_category_extracted_with_pending_sign_off():
     assert item.repository == "repo-a"
 
 
-def test_non_human_debt_category_excluded_regardless_of_status():
+def test_missing_subjective_category_is_not_silently_omitted():
     evidence = _evidence(
         (EvidenceCategoryResult(category="cat-b", status=PASS, detail=""),)
     )
-    result = extract_human_debt(evidence, frozenset({"cat-a"}))
-    assert result == ()
+    with pytest.raises(HumanDebtRepresentationError, match="missing required"):
+        extract_human_debt(evidence, frozenset({"cat-a"}))
 
 
 def test_declared_subjective_category_reported_pass_raises():
@@ -80,15 +80,17 @@ def test_multiple_human_debt_categories_all_extracted():
     assert {item.category for item in result} == {"cat-a", "cat-b"}
 
 
-def test_empty_evidence_yields_empty_result():
-    assert extract_human_debt(_evidence(()), frozenset({"cat-a"})) == ()
+def test_empty_evidence_is_invalid():
+    with pytest.raises(HumanDebtRepresentationError, match="invalid Product Reality"):
+        extract_human_debt(_evidence(()), frozenset({"cat-a"}))
 
 
-def test_empty_human_debt_categories_yields_empty_result():
+def test_undeclared_human_debt_is_rejected():
     evidence = _evidence(
         (EvidenceCategoryResult(category="cat-a", status=HUMAN_DEBT, detail=""),)
     )
-    assert extract_human_debt(evidence, frozenset()) == ()
+    with pytest.raises(HumanDebtRepresentationError, match="deterministic category"):
+        extract_human_debt(evidence, frozenset())
 
 
 def test_composes_with_real_everward_human_debt_categories():
@@ -107,3 +109,27 @@ def test_composes_with_real_everward_human_debt_categories():
     (item,) = extract_human_debt(evidence, EVERWARD_HUMAN_DEBT)
     assert item.category == SUBJECTIVE_VISUAL_GAMEPLAY_EVALUATION
     assert item.status == PENDING_SIGN_OFF
+
+def test_deterministic_pass_with_no_subjective_requirements_has_no_debt():
+    assert extract_human_debt(_evidence((EvidenceCategoryResult("runtime", PASS, ""),)), frozenset()) == ()
+
+
+@pytest.mark.parametrize("taxonomy", [None, ["cat-a"], frozenset({""}),
+    frozenset({"cat-a", "Cat-a"}), frozenset({None})])
+def test_malformed_taxonomy_cannot_erase_debt(taxonomy):
+    evidence = _evidence((EvidenceCategoryResult("cat-a", HUMAN_DEBT, "pending"),))
+    with pytest.raises(HumanDebtRepresentationError):
+        extract_human_debt(evidence, taxonomy)
+
+
+def test_duplicate_category_evidence_cannot_create_multiple_debt_items():
+    row = EvidenceCategoryResult("cat-a", HUMAN_DEBT, "pending")
+    with pytest.raises(HumanDebtRepresentationError):
+        extract_human_debt(_evidence((row,row)), frozenset({"cat-a"}))
+
+
+def test_debt_stays_bound_to_candidate():
+    row = EvidenceCategoryResult("cat-a", HUMAN_DEBT, "pending")
+    a, = extract_human_debt(_evidence((row,)), frozenset({"cat-a"}))
+    b, = extract_human_debt(ProductRealityEvidence("repo-a","b"*40,(row,)), frozenset({"cat-a"}))
+    assert a != b and a.candidate_sha == "a"*40 and b.candidate_sha == "b"*40
