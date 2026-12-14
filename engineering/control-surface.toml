@@ -51,6 +51,7 @@ authoritative_state = [
   "state/closed-loop-product-run.json",
   "state/compounding-timeseries.json",
   "state/context-compression-corpus.json",
+  "state/fixed-defects.json",
   "state/headroom-benchmark-result.json",
   "state/iron-god-backlog.json",
   "state/iron-god-local-worker-migration.json",

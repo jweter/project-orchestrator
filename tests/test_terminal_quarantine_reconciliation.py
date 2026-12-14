@@ -103,12 +103,16 @@ def _preserved_record(diff_text: str):
     }
 
 
-def test_durable_remote_preservation_releases_old_ownership(tmp_path, monkeypatch):
+@pytest.mark.parametrize("death_status", [
+    "CLAIM_LEASE_EXPIRED_WORKER_DEAD", "CLAIM_WORKER_DEAD_FAST_RECOVERY",
+    "CLAIM_LEASE_QUARANTINE_WORKER_DEAD",
+])
+def test_durable_remote_preservation_releases_old_ownership(tmp_path, monkeypatch, death_status):
     # Terminalization requires live, acknowledged owner authority.
     grant_owner_authority(tmp_path)
     lifecycle = tmp_path / "hands-off-grant-lifecycle.json"
     diff_text = "diff --git a/file.py b/file.py\n+preserved\n"
-    _write(lifecycle, {"g": _preserved_record(diff_text)})
+    _write(lifecycle, {"g": {**_preserved_record(diff_text), "result_status": death_status}})
     repo = tmp_path / "repo"
     repo.mkdir()
     commit = "b" * 40

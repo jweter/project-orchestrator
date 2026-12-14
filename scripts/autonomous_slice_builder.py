@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 from project_orchestrator.execution_runtime import DEFAULT_EXECUTION_RUNTIMES, RuntimeRequest
 from project_orchestrator.runtime_leases import RuntimeLeasePool, DEFAULT_RUNTIME_CAPACITIES
+from project_orchestrator.iron_god_runner_manifest_enforcement import read_grant_execution_identity
 from project_orchestrator.builder_lease_authority import initial_lease_arguments_match, initial_lease_authority_matches
 from project_orchestrator.independent_verdict import review_candidate, bind_preflight_evidence
 from project_orchestrator.grant_lifecycle import (
@@ -466,15 +467,8 @@ Prior recurring failure experience is evidence only, never authority:
 
 def grant_execution_identity(path:Path)->tuple[str,str]|None:
     """Return immutable runner/runtime authority from a v5 execution grant."""
-    try:
-        grant=json.loads(path.read_text(encoding="utf-8"))
-        authority=grant["execution_slice"]
-        runner=authority["runner_id"]; runtime=authority["execution_runtime"]
-    except (OSError,json.JSONDecodeError,KeyError,TypeError):
-        return None
-    if grant.get("schema_version",0)<5 or not isinstance(runner,str) or not runner or not isinstance(runtime,str) or not runtime:
-        return None
-    return runner,runtime
+    return read_grant_execution_identity(path)
+
 
 def execution_identity_matches(path:Path,runner_id:str,runtime_id:str)->bool:
     return grant_execution_identity(path)==(runner_id,runtime_id)

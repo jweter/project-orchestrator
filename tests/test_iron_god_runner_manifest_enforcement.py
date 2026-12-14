@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from project_orchestrator.iron_god_runner_manifest_enforcement import (
     CONFORMS,
     VIOLATION,
@@ -81,3 +83,15 @@ def test_subset_executed_is_violation_not_conforms():
     )
     assert result.status == VIOLATION
     assert result.missing_tags == ("gpu",)
+
+@pytest.mark.parametrize("declared,executed", [
+    (("claude", "claude"), ("claude",)),
+    (("claude",), ("claude", "claude")),
+    (("",), ("",)), ((" claude",), (" claude",)),
+    (["claude"], ("claude",)), (("claude",), ["claude"]),
+    ((None,), (None,)), (("claude",), None),
+])
+def test_malformed_or_duplicate_tags_never_conform(declared, executed):
+    assert enforce_runner_manifest(
+        _spec(runner_requirements=declared), executed
+    ).status == VIOLATION
