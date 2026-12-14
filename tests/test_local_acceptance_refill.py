@@ -41,6 +41,10 @@ def demo(tmp_path):
     git(repo, "init", "-q")
     git(repo, "config", "user.name", "Iron God Test")
     git(repo, "config", "user.email", "test@example.invalid")
+    # The recovery adjudicator deliberately disables system Git config.
+    # Pin line-ending semantics in this disposable repository rather than
+    # depending on Windows system core.autocrlf and the index stat cache.
+    git(repo, "config", "core.autocrlf", "false")
     (repo / "feature_a.py").write_text("value = 1\n", encoding="utf-8")
     git(repo, "add", "feature_a.py")
     git(repo, "commit", "-qm", "baseline")

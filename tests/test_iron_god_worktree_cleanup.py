@@ -6,6 +6,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from project_orchestrator import iron_god_worktree_cleanup as cleanup
 
 
@@ -438,3 +440,86 @@ def test_capable_direct_runner_orphan_without_archive_is_not_deleted(tmp_path, m
     outcome = cleanup.auto_clean(state, now=1.0, interval=0)
     assert outcome["results"] == {"capable-abc": "KEPT_NO_VERIFIED_LOSSLESS_ARCHIVE"}
     assert (shell / "work.txt").read_text() == "lost work if deleted"
+
+
+@pytest.mark.parametrize("command", ["ls-files", "status", "diff", "log"])
+def test_failed_git_archive_observation_keeps_worktree(tmp_path, monkeypatch, command):
+    state, root, clone, base = lane(tmp_path)
+    worktree = turn(state, root, clone, base, "P-EVIDENCE", dirty=True)
+    row = next(r for r in cleanup.plan(state) if r["packet_id"] == "P-EVIDENCE")
+    original = cleanup._git
+
+    def failing_git(cwd, *args):
+        if cwd == worktree and args[0] == command:
+            return subprocess.CompletedProcess(args, 128, "", "injected observation failure")
+        assert args[:2] != ("worktree", "remove"), "must not remove on failed evidence"
+        return original(cwd, *args)
+
+    monkeypatch.setattr(cleanup, "_git", failing_git)
+    assert cleanup.remove_one(state, row)["result"] == "KEPT_GIT_EVIDENCE_UNAVAILABLE"
+    assert (worktree / "new.py").exists()
+
+
+def test_head_changed_after_classification_keeps_commits(tmp_path):
+    state, root, clone, base = lane(tmp_path)
+    worktree = turn(state, root, clone, base, "P-STALE")
+    row = next(r for r in cleanup.plan(state) if r["packet_id"] == "P-STALE")
+    (worktree / "late.py").write_text("late = True\n", encoding="utf-8")
+    git(worktree, "add", ".")
+    git(worktree, "commit", "-qm", "late commit")
+    assert cleanup.remove_one(state, row)["result"] == "KEPT_HEAD_CHANGED"
+    assert (worktree / "late.py").exists()
+
+
+def test_changed_untracked_bytes_after_archive_keep_worktree(tmp_path, monkeypatch):
+    state, root, clone, base = lane(tmp_path)
+    worktree = turn(state, root, clone, base, "P-LATE", dirty=True)
+    row = next(r for r in cleanup.plan(state) if r["packet_id"] == "P-LATE")
+    original = Path.read_bytes
+
+    def change_after_archive(self):
+        data = original(self)
+        if self.name == "P-LATE.json" and self.parent.name == "worktree-archive":
+            (worktree / "new.py").write_text("late = 42\n", encoding="utf-8")
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", change_after_archive)
+    result = cleanup.remove_one(state, row)
+    assert result["result"] == "KEPT_WORKTREE_EVIDENCE_CHANGED"
+    assert (worktree / "new.py").read_text(encoding="utf-8") == "late = 42\n"
+
+
+def test_new_worker_ownership_after_archive_keeps_worktree(tmp_path, monkeypatch):
+    state, root, clone, base = lane(tmp_path)
+    worktree = turn(state, root, clone, base, "P-CLAIM")
+    row = next(r for r in cleanup.plan(state) if r["packet_id"] == "P-CLAIM")
+    original = Path.read_bytes
+
+    def claim_after_archive(self):
+        data = original(self)
+        if self.name == "P-CLAIM.json" and self.parent.name == "worktree-archive":
+            (root / "active.json").write_text(
+                json.dumps({"packet_id": "P-CLAIM"}), encoding="utf-8",
+            )
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", claim_after_archive)
+    assert cleanup.remove_one(state, row)["result"] == "KEPT_WORKTREE_STATE_CHANGED"
+    assert worktree.exists()
+
+
+def test_clean_removal_retains_git_dirty_protection(tmp_path, monkeypatch):
+    state, root, clone, base = lane(tmp_path)
+    worktree = turn(state, root, clone, base, "P-CLEAN")
+    row = next(r for r in cleanup.plan(state) if r["packet_id"] == "P-CLEAN")
+    original = cleanup._git
+
+    def late_edit(cwd, *args):
+        if args[:2] == ("worktree", "remove"):
+            assert "--force" not in args
+            (worktree / "a.py").write_text("late = 1\n", encoding="utf-8")
+        return original(cwd, *args)
+
+    monkeypatch.setattr(cleanup, "_git", late_edit)
+    assert cleanup.remove_one(state, row)["result"] == "KEPT_REMOVE_FAILED"
+    assert worktree.exists()
