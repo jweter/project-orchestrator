@@ -165,3 +165,66 @@ criteria two
 def test_empty_document_yields_no_phases():
     result = parse_roadmap("")
     assert result.phases == ()
+
+
+def test_blank_lines_do_not_drop_deliverables():
+    result = parse_roadmap(f"""
+Phase 1 {EM_DASH} Durable State
+Deliverables
+IG-010 {EM_DASH} first
+
+IG-011 {EM_DASH} second
+
+Required testing
+* crash
+Exit criteria
+Recovery works.
+""")
+    assert result.phases[0].deliverables == (("IG-010", "first"), ("IG-011", "second"))
+    assert result.phases[0].exit_criteria == "Recovery works."
+
+
+@pytest.mark.parametrize("bad", [
+    "IG-011 - malformed separator",
+    "unrecognized work",
+    "IG-011 —   ",
+    "Deliverables",
+])
+def test_malformed_row_never_silently_drops_remaining_work(bad):
+    with pytest.raises(RoadmapParseError):
+        parse_roadmap(f"Phase 1 — State\nDeliverables\nIG-010 — first\n{bad}\nIG-012 — later")
+
+
+def test_missing_phase_separator_is_ambiguous():
+    with pytest.raises(RoadmapParseError, match="multiple phase"):
+        parse_roadmap("Phase 1 — First\nPhase 2 — Second")
+
+
+def test_malformed_phase_header_is_not_ignored():
+    with pytest.raises(RoadmapParseError, match="malformed phase"):
+        parse_roadmap("Phase 1 - First\nDeliverables\nIG-010 — first")
+
+
+def test_duplicate_deliverable_within_phase_is_rejected():
+    with pytest.raises(RoadmapParseError):
+        parse_roadmap("Phase 1 — First\nDeliverables\nIG-010 — first\n\nIG-010 — duplicate")
+
+
+@pytest.mark.parametrize("tail", [
+    "Exit criteria\n",
+    "Exit criteria\nDone\nExit criteria\nAgain",
+    "Exit criteria\nDone\nIG-011 — misplaced",
+])
+def test_incomplete_or_ambiguous_sections_refused(tail):
+    with pytest.raises(RoadmapParseError):
+        parse_roadmap("Phase 1 — First\nDeliverables\nIG-010 — first\n" + tail)
+
+
+def test_no_declared_section_cannot_hide_milestone():
+    with pytest.raises(RoadmapParseError):
+        parse_roadmap("Phase 1 — First\nIG-010 — unclassified")
+
+
+def test_nontext_is_invalid():
+    with pytest.raises(RoadmapParseError):
+        parse_roadmap(None)
