@@ -583,6 +583,13 @@ def production_agent(worktree: Path, message: str, files: list[str], check: Call
         raise RuntimeError(f"AIDER_EXIT_{result.returncode}: {_tail(result.stderr)[-300:]}")
 
 
+def builder_model_name() -> str:
+    """The model the aider invocation of this worker was built with, recorded on the handback for attempt memory."""
+    from scripts.autonomous_slice_builder import MODEL
+
+    return str(MODEL)
+
+
 def transcript_tail(worktree: Path, limit: int = 6000) -> str:
     """Bounded end of aider's chat history: diagnosis evidence for a failed turn, never authority."""
     try:
@@ -1600,6 +1607,7 @@ def execute_product_packet(
         return finish("ENVIRONMENT_FAILURE", f"AGENT_FAILED: {type(exc).__name__}")
 
     handback["transcript_tail"] = transcript_tail(worktree)
+    handback["model"] = builder_model_name()
     for artifact in worktree.glob(".aider*"):
         remove_tree(artifact) if artifact.is_dir() else artifact.unlink()
     changed = settle_changes(worktree, base, slice_plan, handback)
@@ -1920,6 +1928,7 @@ def execute_review_repair(packet: dict[str, Any], repair: dict[str, Any], worktr
                         "objective": packet["task"], "findings": len(repair["findings"])}
     run_agent(worktree, review_repair_message(repair), [module, test], check)
     handback["transcript_tail"] = transcript_tail(worktree)
+    handback["model"] = builder_model_name()
     for artifact in worktree.glob(".aider*"):
         remove_tree(artifact) if artifact.is_dir() else artifact.unlink()
     changed = changed_paths(worktree)
