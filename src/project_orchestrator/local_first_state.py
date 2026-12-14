@@ -393,8 +393,16 @@ class LocalFirstState:
     def transition_publication(
         self, *, milestone_id: str, expected_state: str, next_state: str,
         detail: str = "", transport_failure: bool = False,
+        expected_changed_at: str | None = None,
+        expected_repository: str | None = None,
+        expected_accepted_sha: str | None = None,
     ) -> None:
-        """Optimistic, atomic publication transition; never changes acceptance."""
+        """Optimistic, atomic publication transition; never changes acceptance.
+
+        Observers supply the exact revision and immutable milestone identity
+        captured before external I/O, preventing a stale observation from
+        advancing a newer publication generation.
+        """
         if not isinstance(detail, str) or len(detail) > 2000:
             raise LocalStateError("INVALID_DETAIL")
         if type(transport_failure) is not bool or (transport_failure and (
@@ -407,10 +415,16 @@ class LocalFirstState:
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 row = db.execute(
-                    "SELECT repository,state,changed_at FROM publications WHERE milestone_id=?",
+                    "SELECT p.repository,p.state,p.changed_at,m.accepted_sha,m.repository AS milestone_repo "
+                    "FROM publications p JOIN milestones m ON p.milestone_id=m.milestone_id "
+                    "WHERE p.milestone_id=?",
                     (milestone_id,),
                 ).fetchone()
-                if row is None or row["state"] != expected_state:
+                if (row is None or row["state"] != expected_state
+                        or (expected_changed_at is not None and row["changed_at"] != expected_changed_at)
+                        or (expected_repository is not None and (
+                            row["repository"] != expected_repository or row["milestone_repo"] != expected_repository))
+                        or (expected_accepted_sha is not None and row["accepted_sha"] != expected_accepted_sha)):
                     raise LocalStateError("PUBLICATION_STATE_CHANGED")
                 # Repository aliases share the same GitHub lane. Check even
                 # when advancing an active job: legacy duplicate claims must
