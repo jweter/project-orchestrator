@@ -22,7 +22,11 @@ roadmap.
 ## Phase 1 — Durable local state
 
 - [x] IG-010: isolated SQLite WAL / FULL durability foundation (candidate).
-- [ ] IG-011: forward-only schema migrations.
+- [x] IG-011: forward-only schema migrations; transactional ordered migration registry,
+  rollback and history validation. PR #983: 46 focused Windows tests passed,
+  CI 49189645206 and FULL preflight 49189661713 GREEN on
+  `8cf6a1570b87bb54f6e5c945525251f33db54516`; squash merged as
+  `00e7dff4b47c01566a6b75396c17fc9d03dbe570`. Production schema remains v1.
 - [x] IG-012: transactional append-only journal for milestone/publication state
   in the candidate foundation.
 - [ ] IG-013–016: leases, health, backup, compatibility exports and crash suite.
