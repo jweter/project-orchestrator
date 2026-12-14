@@ -177,3 +177,74 @@ def test_read_only_uri_escapes_uri_special_characters(tmp_path):
     store.append_event("safe", "SLICE_PLANNED", "s1", {"path": filename})
     assert store.integrity_check()
     assert store.snapshot()["events"][0]["event_id"] == "safe"
+
+
+def test_forward_migration_preserves_events_leases_and_history(subject, monkeypatch):
+    from project_orchestrator import local_state as module
+
+    store, _ = subject
+    store.initialize()
+    store.append_event("e1", "SLICE_PLANNED", "s1", {})
+    store.claim_lease("voice", "w1", "fingerprint")
+    before = store.snapshot()
+    monkeypatch.setattr(module, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(module, "_MIGRATIONS", module._MIGRATIONS + (
+        ("CREATE TABLE future_metadata (key TEXT PRIMARY KEY)",),
+    ))
+    with pytest.raises(StateConflict, match="migration required"):
+        store.append_event("e2", "SLICE_PLANNED", "s2", {})
+    store.initialize()
+    store.initialize()
+    assert store.snapshot() == {**before, "schema_version": 2}
+    with sqlite3.connect(store.database) as db:
+        assert db.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall() == [(1,), (2,)]
+        assert db.execute("SELECT COUNT(*) FROM future_metadata").fetchone() == (0,)
+
+
+def test_failed_forward_migration_rolls_back_ddl_and_ledger(subject, monkeypatch):
+    from project_orchestrator import local_state as module
+
+    store, _ = subject
+    store.initialize()
+    store.append_event("e1", "SLICE_PLANNED", "s1", {})
+    before = store.snapshot()
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "SCHEMA_VERSION", 2)
+        patch.setattr(module, "_MIGRATIONS", module._MIGRATIONS + (
+            ("CREATE TABLE partial_metadata (key TEXT PRIMARY KEY)", "INVALID SQL"),
+        ))
+        with pytest.raises(sqlite3.Error):
+            store.initialize()
+    assert store.snapshot() == before
+    with sqlite3.connect(store.database) as db:
+        assert db.execute("SELECT version FROM schema_migrations").fetchall() == [(1,)]
+        assert not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='partial_metadata'"
+        ).fetchone()
+
+
+@pytest.mark.parametrize("version", [0, 2])
+def test_invalid_migration_history_refuses_initialization_reads_and_writes(subject, version):
+    store, _ = subject
+    store.initialize()
+    with sqlite3.connect(store.database) as db:
+        db.execute("INSERT INTO schema_migrations VALUES (?, 'invalid')", (version,))
+    for operation in (
+        store.initialize, store.snapshot,
+        lambda: store.append_event("invalid", "SLICE_PLANNED", "s1", {}),
+    ):
+        with pytest.raises(StateConflict):
+            operation()
+    with sqlite3.connect(store.database) as db:
+        assert db.execute("SELECT COUNT(*) FROM events").fetchone() == (0,)
+
+
+def test_unversioned_existing_tables_are_not_silently_adopted(subject):
+    store, _ = subject
+    store.initialize()
+    with sqlite3.connect(store.database) as db:
+        db.execute("DELETE FROM schema_migrations")
+    with pytest.raises(StateConflict, match="unversioned existing state"):
+        store.initialize()
+    with sqlite3.connect(store.database) as db:
+        assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone() == (0,)
