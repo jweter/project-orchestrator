@@ -125,7 +125,7 @@ Checked entries are tracked candidate engineering qualification, not live produc
 | IG-043 | [x] accepted: retry policy | #997 | 49199099757 | 49199091758 |
 | IG-044 | [x] accepted: durable lane fencing | #995 | 49195240559 | 49195257732 |
 | IG-045 | [ ] pending: exact-head review of revised journal fence | #1035 | - | 49281109186 |
-| IG-046 | [ ] pending: durable watcher stacked on #1035 | #1048 | - | 49289838906 |
+| IG-046 | [x] qualified engineering candidate; live operation not established | #1048 | 49353466043 | 49365885949 |
 | IG-047 | [x] accepted: canonical preflight | #999 | 49196969934 | 49196986525 |
 | IG-048 | [x] accepted: exact release observation; durable synchronization integration pending | #1046 | 49287597653 | 49287592630 |
 | IG-049 | [x] accepted: transport deferral | #997 | 49199099757 | 49199091758 |
@@ -145,7 +145,7 @@ Checked entries are tracked candidate engineering qualification, not live produc
 | IG-064 | [ ] pending: draft | #1015 | - | - |
 | IG-065 | [ ] pending: stacked draft | #1016 | - | - |
 | IG-066 | [ ] pending: stacked draft | #1018 | - | - |
-| IG-067 | [ ] pending: stacked draft | #1019 | - | - |
+| IG-067 | [x] qualified engineering candidate; live operation not established | #1019 | 49363552737 | 49365894271 |
 | IG-070 | [x] accepted: capacity model | #1020 | 49263584329 | 49263581285 |
 | IG-071 | [x] accepted: runner authority | #1021 | 49264257400 | 49264253160 |
 | IG-072 | [x] accepted: fairness | #1022 | 49264689784 | 49264684893 |
@@ -153,18 +153,18 @@ Checked entries are tracked candidate engineering qualification, not live produc
 | IG-074 | [x] accepted: immediate refill | #1024 | 49266100056 | 49266095591 |
 | IG-075 | [x] accepted: worker recovery | #1025 | 49266557990 | 49266553713 |
 | IG-076 | [ ] pending: repaired mypy failure | #1026 | - | - |
-| IG-077 | [ ] pending: stacked draft | #1027 | - | - |
+| IG-077 | [x] qualified engineering candidate; live operation not established | #1027 | 49352805270 | 49365875472 |
 | IG-080 | [x] accepted: Product Reality interface; live integration pending | #1028 | 49270310559 | 49270308086 |
-| IG-081 | [ ] pending: Product Reality implementation and acceptance | #1029 | - | - |
-| IG-082 | [ ] pending: Product Reality implementation and acceptance | #1030 | - | - |
-| IG-083 | [ ] pending: Product Reality implementation and acceptance | #1031 | - | - |
-| IG-084 | [ ] pending: Product Reality implementation and acceptance | #1032 | - | - |
-| IG-085 | [ ] pending: Product Reality implementation and acceptance | #1033 | - | - |
+| IG-081 | [x] qualified engineering candidate; live operation not established | #1029 | 49369627382 | 49372142818 |
+| IG-082 | [x] qualified engineering candidate; live operation not established | #1030 | 49370935572 | 49372152467 |
+| IG-083 | [x] qualified engineering candidate; live operation not established | #1031 | 49355006194 | 49365923643 |
+| IG-084 | [x] qualified engineering candidate; live operation not established | #1032 | 49361118281 | 49365905780 |
+| IG-085 | [x] qualified engineering candidate; live operation not established | #1033 | 49375809196 | 49377048590 |
 | IG-086 | [ ] pending: Product Reality implementation and acceptance | #1034 | - | - |
 
 ## Reconciled engineering count
 
-50/72 tracked numbered milestones (69.4%): phases 0-8 respectively 5/9, 7/7, 7/7, 7/7, 7/10, 9/9, 2/8, 5/8, 1/7. The earlier count of 34 omitted five previously qualified publication/recovery entries. This is not a claim that all historical merges satisfied current review policy or that production is ready. Native Product Reality probes cover only subsets of required evidence. Phase 9-10 and major demonstrations remain separate exit gates.
+58/72 tracked numbered milestones (80.6%): phases 0-8 respectively 5/9, 7/7, 7/7, 7/7, 8/10, 9/9, 3/8, 6/8, 6/7. The earlier count of 34 omitted five previously qualified publication/recovery entries. This is not a claim that all historical merges satisfied current review policy or that production is ready. Native Product Reality probes cover only subsets of required evidence. Phase 9-10 and major demonstrations remain separate exit gates.
 
 ## Phase 9–10 — Stress and controlled migration
 
