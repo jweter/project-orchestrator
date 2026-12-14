@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
-from project_orchestrator.local_state import LocalStateStore, SCHEMA_VERSION
+from project_orchestrator.local_state import LocalStateStore, SCHEMA_VERSION, StateConflict, schema_version
 
 
 def _readonly(path: Path, *, live: bool = False) -> sqlite3.Connection:
@@ -94,7 +94,7 @@ def health_check(store: LocalStateStore) -> dict[str, object]:
                 source_header.seek(18)
                 journal_bytes = source_header.read(2)
             mode = "wal" if journal_bytes == bytes((2, 2)) else db.execute("PRAGMA journal_mode").fetchone()[0]
-            version = db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+            version = schema_version(db)
             event_count = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
             lease_count = db.execute("SELECT COUNT(*) FROM leases").fetchone()[0]
             invalid_claims = _invalid_claims(db)
@@ -120,7 +120,7 @@ def health_check(store: LocalStateStore) -> dict[str, object]:
             "event_count": event_count,
             "lease_count": lease_count,
         }
-    except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+    except (OSError, sqlite3.Error, TypeError, ValueError, StateConflict) as exc:
         return {
             "status": "UNHEALTHY", "reasons": [type(exc).__name__],
             "schema_version": None, "event_count": None, "lease_count": None,
@@ -181,9 +181,7 @@ def online_backup(store: LocalStateStore, target: Path) -> dict[str, object]:
         with closing(_readonly(temporary)) as backup_db:
             if backup_db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise RuntimeError("backup integrity check failed")
-            version = backup_db.execute(
-                "SELECT MAX(version) FROM schema_migrations"
-            ).fetchone()[0]
+            version = schema_version(backup_db)
             if version != SCHEMA_VERSION:
                 raise RuntimeError("backup schema version mismatch")
             events = backup_db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
