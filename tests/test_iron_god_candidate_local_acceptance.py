@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -310,3 +311,46 @@ def test_revocation_after_cas_prevents_finalize(env, monkeypatch):
         _accept(env)
     assert env["state"].acceptance_intent("M-1")["state"] == "PREPARED"
     assert not any(row["milestone_id"] == "M-1" for row in env["state"].snapshot()["milestones"])
+
+@pytest.mark.parametrize("required", [False, True])
+def test_writer_records_actual_gate_and_slice_provenance(env, required):
+    from project_orchestrator.iron_god_milestone_schema import project_milestone
+    from project_orchestrator.iron_god_product_reality_receipt import validate_receipt
+
+    adapter = _FixedAdapter(ProductRealityEvidence(
+        repository=REPO_IDENTIFIER, candidate_sha=env["candidate_sha"],
+        category_results=(EvidenceCategoryResult("native", PASS, "fixture passed"),),
+    ))
+    outcome = _accept(env, slice_ids=("SL-1",), product_reality_required=required,
+                      product_reality_adapter=adapter, context_json='{"source":"fixture"}')
+    assert outcome.status == ACCEPTED
+    reopened = LocalFirstState(env["state"].path)
+    record = project_milestone(reopened, "M-1")
+    assert record.metadata_complete
+    assert record.candidate_sha == record.accepted_sha == env["candidate_sha"]
+    assert record.parent_accepted_sha == env["base_sha"]
+    assert record.slice_ids == ("SL-1",)
+    context = json.loads(reopened.acceptance_intent("M-1")["context_json"])
+    assert context["source"] == "fixture"
+    if required:
+        receipt = validate_receipt(context["product_reality_receipt_v1"])
+        assert receipt.content_hash == record.product_reality_receipt_or_exemption
+        assert receipt == outcome.product_reality.receipt
+    else:
+        assert record.product_reality_receipt_or_exemption == "NOT_REQUIRED"
+        assert "product_reality_receipt_v1" not in context
+
+
+@pytest.mark.parametrize("changes", [
+    {"slice_ids": ()}, {"slice_ids": ("SL-1", "sl-1")}, {"slice_ids": ("../bad",)},
+    {"context_json": '{"milestone_evidence_v1":{}}'},
+    {"context_json": '{"product_reality_receipt_v1":{}}'},
+    {"context_json": "[]"}, {"verification_sha256": "invalid"},
+])
+def test_invalid_or_forged_provenance_has_no_acceptance_side_effect(env, changes):
+    before = env["state"].snapshot()
+    refs_before = _git(env["repo"], "show-ref")
+    with pytest.raises(CandidateAcceptanceError, match="MILESTONE_PROVENANCE_INVALID"):
+        _accept(env, **changes)
+    assert env["state"].snapshot() == before
+    assert _git(env["repo"], "show-ref") == refs_before
