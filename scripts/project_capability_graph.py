@@ -7,7 +7,11 @@ from pathlib import Path
 STATES={"PLANNED","IN_PROGRESS","BLOCKED","IMPLEMENTED_UNVERIFIED","VERIFIED_COMPLETE"}
 
 def validate(payload: dict) -> dict:
-    """Validate shape before graph traversal; malformed input is direction required."""
+    """Validate shape before traversal; structural failures stop later stages.
+
+    Report all per-capability defects when IDs are safe, but do not traverse
+    an invalid graph or select work from it. Refusals expose no eligible work.
+    """
     issues = []
 
     def refused():
@@ -120,6 +124,6 @@ def validate(payload: dict) -> dict:
 def main()->int:
     p=argparse.ArgumentParser();p.add_argument("graph",type=Path);a=p.parse_args()
     try: data=json.loads(a.graph.read_text(encoding="utf-8"));report=validate(data)
-    except (OSError,json.JSONDecodeError) as e: report={"schema_version":1,"status":"DIRECTION_REQUIRED","issues":[{"code":"GRAPH_UNAVAILABLE","detail":str(e)}],"eligible":[],"remaining":[]}
+    except (OSError,UnicodeError,json.JSONDecodeError) as e: report={"schema_version":1,"status":"DIRECTION_REQUIRED","issues":[{"code":"GRAPH_UNAVAILABLE","detail":str(e)}],"eligible":[],"remaining":[],"selected":None}
     print(json.dumps(report,indent=2,sort_keys=True));return 0 if report["status"] in {"READY","COMPLETE","BLOCKED"} else 1
 if __name__=="__main__":sys.exit(main())
