@@ -211,6 +211,15 @@ def online_backup(store: LocalStateStore, target: Path) -> dict[str, object]:
             version = schema_version(backup_db)
             if version != SCHEMA_VERSION:
                 raise RuntimeError("backup schema version mismatch")
+            # The source may change after its initial health check. Validate
+            # the sealed copy itself before publishing it as recovery evidence.
+            if not all((
+                _trigger_valid(backup_db, "events_immutable_update", "update"),
+                _trigger_valid(backup_db, "events_immutable_delete", "delete"),
+            )):
+                raise RuntimeError("backup event immutability verification failed")
+            if _invalid_claims(backup_db):
+                raise RuntimeError("backup lease journal verification failed")
             events = backup_db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
             leases = backup_db.execute("SELECT COUNT(*) FROM leases").fetchone()[0]
         store._require_owner_release()

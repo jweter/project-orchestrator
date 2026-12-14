@@ -8,6 +8,7 @@ from project_orchestrator.iron_god_retry_policy import (
     MAX_DELAY_SECONDS,
     decide_retry,
     next_retry_delay,
+    retry_eligibility,
 )
 
 
@@ -49,3 +50,53 @@ def test_decide_retry_refuses_once_budget_exceeded():
 def test_decide_retry_rejects_negative_prior_attempts():
     with pytest.raises(ValueError):
         decide_retry(-1)
+
+
+def test_huge_attempt_count_saturates_without_overflow():
+    assert next_retry_delay(10**1000) == MAX_DELAY_SECONDS
+
+
+@pytest.mark.parametrize("bad", [True, 1.5, "1", None])
+def test_invalid_attempt_count_rejected(bad):
+    with pytest.raises(ValueError):
+        next_retry_delay(bad)
+    with pytest.raises(ValueError):
+        decide_retry(bad)
+
+
+@pytest.mark.parametrize("bad", [-1, True, 2.5, "6", None])
+def test_invalid_budget_rejected(bad):
+    with pytest.raises(ValueError):
+        decide_retry(0, max_attempts=bad)
+
+
+def test_retry_deadline_survives_repeated_evaluation_and_clock_rollback():
+    failure = 1_700_000_000.0
+    delay = BASE_DELAY_SECONDS * 2
+    for now in (failure - 100, failure, failure + 1, failure + delay - 0.01):
+        result = retry_eligibility(1, failed_at=failure, now=now)
+        assert result.next_retry_at == failure + delay
+        assert not result.eligible
+    result = retry_eligibility(1, failed_at=failure, now=failure + delay)
+    assert result.eligible
+    assert result.decision.attempt_number == 2
+
+
+def test_exhausted_budget_has_no_eligible_deadline():
+    result = retry_eligibility(MAX_ATTEMPTS, failed_at=1000, now=100000)
+    assert not result.eligible
+    assert result.next_retry_at is None
+    assert not result.decision.should_retry
+
+
+@pytest.mark.parametrize("bad", [True, None, -1, float("nan"), float("inf"), 10**1000])
+def test_invalid_timestamps_fail_closed(bad):
+    with pytest.raises(ValueError):
+        retry_eligibility(0, failed_at=bad, now=1000)
+    with pytest.raises(ValueError):
+        retry_eligibility(0, failed_at=1000, now=bad)
+
+
+def test_unrepresentable_deadline_fails_closed():
+    with pytest.raises(ValueError, match="deadline"):
+        retry_eligibility(0, failed_at=1e308, now=1e308)
