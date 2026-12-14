@@ -93,7 +93,17 @@ def test_eligible_with_full_attestation_and_no_worktree_check(demo):
 
 
 def test_eligible_with_clean_matching_worktree(demo):
+    import os
+    import time
+
     claim = reserve_to_invocation_reserved(demo)
+    # Force a content recheck instead of allowing the Git index stat cache
+    # to hide inconsistent line-ending configuration on Windows.
+    feature = demo[0] / "feature_a.py"
+    future = time.time() + 4
+    os.utime(feature, (future, future))
+    assert git(demo[0], "status", "--porcelain") == ""
+    os.utime(feature, (future + 4, future + 4))
     verdict = adjudicate(demo, claim, worktree_path=demo[0])
     assert verdict.eligible is True
     assert verdict.worktree_checked is True
