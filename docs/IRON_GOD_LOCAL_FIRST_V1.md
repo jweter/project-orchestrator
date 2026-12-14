@@ -134,13 +134,14 @@ CI and merge on unchanged GitHub main policy. Never merge on a test-only pass.
 assessment (SQLite integrity/schema/WAL mode/append-only triggers and lease
 claim evidence), online consistent SQLite backup, and deterministic JSON export.
 Neither health inspection nor backup turns a local commit into an accepted
-milestone. The current shadow backup/export API still uses
-`LocalStateStore._require_owner_release()`: it reads the explicitly supplied
-legacy JSON marker and requires boolean `enabled: false`. This is not
-authenticated owner-controller authorization. If that marker remains false
-during Give Me Control, these APIs can still write. Migration to the
-authoritative controller is outstanding and required before autonomous use;
-the target contract above must not be interpreted as an implemented guarantee.
+milestone. The current shadow backup/export API uses
+`LocalStateStore._require_owner_release()` to check the authenticated
+owner-controller status at the explicit state root. The supplied legacy JSON
+marker is a separate veto: it must contain boolean `enabled: false`, but
+cannot grant authority. Both APIs recheck the controller before publishing
+the staged output and remove their temporary file when authorization fails.
+These checks are not an atomic fence across the final filesystem operation;
+live cutover and supervisor-bound generation fencing remain unqualified.
 Both APIs refuse to overwrite existing targets, verify source integrity, stage into a
 unique same-directory temporary file, fsync data, and publish using
 Windows write-through no-replace rename or POSIX hardlink plus directory fsync.

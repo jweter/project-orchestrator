@@ -281,3 +281,27 @@ def test_recovery_rechecks_controller_before_publication(sample, tmp_path, monke
         operation(store, target)
     assert not target.exists()
     assert not list(tmp_path.glob(".revoked-output.pending-*"))
+
+@pytest.mark.parametrize("operation", [online_backup, export_snapshot])
+def test_recovery_rejects_revocation_during_staged_output(sample, tmp_path, monkeypatch, operation):
+    import project_orchestrator.local_state_recovery as module
+
+    store, owner = sample
+    before = store.snapshot()
+    original_fsync = module.os.fsync
+    revocations = []
+
+    def revoke_after_flush(fd):
+        original_fsync(fd)
+        if not revocations:
+            revocations.append(True)
+            revoke_owner_authority(owner.parent)
+
+    monkeypatch.setattr(module.os, "fsync", revoke_after_flush)
+    target = tmp_path / "staged-revoked-output"
+    with pytest.raises(OwnerControlBlocked, match="OWNER_CONTROL_ACTIVE"):
+        operation(store, target)
+    assert revocations == [True]
+    assert not target.exists()
+    assert not list(tmp_path.glob(".staged-revoked-output.pending-*"))
+    assert store.snapshot() == before
