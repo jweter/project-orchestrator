@@ -121,6 +121,9 @@ class GitHubPublicationObserver(NotImplementedAdapter):
                 else:
                     result = "error"
                 by_name.setdefault(name, []).append(result)
+            # Preserve the evidence origin before combining legacy contexts.
+            # A status context cannot substitute for a required native check.
+            native_names = set(by_name)
             # Read legacy status contexts too, to avoid treating a check run
             # and a competing same-name status as one unambiguous success.
             status_pages = self._pages(f"{root}/statuses?per_page=100")
@@ -145,6 +148,8 @@ class GitHubPublicationObserver(NotImplementedAdapter):
             required = set(job.required_ci)
             if job.repository == "jweter/project-orchestrator":
                 required.update(("test", "full-preflight"))
+                if not {"test", "full-preflight"}.issubset(native_names):
+                    return "pending"
             results = []
             for name in required:
                 observed = by_name.get(name, [])
