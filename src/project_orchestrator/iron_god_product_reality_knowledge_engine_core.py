@@ -31,6 +31,7 @@ vocabulary.
 from __future__ import annotations
 
 import importlib
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -67,6 +68,17 @@ class KnowledgeEngineCoreHybridSearchAdapter:
         )
         return result.stdout.strip()
 
+    def _assert_clean_candidate(self, candidate_sha: str) -> None:
+        if self._git_head() != candidate_sha:
+            raise ValueError("worktree HEAD does not match requested candidate")
+        status = subprocess.run(
+            ["git", "-C", str(self._worktree_path), "status", "--porcelain",
+             "--untracked-files=all", "--", "knowledge_engine"],
+            capture_output=True, text=True, check=True, timeout=30,
+        ).stdout
+        if status.strip():
+            raise ValueError("candidate package contains uncommitted or untracked files")
+
     def _load_hybrid_search_module(self):
         module_path = self._worktree_path / "knowledge_engine" / "hybrid_search.py"
         if not module_path.is_file():
@@ -92,11 +104,17 @@ class KnowledgeEngineCoreHybridSearchAdapter:
             if name == "knowledge_engine" or name.startswith("knowledge_engine.")
         }
         sys.path.insert(0, worktree_str)
+        old_bytecode = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
         try:
             search_module = importlib.import_module("knowledge_engine.search")
             hybrid_module = importlib.import_module("knowledge_engine.hybrid_search")
+            for module in (search_module, hybrid_module):
+                if not Path(module.__file__).resolve().is_relative_to(self._worktree_path.resolve()):
+                    raise ValueError("import resolved outside candidate worktree")
             return search_module, hybrid_module
         finally:
+            sys.dont_write_bytecode = old_bytecode
             sys.path.remove(worktree_str)
             for name in list(sys.modules):
                 if name == "knowledge_engine" or name.startswith("knowledge_engine."):
@@ -121,6 +139,7 @@ class KnowledgeEngineCoreHybridSearchAdapter:
                     ),
                 )
 
+            self._assert_clean_candidate(candidate_sha)
             search_module, hybrid_module = self._load_hybrid_search_module()
             SearchResult = search_module.SearchResult
             merge_fn = hybrid_module.merge_lexical_and_vector_results
@@ -144,7 +163,7 @@ class KnowledgeEngineCoreHybridSearchAdapter:
             lexical = [_result(1, 8.0), _result(3, 4.0)]
             vector_scores = {2: 0.9, 3: 0.3}
 
-            merged = merge_fn(lexical, vector_scores)
+            merged = list(merge_fn(lexical, vector_scores))
             merged_by_id = {item.paper_id: item for item in merged}
 
             if {1, 2, 3} - set(merged_by_id):
@@ -155,6 +174,11 @@ class KnowledgeEngineCoreHybridSearchAdapter:
                     f"merge dropped paper_id(s) {missing!r} that were present "
                     "in the lexical and/or vector input",
                 )
+
+            if len(merged) != 3 or set(merged_by_id) != {1, 2, 3}:
+                return self._fail(repository, candidate_sha, "unexpected or duplicate paper IDs")
+            if any(not math.isfinite(item.combined_score) for item in merged):
+                return self._fail(repository, candidate_sha, "nonfinite combined score")
 
             # Structured output validation: hand-computed expected
             # combined_score for paper 3, the one case present in both
@@ -192,7 +216,7 @@ class KnowledgeEngineCoreHybridSearchAdapter:
             # combined edge).
             lexical_2 = [_result(10, 5.0), _result(11, 3.0)]
             vector_scores_2 = {10: 1.0, 12: 0.4}
-            merged_2 = merge_fn(lexical_2, vector_scores_2)
+            merged_2 = list(merge_fn(lexical_2, vector_scores_2))
             merged_2_by_id = {item.paper_id: item for item in merged_2}
             if {10, 11, 12} - set(merged_2_by_id):
                 return self._fail(
@@ -211,8 +235,13 @@ class KnowledgeEngineCoreHybridSearchAdapter:
                     "alone (paper 11)",
                 )
 
+            if len(merged_2) != 3 or set(merged_2_by_id) != {10, 11, 12}:
+                return self._fail(repository, candidate_sha, "unexpected or duplicate second-fixture paper IDs")
+            if any(not math.isfinite(item.combined_score) for item in merged_2):
+                return self._fail(repository, candidate_sha, "nonfinite second-fixture combined score")
+
             # Determinism: identical inputs must produce identical output.
-            merged_again = merge_fn(lexical, vector_scores)
+            merged_again = list(merge_fn(lexical, vector_scores))
             if [item.paper_id for item in merged] != [
                 item.paper_id for item in merged_again
             ] or [item.combined_score for item in merged] != [
@@ -225,6 +254,7 @@ class KnowledgeEngineCoreHybridSearchAdapter:
                     "across repeated calls with identical inputs",
                 )
 
+            self._assert_clean_candidate(candidate_sha)
             return ProductRealityEvidence(
                 repository=repository,
                 candidate_sha=candidate_sha,
