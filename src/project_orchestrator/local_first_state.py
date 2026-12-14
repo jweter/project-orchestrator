@@ -10,10 +10,10 @@ import json
 import re
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
-from .iron_god_retry_policy import decide_retry
+from .iron_god_retry_policy import retry_eligibility
 
 SCHEMA_VERSION = 2
 ACTIVE_PUBLICATIONS = frozenset({"PUSHING", "PR_OPEN", "CI_PENDING", "REVIEW_PENDING", "MERGE_READY"})
@@ -375,18 +375,19 @@ class LocalFirstState:
         ).fetchone()[0]
         if last["occurred_at"] != changed_at or failures < 1:
             raise LocalStateError("PUBLICATION_RETRY_EVIDENCE_INVALID")
-        decision = decide_retry(failures - 1)
-        if not decision.should_retry:
-            raise LocalStateError("PUBLICATION_RETRY_BUDGET_EXHAUSTED")
         try:
             failed_at = datetime.fromisoformat(last["occurred_at"])
             current = datetime.fromisoformat(now)
             if failed_at.tzinfo is None or current.tzinfo is None:
                 raise ValueError("missing timezone")
-            deadline = failed_at + timedelta(seconds=decision.delay_seconds)
-        except (ValueError, TypeError, OverflowError) as exc:
+            decision = retry_eligibility(
+                failures - 1, failed_at=failed_at.timestamp(), now=current.timestamp(),
+            )
+        except (ValueError, TypeError, OverflowError, OSError) as exc:
             raise LocalStateError("PUBLICATION_RETRY_EVIDENCE_INVALID") from exc
-        if current < deadline:
+        if not decision.decision.should_retry:
+            raise LocalStateError("PUBLICATION_RETRY_BUDGET_EXHAUSTED")
+        if not decision.eligible:
             raise LocalStateError("PUBLICATION_RETRY_NOT_DUE")
 
     def transition_publication(
