@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .human_ownership import human_mode_active
@@ -61,6 +61,7 @@ def _sanitized_git_env() -> dict[str, str]:
     for key in _GIT_ENV_REDIRECT_VARS:
         env.pop(key, None)
     env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_OPTIONAL_LOCKS"] = "0"
     return env
 
 
@@ -215,6 +216,9 @@ def scan_worktrees(repo_root: Path, state_root: Path) -> list[WorktreeClassifica
         )
     }
 
+    # New registrations have not been classified against the initial snapshot.
+    # Report them, but do not treat their contents as inspected or clean.
+    initial_paths = {entry.path for entry in first}
     reconciled: list[WorktreeClassification] = []
     for classification in results:
         later = second.get(classification.entry.path)
@@ -234,4 +238,19 @@ def scan_worktrees(repo_root: Path, state_root: Path) -> list[WorktreeClassifica
             )
         else:
             reconciled.append(classification)
+    for path, entry in second.items():
+        if path not in initial_paths:
+            classification = classify_worktree(entry)
+            reconciled.append(
+                replace(
+                    classification,
+                    ambiguous=True,
+                    notes=classification.notes
+                    + ("worktree registered during scan; rescan required",),
+                )
+            )
+    # The second registry read (and any new-entry classification) can race
+    # with owner takeover as well as the initial classification pass.
+    if human_mode_active(state_root):
+        raise OwnerControlActive("owner control active or unverified during scan")
     return reconciled
