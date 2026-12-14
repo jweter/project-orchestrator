@@ -262,6 +262,18 @@ has been established by these tests. No activation or migration claimed.
 - [ ] Milestone 3: all four product families advance autonomously under
   the complete local-first system.
 
+## Build queue evidence
+
+- Q0: reconciliation merged in #1062 (aggregate test 49419574817 succeeded;
+  full preflight 49419601767 was still running when the PR was merged).
+  Historical milestone qualification is distinct from compliance with merge order.
+- Q1: candidate-only roadmap-to-publication trace in
+  `tests/test_iron_god_slice_trace_e2e.py`; two focused cases passed and
+  Q1-TRACE-001 reproduced the missing legacy durable-publication/refill bridge
+  as a strict expected failure. See `docs/IRON_GOD_SLICE_TRACE_FINDINGS.md`.
+  This entry does not tick any additional numbered milestone or demonstrate
+  live autonomous operation; exact-head qualification remains required.
+
 ## Safe operating facts
 
 - Main implementation worktree:

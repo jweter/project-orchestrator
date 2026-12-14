@@ -12,7 +12,7 @@ Green and red publication outcomes are separate cases. Red must never produce a 
 
 Q1 candidate engineering coverage only; no numbered milestone or live demonstration is ticked.
 
-## Q1-TRACE-001 ? durable publication does not advance legacy roadmap refill
+## Q1-TRACE-001 - durable publication does not advance legacy roadmap refill
 
 Reproduced with a real disposable Git repository, exact-head fixture verification receipt,
 guarded local acceptance (test-only authority), SQLite acceptance intent and immutable
@@ -34,3 +34,16 @@ Fixture stability: baseline and candidate source have equal byte lengths; writin
 within the same filesystem timestamp interval can make a subprocess reuse stale Python
 bytecode. Run both fixture subprocesses with -B to avoid generating that cache. No
 production verification gates changed.
+
+### Scope of the missing bridge
+
+The legacy product lane calls `iron_god_roadmap_refill.refill_repository`.
+That function supplies `external_done` from the capable builder, task
+decomposer and Godot lane, not from the durable publication store.
+The separate local-first `local_acceptance_refill.select_next_after_acceptance`
+consumes committed acceptance intents, journal evidence and protected Git refs;
+`iron_god_orchestration_caller.run_continuous_development_cycle` calls it.
+The reproduction therefore identifies missing reconciliation in the legacy
+roadmap path, not failure of every continuation path. Do not introduce a
+publication dependency into local-first acceptance or relax its authority,
+exact-base or lease checks when implementing the bridge.
