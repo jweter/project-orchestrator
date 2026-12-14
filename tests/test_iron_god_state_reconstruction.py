@@ -95,3 +95,66 @@ def test_mismatched_candidate_and_milestone_is_ambiguous(tmp_path):
     assert result.status == AMBIGUOUS
     assert result.candidate_sha == second
     assert result.milestone_sha == first
+
+
+def test_non_repository_is_ambiguous_not_empty(tmp_path):
+    result = reconstruct_slice_state(tmp_path, "IG-100", "M-100")
+    assert result.status == AMBIGUOUS
+
+
+def test_nested_directory_is_not_repository_identity(tmp_path):
+    repo = _init_repo(tmp_path / "repo")
+    nested = repo / "nested"
+    nested.mkdir()
+    assert reconstruct_slice_state(nested, "IG-100", "M-100").status == AMBIGUOUS
+
+
+def test_noncommit_milestone_is_not_accepted(tmp_path):
+    repo = _init_repo(tmp_path / "repo")
+    blob = _git(repo, "rev-parse", "HEAD:a.txt")
+    _git(repo, "update-ref", "refs/iron-god/milestone/M-100", blob)
+    assert reconstruct_slice_state(repo, "IG-100", "M-100").status == AMBIGUOUS
+
+
+def test_symbolic_milestone_is_not_immutable_acceptance(tmp_path):
+    repo = _init_repo(tmp_path / "repo")
+    branch = _git(repo, "symbolic-ref", "HEAD")
+    _git(repo, "symbolic-ref", "refs/iron-god/milestone/M-100", branch)
+    assert reconstruct_slice_state(repo, "IG-100", "M-100").status == AMBIGUOUS
+
+
+def test_observation_change_is_quarantined(tmp_path, monkeypatch):
+    from project_orchestrator import iron_god_state_reconstruction as reconstruction
+
+    repo = _init_repo(tmp_path / "repo")
+    head = _git(repo, "rev-parse", "HEAD")
+    real = reconstruction._observe_refs
+    calls = []
+
+    def changed(path, names):
+        observed = real(path, names)
+        if not calls:
+            create_milestone(repo, "M-100", head)
+        calls.append(observed)
+        return observed
+
+    monkeypatch.setattr(reconstruction, "_observe_refs", changed)
+    assert reconstruct_slice_state(repo, "IG-100", "M-100").status == AMBIGUOUS
+    assert len(calls) == 2
+
+
+def test_git_environment_cannot_redirect_reconstruction(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path / "repo")
+    other = _init_repo(tmp_path / "other")
+    create_milestone(other, "M-100", _git(other, "rev-parse", "HEAD"))
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    assert reconstruct_slice_state(repo, "IG-100", "M-100").status == NO_CANDIDATE
+
+
+def test_broken_ref_is_ambiguous(tmp_path):
+    repo = _init_repo(tmp_path / "repo")
+    ref = repo / ".git" / "refs" / "iron-god" / "milestone" / "M-100"
+    ref.parent.mkdir(parents=True)
+    ref.write_text("a" * 40 + "\n", encoding="ascii")
+    assert reconstruct_slice_state(repo, "IG-100", "M-100").status == AMBIGUOUS
