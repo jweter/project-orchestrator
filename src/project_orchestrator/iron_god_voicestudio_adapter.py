@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from .iron_god_product_reality_adapter import FAIL, PASS, EvidenceCategoryResult, ProductRealityEvidence
@@ -94,9 +95,10 @@ class VoiceStudioAdapter:
                 and candidate_sha != "0" * 40):
             try:
                 if self._clean_head(candidate_sha):
-                    run = subprocess.run(
-                        [sys.executable, "-I", "-B", "-c", _PROBE, str(self._worktree.resolve())],
-                        cwd=self._worktree, capture_output=True, text=True, check=True, timeout=90)
+                    with tempfile.TemporaryDirectory() as cache:
+                        run = subprocess.run(
+                            [sys.executable, "-I", "-B", "-X", f"pycache_prefix={cache}", "-c", _PROBE, str(self._worktree.resolve())],
+                            cwd=self._worktree, capture_output=True, text=True, check=True, timeout=90)
                     passed = (json.loads(run.stdout) == {"fixture":"three-note-pitch-v1","segments":3}
                               and self._clean_head(candidate_sha))
                     detail = ("Native synthetic pitch and segmentation probe passed." if passed
