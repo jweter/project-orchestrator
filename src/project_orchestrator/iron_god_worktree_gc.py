@@ -56,8 +56,10 @@ def collect_worktree(
             reasons=decision.reasons,
         )
 
+    # Keep Git's own dirty-worktree protection as the final line of defense:
+    # files can change after the assessment and before this command starts.
     remove = _run_git(
-        repo_root, "worktree", "remove", "--force", str(context.worktree_path)
+        repo_root, "worktree", "remove", str(context.worktree_path)
     )
     if remove.returncode != 0:
         raise WorktreeGCError(

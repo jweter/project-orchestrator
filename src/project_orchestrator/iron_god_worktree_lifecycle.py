@@ -33,15 +33,28 @@ RESOLVED_CANDIDATE_STATES = frozenset({"ACCEPTED", "REJECTED", "ABANDONED"})
 
 def _read_git_status(worktree_path: Path) -> str | None:
     """Return `git status --porcelain` output, or None if it could not be read."""
-    result = subprocess.run(
-        ["git", "-C", str(worktree_path), "status", "--porcelain"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
+    # Git can discover an enclosing repository when given an ordinary
+    # subdirectory. Require the actual checkout root before trusting status.
+    try:
+        root = subprocess.run(
+            ["git", "-C", str(worktree_path), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if root.returncode != 0 or Path(root.stdout.strip()).resolve() != worktree_path.resolve():
+            return None
+        result = subprocess.run(
+            ["git", "-C", str(worktree_path), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            return None
+        return result.stdout
+    except (OSError, ValueError, RuntimeError):
         return None
-    return result.stdout
 
 
 @dataclass(frozen=True)
@@ -119,16 +132,30 @@ def assess_worktree_removal_safety(
     else:
         reasons.append(f"candidate is resolved: {context.candidate_resolution}")
 
-    missing_refs = [
-        ref
-        for ref in context.required_protected_refs
-        if context.ref_exists is not None and not context.ref_exists(ref)
-    ]
-    if missing_refs:
-        safe = False
-        reasons.append(f"required protected refs are missing: {missing_refs}")
-    elif context.required_protected_refs:
-        reasons.append("all required protected refs exist")
+    if context.required_protected_refs:
+        missing_refs: list[str] = []
+        unverified_refs: list[str] = []
+        for ref in context.required_protected_refs:
+            if context.ref_exists is None:
+                unverified_refs.append(ref)
+                continue
+            try:
+                exists = context.ref_exists(ref)
+            except (OSError, RuntimeError, ValueError):
+                unverified_refs.append(ref)
+                continue
+            if exists is False:
+                missing_refs.append(ref)
+            elif exists is not True:
+                unverified_refs.append(ref)
+        if missing_refs:
+            safe = False
+            reasons.append(f"required protected refs are missing: {missing_refs}")
+        if unverified_refs:
+            safe = False
+            reasons.append(f"required protected refs are unverified: {unverified_refs}")
+        if not missing_refs and not unverified_refs:
+            reasons.append("all required protected refs exist")
 
     return WorktreeRemovalDecision(
         worktree_path=context.worktree_path,
