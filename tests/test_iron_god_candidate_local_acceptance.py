@@ -9,6 +9,7 @@ from project_orchestrator.iron_god_candidate_local_acceptance import (
     ACCEPTED,
     NOT_ACCEPTED,
     CandidateAcceptanceOutcome,
+    CandidateAcceptanceError,
     accept_verified_candidate_as_next_milestone,
 )
 from project_orchestrator.iron_god_milestone_resolution import (
@@ -21,7 +22,7 @@ from project_orchestrator.iron_god_product_reality_adapter import (
     EvidenceCategoryResult,
     ProductRealityEvidence,
 )
-from project_orchestrator.local_first_state import LocalFirstState
+from project_orchestrator.local_first_state import LocalFirstState, LocalStateError
 from project_orchestrator.local_git_refs import LocalGitRefs
 from tests.owner_authority import grant_owner_authority, revoke_owner_authority
 
@@ -232,3 +233,80 @@ def test_outcome_is_frozen_dataclass():
             product_reality=None,
             reason="x",
         ).status = "mutated"
+
+def _accept(env, **overrides):
+    params = dict(state=env["state"], refs=env["refs"], repository=REPO_IDENTIFIER,
+                  base_sha=env["base_sha"], candidate_sha=env["candidate_sha"],
+                  new_milestone_id="M-1", verification_sha256="b"*64,
+                  product_reality_required=False)
+    params.update(overrides)
+    return accept_verified_candidate_as_next_milestone(**params)
+
+
+def test_prepare_failure_never_advances_baseline(env, monkeypatch):
+    def fail(**kwargs):
+        raise LocalStateError("injected prepare failure")
+
+    monkeypatch.setattr(env["state"], "prepare_acceptance", fail)
+    with pytest.raises(LocalStateError, match="injected prepare"):
+        _accept(env)
+    assert env["refs"].accepted() == env["base_sha"]
+    assert env["refs"].get("milestone", "M-1") == env["candidate_sha"]
+    assert env["state"].acceptance_intent("M-1") is None
+
+
+def test_conflicting_intent_never_advances_baseline(env):
+    env["state"].prepare_acceptance(
+        repository=REPO_IDENTIFIER, milestone_id="M-other",
+        accepted_base_sha=env["base_sha"], accepted_sha=env["candidate_sha"],
+        verification_sha256="d"*64, product_reality="NOT_REQUIRED", context_json="{}",
+    )
+    with pytest.raises(LocalStateError, match="LANE_OCCUPIED"):
+        _accept(env)
+    assert env["refs"].accepted() == env["base_sha"]
+    assert env["state"].acceptance_intent("M-1") is None
+
+
+def test_cas_failure_has_durable_prepared_intent(env, monkeypatch):
+    def fail(**kwargs):
+        intent = LocalFirstState(env["state"].path).acceptance_intent("M-1")
+        assert intent["state"] == "PREPARED"
+        raise RuntimeError("injected CAS failure")
+
+    monkeypatch.setattr(env["refs"], "advance_accepted", fail)
+    with pytest.raises(RuntimeError, match="injected CAS"):
+        _accept(env)
+    assert env["refs"].accepted() == env["base_sha"]
+    assert env["state"].acceptance_intent("M-1")["state"] == "PREPARED"
+
+
+def test_finalize_failure_has_recoverable_cas_done_intent(env, monkeypatch):
+    from project_orchestrator.local_acceptance_recovery import classify_pending_acceptances
+
+    def fail(**kwargs):
+        raise LocalStateError("injected finalize failure")
+
+    monkeypatch.setattr(env["state"], "finish_prepared_acceptance", fail)
+    with pytest.raises(LocalStateError, match="injected finalize"):
+        _accept(env)
+    reopened = LocalFirstState(env["state"].path)
+    assert env["refs"].accepted() == env["candidate_sha"]
+    assert reopened.acceptance_intent("M-1")["state"] == "PREPARED"
+    assert classify_pending_acceptances(state=reopened, refs=env["refs"])[0].disposition == (
+        "CAS_DONE_REVALIDATE_BEFORE_FINALIZE"
+    )
+    assert not any(row["milestone_id"] == "M-1" for row in reopened.snapshot()["milestones"])
+
+
+def test_revocation_after_cas_prevents_finalize(env, monkeypatch):
+    original = env["refs"].advance_accepted
+
+    def advance(**kwargs):
+        original(**kwargs)
+        revoke_owner_authority(env["flow"])
+
+    monkeypatch.setattr(env["refs"], "advance_accepted", advance)
+    with pytest.raises(CandidateAcceptanceError, match="OWNER_CONTROL_VETO"):
+        _accept(env)
+    assert env["state"].acceptance_intent("M-1")["state"] == "PREPARED"
+    assert not any(row["milestone_id"] == "M-1" for row in env["state"].snapshot()["milestones"])
