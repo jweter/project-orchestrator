@@ -261,6 +261,8 @@ class LocalStateStore:
         db = sqlite3.connect(f"{self.database.resolve().as_uri()}?mode=ro", uri=True)
         db.row_factory = sqlite3.Row
         try:
+            # Pin schema, journal and live leases to one SQLite snapshot.
+            db.execute("BEGIN")
             version = schema_version(db)
             if version != SCHEMA_VERSION:
                 raise StateConflict("unrecognized schema version")
