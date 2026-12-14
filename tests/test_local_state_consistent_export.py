@@ -6,6 +6,8 @@ import sqlite3
 
 import pytest
 
+from tests.owner_authority import grant_owner_authority
+
 from project_orchestrator.local_state import LocalStateStore
 from project_orchestrator.local_state_recovery import export_snapshot
 
@@ -16,6 +18,7 @@ def test_export_is_consistent_during_concurrent_lease_transition(
 ):
     owner = tmp_path / "owner.json"
     owner.write_text('{"enabled": false}', encoding="utf-8")
+    grant_owner_authority(owner.parent)
     store = LocalStateStore(tmp_path / "state.sqlite", owner_state_path=owner)
     store.initialize()
     if transition == "release":

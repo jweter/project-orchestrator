@@ -12,7 +12,10 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
-from project_orchestrator.local_state import LocalStateStore, SCHEMA_VERSION, StateConflict, schema_version
+from project_orchestrator.human_ownership import AUTHORIZED, owner_control_status
+from project_orchestrator.local_state import (
+    LocalStateStore, OwnerControlBlocked, SCHEMA_VERSION, StateConflict, schema_version,
+)
 
 
 def _readonly(path: Path, *, live: bool = False) -> sqlite3.Connection:
@@ -188,9 +191,19 @@ def _publish_durably(temporary: Path, target: Path) -> None:
         os.close(descriptor)
 
 
+def _require_recovery_authority(store: LocalStateStore) -> None:
+    # The explicitly supplied shadow marker locates its owner-state root.
+    # It may veto a shadow write but cannot grant one. Do not fall back to
+    # the desktop environment or another controller's authorization.
+    status = owner_control_status(store.owner_state_path.parent.resolve())
+    if status != AUTHORIZED:
+        raise OwnerControlBlocked(status)
+    store._require_owner_release()
+
+
 def online_backup(store: LocalStateStore, target: Path) -> dict[str, object]:
     """Create a consistent, standalone SQLite backup while live writers may run."""
-    store._require_owner_release()
+    _require_recovery_authority(store)
     target = Path(target)
     _require_new_target(target)
     if health_check(store)["status"] != "HEALTHY":
@@ -222,7 +235,7 @@ def online_backup(store: LocalStateStore, target: Path) -> dict[str, object]:
                 raise RuntimeError("backup lease journal verification failed")
             events = backup_db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
             leases = backup_db.execute("SELECT COUNT(*) FROM leases").fetchone()[0]
-        store._require_owner_release()
+        _require_recovery_authority(store)
         _require_new_target(target)
         _publish_durably(temporary, target)
         return {
@@ -236,7 +249,7 @@ def online_backup(store: LocalStateStore, target: Path) -> dict[str, object]:
 
 def export_snapshot(store: LocalStateStore, target: Path) -> dict[str, object]:
     """Deterministic compatibility export, not an authoritative state store."""
-    store._require_owner_release()
+    _require_recovery_authority(store)
     target = Path(target)
     _require_new_target(target)
     if health_check(store)["status"] != "HEALTHY":
@@ -252,7 +265,7 @@ def export_snapshot(store: LocalStateStore, target: Path) -> dict[str, object]:
             output.write(content)
             output.flush()
             os.fsync(output.fileno())
-        store._require_owner_release()
+        _require_recovery_authority(store)
         _require_new_target(target)
         _publish_durably(temporary, target)
         return {
