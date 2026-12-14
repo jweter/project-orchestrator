@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import json, math, os, re, time, uuid
 from contextlib import contextmanager
+from typing import TypeGuard
 
 # An HTTP client dying does not prove its server-side inference ended.
 # Retain this exact experimental lease until terminal evidence is established.
@@ -46,7 +47,7 @@ def _valid_pid(pid):
     return type(pid) is int and 0 < pid <= 0xFFFFFFFF
 
 
-def _valid_identity(value):
+def _valid_identity(value: object) -> TypeGuard[str]:
     return (isinstance(value, str) and bool(value) and value == value.strip()
             and not any(ord(char) < 32 for char in value))
 
