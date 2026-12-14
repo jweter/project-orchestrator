@@ -437,6 +437,42 @@ def _edit_subtask(
     }, []
 
 
+def _plan_shape_problems(raw: dict[str, Any]) -> list[str]:
+    """Reject structural ambiguity before strict validation or partial salvage.
+
+    Salvage may remove semantically rejected steps with known identity; it
+    must never erase an unparseable residual or silently renumber unknown work.
+    """
+    residual = raw.get("residual")
+    if not isinstance(residual, list):
+        return ["residual must be a list"]
+    if any(not isinstance(item, str) or not item.strip() for item in residual):
+        return ["residual entries must be nonempty strings"]
+    subs = raw.get("subtasks")
+    if not isinstance(subs, list) or not 1 <= len(subs) <= MAX_SUBTASKS:
+        return [f"subtasks must be a list of 1..{MAX_SUBTASKS} items"]
+    for index, sub in enumerate(subs, 1):
+        if not isinstance(sub, dict) or sub.get("key") != f"t{index}":
+            return [f"subtask {index}: ambiguous identity; expected t{index} object"]
+        kind = sub.get("kind", "new")
+        if kind not in ("new", "edit"):
+            return [f"t{index}: unrecognized subtask kind"]
+        deps = sub.get("depends_on", [])
+        if not isinstance(deps, list) or any(not isinstance(d, str) for d in deps):
+            return [f"t{index}: depends_on must be a list of string identities"]
+    coverage = raw.get("coverage")
+    if not isinstance(coverage, dict):
+        return ["coverage must be an object"]
+    for number, owners in coverage.items():
+        if not isinstance(number, str) or not re.fullmatch(r"[1-9][0-9]*", number):
+            return ["coverage criterion identity is invalid"]
+        if not isinstance(owners, list) or any(not isinstance(o, str) for o in owners):
+            return ["coverage owners must be a list of string identities"]
+        if len(owners) != len(set(owners)):
+            return ["coverage contains duplicate owner identities"]
+    return []
+
+
 def validate_plan(
     raw: Any,
     request: dict[str, Any],
@@ -451,6 +487,9 @@ def validate_plan(
     """
     if not isinstance(raw, dict):
         return None, ["PLAN_NOT_AN_OBJECT"]
+    shape = _plan_shape_problems(raw)
+    if shape:
+        return None, shape
     problems: list[str] = []
     residual = raw.get("residual")
     if not isinstance(residual, list):
@@ -618,12 +657,15 @@ def salvage_plan(
     criteria no kept step delivers, and the model's own residual, become the plan's ``residual``. A plan with a residual is
     never reported complete (see ``settle``): the remainder returns to the stronger builder.
     """
-    if not isinstance(raw, dict) or not isinstance(raw.get("subtasks"), list) or not isinstance(raw.get("coverage"), dict):
+    if not isinstance(raw, dict):
         return validate_plan(raw, request, exists=exists, read=read)
+    shape = _plan_shape_problems(raw)
+    if shape:
+        return None, shape
     criteria = [str(c) for c in request["slice_acceptance"]]
-    residual = [str(r)[:300] for r in (raw.get("residual") or []) if isinstance(raw.get("residual"), list)]
-    subs = [s for s in raw["subtasks"] if isinstance(s, dict)]
-    coverage = {str(k): list(v) for k, v in raw["coverage"].items() if isinstance(v, list)}
+    residual = list(raw["residual"])
+    subs = list(raw["subtasks"])
+    coverage = {k: list(v) for k, v in raw["coverage"].items()}
     skip: set[int] = set()
     lost: set[int] = set()  # criteria that lost one of their owners: part of their work is not planned any more
     dropped: list[dict[str, Any]] = []
