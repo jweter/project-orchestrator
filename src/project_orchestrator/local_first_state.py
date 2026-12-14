@@ -22,8 +22,8 @@ TRANSITIONS = {
     "PR_OPEN": frozenset({"CI_PENDING", "DEFERRED"}),
     "CI_PENDING": frozenset({"CI_FAILED", "REVIEW_PENDING", "DEFERRED"}),
     "CI_FAILED": frozenset({"DEFERRED"}),
-    "REVIEW_PENDING": frozenset({"MERGE_READY", "DEFERRED"}),
-    "MERGE_READY": frozenset({"MERGED", "DEFERRED"}),
+    "REVIEW_PENDING": frozenset({"MERGE_READY", "DEFERRED", "CI_PENDING", "CI_FAILED"}),
+    "MERGE_READY": frozenset({"MERGED", "DEFERRED", "CI_PENDING", "CI_FAILED", "REVIEW_PENDING"}),
     "MERGED": frozenset({"RELEASE_SYNCED"}),
     "RELEASE_SYNCED": frozenset(),
 }
@@ -362,9 +362,12 @@ class LocalFirstState:
                 ).fetchone()
                 if row is None or row["state"] != expected_state:
                     raise LocalStateError("PUBLICATION_STATE_CHANGED")
-                if next_state in ACTIVE_PUBLICATIONS and expected_state not in ACTIVE_PUBLICATIONS:
+                # Repository aliases share the same GitHub lane. Check even
+                # when advancing an active job: legacy duplicate claims must
+                # not proceed to publication while ambiguity remains.
+                if next_state in ACTIVE_PUBLICATIONS or next_state == "MERGED":
                     concurrent = db.execute(
-                        "SELECT 1 FROM publications WHERE repository=? "
+                        "SELECT 1 FROM publications WHERE repository=? COLLATE NOCASE "
                         "AND milestone_id<>? AND state IN ("
                         "'PUSHING','PR_OPEN','CI_PENDING','REVIEW_PENDING','MERGE_READY') LIMIT 1",
                         (row["repository"], milestone_id),
@@ -386,6 +389,7 @@ class LocalFirstState:
     def snapshot(self) -> dict:
         """Return a read-only summary suitable for diagnostics, not proof of Git state."""
         with closing(self._connect()) as db:
+            db.execute("BEGIN")
             milestones = [
                 dict(row) for row in db.execute(
                     "SELECT * FROM milestones ORDER BY accepted_at,milestone_id"
