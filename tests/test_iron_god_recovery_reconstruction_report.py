@@ -221,3 +221,41 @@ def test_new_ref_during_reconstruction_is_not_clean(tmp_path, monkeypatch):
     )
     assert not report.clean
     assert "REF_INVENTORY_CHANGED" in report.inventory_issues
+
+def test_transient_slice_observation_cannot_hide_behind_equal_inventories(tmp_path, monkeypatch):
+    from project_orchestrator import iron_god_recovery_reconstruction_report as module
+
+    repo = _init_repo(tmp_path / "repo")
+    original = module.reconstruct_slice_state
+    first = _git(repo, "rev-parse", "HEAD")
+    second = _commit(repo, "next.txt")
+    ref = "refs/iron-god/candidate/requested"
+    _git(repo, "update-ref", ref, first)
+
+    def observe(*args):
+        _git(repo, "update-ref", ref, second, first)
+        try:
+            return original(*args)
+        finally:
+            _git(repo, "update-ref", ref, first, second)
+
+    monkeypatch.setattr(module, "reconstruct_slice_state", observe)
+    report = build_recovery_reconstruction_report(
+        repo, _authorized_state_root(tmp_path),
+        (SliceReconstructionRequest("requested", "M-requested"),), frozenset({repo.name}),
+    )
+    assert not report.clean
+    assert "REF_INVENTORY_CHANGED" not in report.inventory_issues
+    assert "SLICE_INVENTORY_MISMATCH:requested" in report.inventory_issues
+    assert _git(repo, "rev-parse", ref) == first
+
+
+def test_symbolic_protected_inventory_is_not_clean(tmp_path):
+    repo = _init_repo(tmp_path / "repo")
+    _git(repo, "symbolic-ref", "refs/iron-god/candidate/requested", _git(repo, "symbolic-ref", "HEAD"))
+    report = build_recovery_reconstruction_report(
+        repo, _authorized_state_root(tmp_path),
+        (SliceReconstructionRequest("requested", "M-requested"),), frozenset({repo.name}),
+    )
+    assert not report.clean
+    assert "REF_INVENTORY_UNAVAILABLE" in report.inventory_issues
