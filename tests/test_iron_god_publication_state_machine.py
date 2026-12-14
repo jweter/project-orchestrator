@@ -89,3 +89,39 @@ def test_deferred_recovery_path():
     job = transition(job, "PUBLICATION_DEFERRED")
     job = transition(job, "READY_TO_PUBLISH")
     assert job.current_state == "READY_TO_PUBLISH"
+
+
+@pytest.mark.parametrize("state", ["REVIEW_PENDING", "MERGE_READY"])
+def test_ci_rerun_requires_fresh_ci_and_review(state):
+    job = transition(_job(state), "CI_PENDING")
+    with pytest.raises(IllegalTransitionError):
+        transition(job, "MERGED")
+    with pytest.raises(IllegalTransitionError):
+        transition(job, "MERGE_READY")
+    job = transition(job, "REVIEW_PENDING")
+    job = transition(job, "MERGE_READY")
+    assert transition(job, "MERGED").current_state == "MERGED"
+
+
+@pytest.mark.parametrize("state", ["REVIEW_PENDING", "MERGE_READY"])
+def test_late_ci_failure_revokes_publication_readiness(state):
+    job = transition(_job(state), "CI_FAILED")
+    with pytest.raises(IllegalTransitionError):
+        transition(job, "MERGED")
+    assert transition(job, "PUBLICATION_DEFERRED").current_state == "PUBLICATION_DEFERRED"
+
+
+def test_late_review_change_requires_new_review():
+    job = transition(_job("MERGE_READY"), "REVIEW_PENDING")
+    with pytest.raises(IllegalTransitionError):
+        transition(job, "MERGED")
+    rejected = transition(job, "REVIEW_CHANGES_REQUIRED")
+    with pytest.raises(IllegalTransitionError):
+        transition(rejected, "MERGE_READY")
+    assert transition(rejected, "PUBLICATION_DEFERRED").current_state == "PUBLICATION_DEFERRED"
+
+
+def test_review_rejection_revokes_merge_ready_directly():
+    job = transition(_job("MERGE_READY"), "REVIEW_CHANGES_REQUIRED")
+    with pytest.raises(IllegalTransitionError):
+        transition(job, "MERGED")
