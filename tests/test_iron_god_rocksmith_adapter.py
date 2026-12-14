@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-import inspect
+import json
+import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,16 +28,41 @@ def test_human_debt_categories_is_empty_and_subset():
     assert HUMAN_DEBT_CATEGORIES.issubset(set(KNOWN_CATEGORIES))
 
 
-def test_evaluate_raises_naming_repository():
-    adapter = RocksmithAdapter()
-    with pytest.raises(NotImplementedError, match="repo-a"):
-        adapter.evaluate("repo-a", "a" * 40)
+
+REPO = "jweter/rocksmith-cdlc-generator"
+SHA = "a" * 40
 
 
-def test_module_contains_no_subprocess_or_network_import():
-    import project_orchestrator.iron_god_rocksmith_adapter as module
+def test_missing_worktree_is_explicit_failure():
+    evidence = RocksmithAdapter().evaluate(REPO, SHA)
+    assert evidence.overall_status == "FAIL"
+    assert len(evidence.category_results) == 9
 
-    source = inspect.getsource(module)
-    forbidden = ("subprocess", "socket", "requests", "httpx", "urllib")
-    for token in forbidden:
-        assert token not in source, f"module must not import/use {token!r}"
+
+@pytest.mark.parametrize("case", ["success", "wrong_head", "dirty", "probe_error", "bad_output", "dirty_after"])
+def test_native_probe_never_claims_unmeasured_packaging(tmp_path, monkeypatch, case):
+    calls = []
+    def run(args, **kwargs):
+        calls.append(args)
+        if args[0] == "git":
+            if "rev-parse" in args:
+                return SimpleNamespace(stdout="b"*40 if case == "wrong_head" else SHA)
+            dirty = case == "dirty" or (case == "dirty_after" and len(calls) > 3)
+            return SimpleNamespace(stdout="?? changed.py" if dirty else "")
+        assert args[1:4] == ["-I", "-B", "-c"]
+        if case == "probe_error":
+            raise subprocess.CalledProcessError(1, args)
+        return SimpleNamespace(stdout=json.dumps({"roles": ["Bass", "Lead", "Rhythm"],
+            "fixture": "synthetic-arrangements-v1"}) if case != "bad_output" else "{}")
+    monkeypatch.setattr(subprocess, "run", run)
+    evidence = RocksmithAdapter(tmp_path).evaluate(REPO, SHA)
+    assert evidence.overall_status == "FAIL"
+    passed = {row.category for row in evidence.category_results if row.status == "PASS"}
+    assert passed == ({"real_arrangement_generation", "timing_validation",
+        "lead_rhythm_bass_preservation", "note_chord_metadata_validation"} if case == "success" else set())
+    assert all(str(tmp_path) not in row.detail for row in evidence.category_results)
+
+
+def test_wrong_repository_does_not_execute(tmp_path, monkeypatch):
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("unexpected execution"))
+    assert RocksmithAdapter(tmp_path).evaluate("other/repo", SHA).overall_status == "FAIL"
