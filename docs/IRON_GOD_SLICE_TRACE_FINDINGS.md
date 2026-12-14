@@ -1,0 +1,36 @@
+# Q1 slice trace findings
+
+Candidate-only hermetic trace: real roadmap derivation (including SliceSpec generation), measured-level route, draft validation, backlog eligibility, conflict scheduling, local Git acceptance, publication state transitions, and next-slice derivation. No runtime authority, live model, external repository, or GitHub operation is used.
+
+Edges: planner and worker output, measured calibration profile, lint gate result, and GitHub events are synthetic inputs. The test does not prove a live scheduler invokes these primitives or that publication evidence reaches refill automatically.
+
+The local acceptance ref API uses the repository slug; roadmap/backlog APIs use the owner-qualified identifier. The harness adapts them explicitly. The publication-to-refill bridge is supplied as the existing external_done evidence boundary only after the fixture's job reaches MERGED. This is not a claim that the production bridge exists.
+
+The approved fixture test is run as a real subprocess against the baseline (expected red) and candidate (green). Its return code feeds the local acceptance receipt.
+
+Green and red publication outcomes are separate cases. Red must never produce a merged state or unlock the dependent slice. Any observed defect must receive a stable Q1 defect ID and a narrowly scoped strict xfail before qualification.
+
+Q1 candidate engineering coverage only; no numbered milestone or live demonstration is ticked.
+
+## Q1-TRACE-001 ? durable publication does not advance legacy roadmap refill
+
+Reproduced with a real disposable Git repository, exact-head fixture verification receipt,
+guarded local acceptance (test-only authority), SQLite acceptance intent and immutable
+publication contract. Synthetic remote events advance the real durable publication row to
+MERGED; reopening the SQLite store proves the state survived. The actual refill_repository
+path still skips s1 as PENDING and returns no request for dependent s2 unless a separate
+legacy backlog completion or external_done input is supplied. No actual remote, provider,
+or live owner state is touched.
+
+Expected: durable, exact-identity verified publication evidence is reconciled into the
+roadmap continuation path without inventing completion. Actual: separate evidence lanes
+do not communicate in this fixture. A narrowly scoped strict xfail raises only for the
+observed missing request with s1 still PENDING; other failures remain ordinary failures
+and a fixed bridge becomes an XPASS requiring removal of the marker. The two existing
+green/red transport scenarios remain normal passing tests. This is a candidate integration
+gap, not a claim that all production dispatch paths are broken.
+
+Fixture stability: baseline and candidate source have equal byte lengths; writing them
+within the same filesystem timestamp interval can make a subprocess reuse stale Python
+bytecode. Run both fixture subprocesses with -B to avoid generating that cache. No
+production verification gates changed.
