@@ -118,10 +118,18 @@ def test_ambiguous_or_changed_evidence_is_not_green(scenario):
 
 def test_legacy_context_observes_only_latest_state():
     api = API()
-    api.checks.pop(0)
-    api.statuses = [{"context": "test", "state": "success"},
-                    {"context": "test", "state": "failure"}]
-    assert GitHubPublicationObserver(api).get_ci_status(job()) == "success"
+    api.statuses = [{"context": "custom-build", "state": "success"},
+                    {"context": "custom-build", "state": "failure"}]
+    custom_job = replace(job(), required_ci=("test", "custom-build"))
+    assert GitHubPublicationObserver(api).get_ci_status(custom_job) == "success"
+
+
+@pytest.mark.parametrize("name", ["test", "full-preflight"])
+def test_legacy_context_cannot_replace_mandatory_native_check(name):
+    api = API()
+    api.checks = [row for row in api.checks if row["name"] != name]
+    api.statuses = [{"context": name, "state": "success"}]
+    assert GitHubPublicationObserver(api).get_ci_status(job()) == "pending"
 
 
 def test_unauthorized_repository_and_missing_base_refused_without_transport():
