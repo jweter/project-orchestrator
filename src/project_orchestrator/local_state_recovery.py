@@ -12,7 +12,9 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
-from project_orchestrator.local_state import LocalStateStore, SCHEMA_VERSION, StateConflict, schema_version
+from project_orchestrator.local_state import (
+    LocalStateStore, SCHEMA_VERSION, StateConflict, schema_version,
+)
 
 
 def _readonly(path: Path, *, live: bool = False) -> sqlite3.Connection:
