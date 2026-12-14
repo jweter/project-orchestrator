@@ -45,8 +45,12 @@ roadmap.
   CI 49189318357 and FULL preflight 49189333333 GREEN at
   `92cd7ddbd7b89efd89d1c0951bbf06f01b53dcf1`; merged
   `d21f66ffefe8247a7d2f6ef5ddd2c8a652c80bc6`.
-- [ ] IG-026: orphan scanning; PR #981 merged before FULL preflight completed,
-  acceptance remains pending independent verification.
+- [x] IG-026: orphan worktree scanning; concurrent registration and late owner
+  takeover fencing (10/10 focused). PR #981, CI 49188808620 and FULL preflight
+  49188886144 GREEN at `a1cc3a5b4392414589e52a83a13194e79d2710ca`;
+  merged `f1b37848d3cf4e5c6a3926dd01e02917ca483bbc`. Full preflight completed
+  after external merge; this is retrospective candidate verification, not
+  evidence that the mandatory merge order was honored.
 
 ## Phase 3 — Verification and integration
 
