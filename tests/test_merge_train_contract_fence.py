@@ -104,3 +104,30 @@ def test_running_contract_remains_reserved(tmp_path):
     path.write_text(json.dumps(ledger))
     with pytest.raises(RuntimeError, match="EXECUTION_SLICE_ALREADY_OWNED"):
         reserve(tmp_path, "second", b)
+
+@pytest.mark.parametrize("left,right,expected", [
+    ("src/**", "src/parser.py", True),
+    ("SRC/Physics/*", "src/physics/body.cpp", True),
+    ("src/ui/**", "src/parser/**", False),
+    ("src/a.py", "src/b.py", False),
+    ("src/a", "src/ab", False),
+    ("**/*.py", "tests/test_a.py", True),
+    ("src/../tests", "tests/a.py", True),
+    ("C:/src", "src/a.py", True),
+    ("src//a", "other/b.py", True),
+    ("src/a.", "src/a", True),
+])
+def test_scope_overlap_uses_shared_conservative_windows_prefixes(left, right, expected):
+    a, b = {"allowed_paths": [left]}, {"allowed_paths": [right]}
+    assert slice_paths_conflict(a, b) is expected
+    assert slice_paths_conflict(b, a) is expected
+
+
+def test_glob_scope_conflict_fenced_at_actual_grant_boundary(tmp_path):
+    a = {**task("jweter/repo"), "allowed_paths": ["src/**"]}
+    b = {**a, "slice_id": "second", "allowed_paths": ["src/parser.py"]}
+    c = {**a, "slice_id": "third", "allowed_paths": ["tests/**"]}
+    reserve(tmp_path, "first", a)
+    with pytest.raises(RuntimeError, match="EXECUTION_SLICE_ALREADY_OWNED"):
+        reserve(tmp_path, "second", b)
+    assert reserve(tmp_path, "third", c).exists()

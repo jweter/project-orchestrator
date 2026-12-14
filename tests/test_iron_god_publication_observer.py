@@ -164,7 +164,7 @@ def test_transport_exception_is_unverified():
     assert GitHubPublicationObserver(unavailable).get_ci_status(job()) == "error"
 
 
-@pytest.mark.parametrize("method", ["push_branch", "open_pull_request", "get_review_status"])
+@pytest.mark.parametrize("method", ["push_branch", "open_pull_request"])
 def test_unwired_mutation_and_review_remain_refused(method):
     api = API()
     with pytest.raises(NotImplementedError):
@@ -194,3 +194,114 @@ def test_rollup_must_match_exact_native_evidence(scenario):
     else:
         api.proof_url = "https://github.com/other/repo/actions/runs/42/job/1"
     assert GitHubPublicationObserver(api).get_ci_status(job()) == "error"
+
+
+class ReviewAPI(API):
+    def __init__(self):
+        super().__init__()
+        self.views = 0
+        self.decision = "APPROVED"
+        self.late_decision = None
+        self.view_head = HEAD
+        self.view_draft = False
+        self.view_cross_repository = False
+
+    def __call__(self, args):
+        if args[:2] == ["pr", "view"]:
+            self.views += 1
+            assert args[2:5] == ["12", "--repo", REPO]
+            return {
+                "number": 12, "headRefOid": self.view_head, "headRefName": BRANCH,
+                "baseRefName": "main", "state": "OPEN", "isDraft": self.view_draft,
+                "isCrossRepository": self.view_cross_repository,
+                "reviewDecision": self.late_decision if self.views > 1 and self.late_decision else self.decision,
+                "createdAt": "2020-01-01T00:00:00Z",
+            }
+        return super().__call__(args)
+
+
+class ReviewPort:
+    def __init__(self):
+        self.thread_rows = []
+        self.stamp = "2020-01-02T00:00:00+00:00"
+        self.proof_reads = 0
+        self.revoke_proof = False
+        self.late_thread = False
+        self.thread_reads = 0
+
+    def threads(self, repository, number):
+        assert (repository, number) == (REPO, 12)
+        self.thread_reads += 1
+        if self.late_thread and self.thread_reads > 1:
+            return [{"id": "new-finding", "resolved": False}]
+        return self.thread_rows
+
+    def quiet_since(self, repository, number, head, created_at):
+        assert (repository, number, head, created_at) == (
+            REPO, 12, HEAD, "2020-01-01T00:00:00Z",
+        )
+        self.proof_reads += 1
+        if self.revoke_proof and self.proof_reads > 1:
+            return None
+        return self.stamp
+
+
+@pytest.mark.parametrize("decision", ["APPROVED", None])
+def test_review_requires_independent_exact_head_evidence(decision):
+    api, port = ReviewAPI(), ReviewPort()
+    api.decision = decision
+    observer = GitHubPublicationObserver(api, review_port=port)
+    assert observer.get_review_status(job()) == "approved"
+    assert port.proof_reads == 2
+    assert api.pr_reads == 2
+    assert api.views == 2
+
+
+@pytest.mark.parametrize("scenario", [
+    "missing-proof", "future-proof", "unresolved-thread", "malformed-thread",
+    "stale-head", "fork", "draft", "late-dismissal", "late-finding",
+    "late-proof-revocation", "head-drift", "review-required",
+])
+def test_incomplete_or_changed_review_never_approves(scenario):
+    api, port = ReviewAPI(), ReviewPort()
+    if scenario == "missing-proof":
+        port.stamp = None
+    elif scenario == "future-proof":
+        port.stamp = "2999-01-01T00:00:00Z"
+    elif scenario == "unresolved-thread":
+        port.thread_rows = [{"id": "finding", "resolved": False}]
+    elif scenario == "malformed-thread":
+        port.thread_rows = [{"resolved": True}]
+    elif scenario == "stale-head":
+        api.view_head = "c" * 40
+    elif scenario == "fork":
+        api.view_cross_repository = True
+    elif scenario == "draft":
+        api.view_draft = True
+    elif scenario == "late-dismissal":
+        api.late_decision = "REVIEW_REQUIRED"
+    elif scenario == "late-finding":
+        port.late_thread = True
+    elif scenario == "late-proof-revocation":
+        port.revoke_proof = True
+    elif scenario == "head-drift":
+        api.change_head = True
+    elif scenario == "review-required":
+        api.decision = "REVIEW_REQUIRED"
+    observer = GitHubPublicationObserver(api, review_port=port)
+    assert observer.get_review_status(job()) == "pending"
+
+
+def test_explicit_changes_requested_never_approves():
+    api, port = ReviewAPI(), ReviewPort()
+    api.decision = "CHANGES_REQUESTED"
+    assert GitHubPublicationObserver(api, review_port=port).get_review_status(job()) == "changes_requested"
+    assert port.proof_reads == 0
+
+
+def test_unknown_policy_and_unauthorized_repository_do_not_contact_transport():
+    api, port = ReviewAPI(), ReviewPort()
+    observer = GitHubPublicationObserver(api, review_port=port)
+    assert observer.get_review_status(replace(job(), required_review_policy="unknown")) == "pending"
+    assert observer.get_review_status(replace(job(), repository="other/repository")) == "pending"
+    assert not api.calls and api.views == 0 and port.proof_reads == 0

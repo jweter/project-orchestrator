@@ -2,6 +2,7 @@
 
 import ctypes
 import socket
+import pytest
 
 from project_orchestrator import recovery_manager as recovery
 
@@ -64,3 +65,10 @@ def test_windows_worker_liveness_preserves_fingerprint_guard(monkeypatch):
     assert recovery.worker_liveness(worker) == "ALIVE"
     worker["process_start_fingerprint"] = "windows:previous"
     assert recovery.worker_liveness(worker) == "DEAD"
+
+@pytest.mark.parametrize("pid", [True, False, 1.5, "1234", None, -1, 0, 2**40])
+def test_invalid_pid_never_probes_another_process(monkeypatch, pid):
+    monkeypatch.setattr(recovery.sys, "platform", "win32")
+    monkeypatch.setattr(recovery, "_windows_pid_liveness",
+                        lambda _: pytest.fail("invalid PID must not reach OS"))
+    assert recovery.worker_liveness({"host": socket.gethostname(), "pid": pid}) == "UNKNOWN"

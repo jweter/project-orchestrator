@@ -33,7 +33,7 @@ def test_database_survives_reopen_with_milestone_and_queue(store: LocalFirstStat
     assert accept(store)
     reopened = LocalFirstState(store.path)
     snapshot = reopened.snapshot()
-    assert snapshot["schema_version"] == 2
+    assert snapshot["schema_version"] == 3
     assert snapshot["milestones"][0]["accepted_sha"] == HEAD
     assert snapshot["publications"][0]["state"] == "READY"
     assert [row["event_type"] for row in snapshot["journal"]] == [
@@ -164,7 +164,7 @@ def test_concurrent_initialization_is_transactional(tmp_path: Path):
         snapshots = list(executor.map(
             lambda _: LocalFirstState(path).snapshot()["schema_version"], range(12)
         ))
-    assert snapshots == [2] * 12
+    assert snapshots == [3] * 12
 
 
 def test_competing_publication_claims_have_exactly_one_winner(store: LocalFirstState):

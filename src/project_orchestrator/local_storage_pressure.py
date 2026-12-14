@@ -76,29 +76,29 @@ def check_storage_pressure(
             or used + free > total):
         return blocked("invalid disk usage evidence; failing closed")
 
-    if usage.free < hard_threshold_bytes:
+    if free < hard_threshold_bytes:
         return StoragePressureReport(
             path=path,
             classification=BLOCKED,
-            free_bytes=usage.free,
+            free_bytes=free,
             reason=(
-                f"free space {usage.free} bytes is below the hard "
+                f"free space {free} bytes is below the hard "
                 f"{hard_threshold_bytes}-byte safety threshold"
             ),
         )
-    if usage.free < hard_threshold_bytes + warning_margin_bytes:
+    if free < hard_threshold_bytes + warning_margin_bytes:
         return StoragePressureReport(
             path=path,
             classification=STORAGE_PRESSURE,
-            free_bytes=usage.free,
+            free_bytes=free,
             reason=(
-                f"free space {usage.free} bytes is within the "
+                f"free space {free} bytes is within the "
                 f"{warning_margin_bytes}-byte warning margin above the hard threshold"
             ),
         )
     return StoragePressureReport(
         path=path,
         classification=HEALTHY,
-        free_bytes=usage.free,
-        reason=f"free space {usage.free} bytes exceeds the warning margin",
+        free_bytes=free,
+        reason=f"free space {free} bytes exceeds the warning margin",
     )

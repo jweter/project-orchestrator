@@ -1535,3 +1535,39 @@ def test_the_next_revision_id_never_collides_with_an_existing_one() -> None:
     contiguous = _chain(base, "", "-r1")
     state = {"items": {base + "-r1": {"attempts": 3, "outcome": "FAIL: SLICE_TESTS_FAILED"}}}
     assert refill._slice_status(base, contiguous, state) == ("FAILED", base + "-r2")  # unchanged for a normal chain
+
+
+@pytest.mark.parametrize("mode", ["empty_mapping", "missing_mapping", "missing_repo", "verified"])
+def test_local_dependency_evidence_requested_cannot_be_silently_skipped(tmp_path, mode):
+    from project_orchestrator.iron_god_milestone_refs import create_milestone
+
+    first = {
+        "id": "cap-first", "capability": "First", "state": "VERIFIED_COMPLETE",
+        "depends_on": [], "completion_evidence": ["docs/x.md"],
+        "verification": ["native tests passed"], "slices": [],
+    }
+    payload = graph(PORTFOLIO[0], depends_on=("cap-first",), extra=[first])
+    payload["roadmap"] = ["cap-cache"]
+    clone, head = product(tmp_path, PORTFOLIO[0], payload)
+    if mode == "verified":
+        create_milestone(clone, "M-first", head)
+    args = {
+        "empty_mapping": {"repo_root": clone, "milestones": {}},
+        "missing_mapping": {"repo_root": clone},
+        "missing_repo": {"milestones": {"cap-first": "M-first"}},
+        "verified": {"repo_root": clone, "milestones": {"cap-first": "M-first"}},
+    }[mode]
+    result = refill.derive(PORTFOLIO[0], head, payload, SOURCE, items=[], state={}, **args)
+    if mode == "verified":
+        assert len(result["requests"]) == 1
+    else:
+        assert not result["requests"]
+        assert result["direction_required"][0]["reason"] == "DEPENDENCY_UNMAPPED"
+    # No evidence parameters retains the existing graph-only path.
+    legacy = refill.derive(PORTFOLIO[0], head, payload, SOURCE, items=[], state={})
+    assert len(legacy["requests"]) == 1
+
+def test_invalid_slicespec_baseline_never_creates_request():
+    result = refill.derive(PORTFOLIO[0], "0" * 40, graph(PORTFOLIO[0]), SOURCE, items=[], state={})
+    assert result["requests"] == []
+    assert result["direction_required"]
