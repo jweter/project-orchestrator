@@ -46,7 +46,7 @@ from .iron_god_calibration import DEFAULT_MODEL, capability_gate, load_profile, 
 from .iron_god_ambiguity_detector import CLEAR, AmbiguityDetectorError, detect_ambiguity
 from .iron_god_capability_graph_parser import CapabilityGraphInvalidError, parse_capability_graph
 from .iron_god_dependency_resolution import DependencyResolutionError, resolve_dependencies
-from .iron_god_duplicate_suppression import SUPPRESSED, suppress_duplicate_work
+from .iron_god_duplicate_suppression import DEFERRED, SUPPRESSED, DuplicateSuppressionError, suppress_duplicate_work
 from .iron_god_slice_decomposition import DECOMPOSED, DIRECTION_REQUIRED, decompose_capability
 from .iron_god_slicespec_generator import SliceSpecGenerationError, SliceSpecInputs, generate_slice_spec
 from .state_io import atomic_json
@@ -457,10 +457,21 @@ def derive(repository: str, head: str, payload: dict[str, Any], source: str, *, 
             continue
         candidates.append((spec, chosen, status, base_id))
         break  # one slice per capability at a time; the rest wait for it to merge
-    verdicts = suppress_duplicate_work(tuple(spec for spec, *_rest in candidates))
+    try:
+        verdicts = suppress_duplicate_work(tuple(spec for spec, *_rest in candidates))
+    except DuplicateSuppressionError as exc:
+        result["direction_required"].append({
+            "capability": capability_id, "reason": "SLICE_IDENTITY_AMBIGUOUS",
+            "evidence": str(exc), "question": "Which slice identity is authoritative?",
+        })
+        return result
     for (spec, chosen, status, base_id), verdict in zip(candidates, verdicts, strict=True):
-        if verdict.status == SUPPRESSED:
-            result["skipped"].append({"capability": spec.capability_id, "reason": "DUPLICATE", "id": spec.slice_id})
+        if verdict.status in (SUPPRESSED, DEFERRED):
+            result["skipped"].append({
+                "capability": spec.capability_id, "id": spec.slice_id,
+                "reason": "DUPLICATE" if verdict.status == SUPPRESSED else "CAPABILITY_SLICE_DEFERRED",
+                "blocked_by": verdict.duplicate_of_slice_id or verdict.deferred_by_slice_id,
+            })
             continue
         failures = [{"id": item["id"], "outcome": state.get("items", {}).get(item["id"], {}).get("outcome"),
                      "attempts": state.get("items", {}).get(item["id"], {}).get("attempts")}

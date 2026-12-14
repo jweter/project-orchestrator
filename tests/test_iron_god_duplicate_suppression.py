@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from project_orchestrator.iron_god_duplicate_suppression import (
+    DEFERRED,
     KEPT,
     SUPPRESSED,
     DuplicateSuppressionError,
@@ -92,3 +93,40 @@ def test_three_specs_same_pair_only_first_kept():
     assert statuses == [KEPT, SUPPRESSED, SUPPRESSED]
     assert results[1].duplicate_of_slice_id == "SLICE-1"
     assert results[2].duplicate_of_slice_id == "SLICE-1"
+
+@pytest.mark.parametrize("difference", [
+    {"objective": "another increment"},
+    {"exact_baseline_sha": "b" * 40},
+    {"acceptance_criteria": ("different evidence",)},
+    {"allowed_paths": ("src/another.py",)},
+    {"dependencies": ("cap-other",)},
+    {"verification_policy": "other"},
+])
+def test_distinct_contract_same_capability_is_deferred_not_lost(difference):
+    first, second = _spec(), _spec(slice_id="SLICE-2", **difference)
+    kept, deferred = suppress_duplicate_work((first, second))
+    assert kept.status == KEPT
+    assert deferred.status == DEFERRED
+    assert deferred.duplicate_of_slice_id is None
+    assert deferred.deferred_by_slice_id == first.slice_id
+    # Once the first increment is removed, the later one can be selected.
+    assert suppress_duplicate_work((second,))[0].status == KEPT
+
+
+def test_duplicate_and_distinct_work_have_separate_trace():
+    first = _spec()
+    second = _spec(slice_id="SLICE-2", objective="different")
+    third = _spec(slice_id="SLICE-3")
+    results = suppress_duplicate_work((first, second, third))
+    assert [r.status for r in results] == [KEPT, DEFERRED, SUPPRESSED]
+    assert results[1].deferred_by_slice_id == first.slice_id
+    assert results[2].duplicate_of_slice_id == first.slice_id
+
+
+@pytest.mark.parametrize("overrides", [
+    {"slice_id": ""}, {"repository": None}, {"capability_id": " cap-a"},
+    {"slice_id": []},
+])
+def test_invalid_identities_are_not_dispatchable(overrides):
+    with pytest.raises(DuplicateSuppressionError):
+        suppress_duplicate_work((_spec(**overrides),))
