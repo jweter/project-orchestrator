@@ -24,6 +24,10 @@ def test_ready_task_batch_allows_two_disjoint_tasks_same_repo(tmp_path):
     rejected={row["slice_id"] for row in ledger["candidates"] if not row["selected"]}
     assert selected=={"A","B"}
     assert rejected=={"C"}
+    rows={row["slice_id"]:row for row in ledger["candidates"]}
+    assert rows["C"]["reason"]=="CONFLICT_WITH_SELECTED"
+    assert rows["C"]["conflicts_with"]==[{"repository":"jweter/repo","slice_id":"A"}]
+    assert rows["A"]["reason"]=="SELECTED_FOR_DISPATCH_CHECKS"
 
 def test_ready_task_batch_surfaces_missing_graph_as_direction_required(tmp_path):
     activation={"products":{"rocksmith":{"repositories":{"jweter/repo":"abc"}}}}
@@ -148,3 +152,31 @@ def test_grant_persists_runner_and_runtime_as_execution_authority(tmp_path,monke
     lifecycle=json.loads((state/"hands-off-grant-lifecycle.json").read_text())["grants"][grant["grant_id"]]
     assert lifecycle["runner_id"]=="aider-ollama"
     assert lifecycle["execution_runtime"]=="laptop-actor"
+
+def test_rocksmith_trace_explains_every_owned_candidate(tmp_path):
+    from project_orchestrator.planning_dispatch import ready_task_batch
+    activation={"products":{"rocksmith":{"repositories":{"jweter/repo":"abc"}}}}
+    d=tmp_path/"capability-graphs"; d.mkdir()
+    (d/"jweter__repo.json").write_text("{}")
+    def derive(*args, **kwargs):
+        return {"status":"READY","slices":[
+            {"slice_id":key,"allowed_paths":[f"src/{key}/"]} for key in ("A","B","C")]}
+    batch=ready_task_batch(tmp_path,activation,"rocksmith",4,
+        derive_slices_fn=derive,conflict_check_fn=lambda *args: {"grant_id":"held"})
+    assert batch==[]
+    ledger=json.loads((tmp_path/"planner-decisions"/"rocksmith.json").read_text())
+    assert ledger["enumerated_count"]==3
+    assert ledger["selected_count"]==0
+    assert [row["slice_id"] for row in ledger["excluded_candidates"]]==["A","B","C"]
+    assert {row["reason"] for row in ledger["excluded_candidates"]}=={"ACTIVE_OWNERSHIP_OR_CONFLICT"}
+
+
+def test_rocksmith_trace_capacity_is_not_false_conflict(tmp_path):
+    activation={"products":{"rocksmith":{"repositories":{"jweter/repo":"abc"}}}}
+    d=tmp_path/"capability-graphs"; d.mkdir()
+    (d/"jweter__repo.json").write_text(json.dumps(graph()))
+    assert supervisor.ready_task_batch(tmp_path,activation,"rocksmith",0)==[]
+    ledger=json.loads((tmp_path/"planner-decisions"/"rocksmith.json").read_text())
+    assert ledger["enumerated_count"]==3
+    assert {row["reason"] for row in ledger["candidates"]}=={"PLANNER_CAPACITY_OR_PRIORITY"}
+    assert all(not row["conflicts_with"] for row in ledger["candidates"])
