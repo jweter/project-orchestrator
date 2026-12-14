@@ -1,17 +1,18 @@
-"""Read-only implementation of the publication adapter's CI observation.
+"""Read-only implementation of the publication adapter's CI and review observation.
 
 Uses the existing authenticated GitHub CLI transport. This is deliberately
-not a second publication or merge executor: write and review operations
-remain refused until the existing authority and review controllers are wired.
+not a second publication or merge executor: write operations remain refused.
+Review evidence uses the established authenticated portfolio review verifier.
 """
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 from typing import Any, Callable
 from urllib.parse import urlencode
 
 from .iron_god_github_adapter import NotImplementedAdapter
-from .iron_god_portfolio_merger import PORTFOLIO_REPOS
+from .iron_god_portfolio_merger import GhPort, PORTFOLIO_REPOS
 from .iron_god_publication_job import PublicationJob
 from .merge_train import _gh_json
 
@@ -21,10 +22,12 @@ _FAILED = {"failure", "timed_out", "action_required", "startup_failure"}
 
 
 class GitHubPublicationObserver(NotImplementedAdapter):
-    """Observe exact-head required CI; never claim review or merge authority."""
+    """Observe exact-head CI and review; never claim merge authority."""
 
-    def __init__(self, api: Callable[[list[str]], Any] = _gh_json):
+    def __init__(self, api: Callable[[list[str]], Any] = _gh_json,
+                 *, review_port: GhPort | None = None):
         self._api = api
+        self._review_port = review_port
 
     def _get(self, endpoint: str) -> Any:
         return self._api(["api", "--method", "GET", endpoint])
@@ -36,6 +39,17 @@ class GitHubPublicationObserver(NotImplementedAdapter):
         return pages
 
     def _pull_identity(self, job: PublicationJob) -> tuple:
+        if (job.repository not in PORTFOLIO_REPOS
+                or not isinstance(job.publication_branch, str)
+                or not _BRANCH.fullmatch(job.publication_branch)
+                or ".." in job.publication_branch
+                or not isinstance(job.accepted_sha, str)
+                or not _SHA.fullmatch(job.accepted_sha)
+                or job.accepted_sha == "0" * 40
+                or not isinstance(job.github_base_sha, str)
+                or not _SHA.fullmatch(job.github_base_sha)
+                or job.github_base_sha == "0" * 40):
+            raise ValueError("publication identity unavailable")
         root = f"repos/{job.repository}"
         meta = self._get(root)
         if (meta["full_name"] != job.repository or type(meta["id"]) is not int
@@ -61,7 +75,7 @@ class GitHubPublicationObserver(NotImplementedAdapter):
                 or base["sha"] != job.github_base_sha
                 or head["ref"] == base["ref"]):
             raise ValueError("publication pull identity changed")
-        return (meta["id"], row["number"], head["sha"], base["sha"], row["draft"])
+        return (meta["id"], row["number"], head["sha"], base["sha"], row["draft"], base["ref"])
 
     def get_ci_status(self, job: PublicationJob) -> str:
         """Return the existing CI watcher's status vocabulary.
@@ -159,3 +173,73 @@ class GitHubPublicationObserver(NotImplementedAdapter):
             # No credentials, API response bodies or remote commands are
             # included in status output. Unverified is never green.
             return "error"
+
+
+    def get_review_status(self, job: PublicationJob) -> str:
+        """Observe an authenticated independent review on the accepted head.
+
+        GitHub's review decision and every conversation must be clear, and
+        the existing exact-head review verifier must confirm evidence.
+        Unsupported policy, incomplete reads, and changed identity are
+        pending, not approval. This observation never authorizes a merge.
+        """
+        if job.required_review_policy != "one-approval":
+            return "pending"
+        try:
+            identity = self._pull_identity(job)
+            _, number, head, _, draft, base_ref = identity
+            if draft:
+                return "pending"
+            port = self._review_port if self._review_port is not None else GhPort()
+
+            def view() -> dict:
+                row = self._api([
+                    "pr", "view", str(number), "--repo", job.repository,
+                    "--json", "number,headRefOid,headRefName,baseRefName,state,"
+                    "isDraft,isCrossRepository,reviewDecision,createdAt",
+                ])
+                if (type(row["number"]) is not int or row["number"] != number
+                        or row["headRefOid"] != head
+                        or row["headRefName"] != job.publication_branch
+                        or row["baseRefName"] != base_ref
+                        or row["state"] != "OPEN" or row["isDraft"] is not False
+                        or row["isCrossRepository"] is not False
+                        or row["reviewDecision"] not in (None, "", "APPROVED",
+                                                         "REVIEW_REQUIRED", "CHANGES_REQUESTED")
+                        or not isinstance(row["createdAt"], str) or not row["createdAt"]):
+                    raise ValueError("review identity unavailable")
+                return row
+
+            def evidence(row: dict) -> tuple[str, str | None]:
+                decision = row["reviewDecision"]
+                if decision == "CHANGES_REQUESTED":
+                    return "changes_requested", None
+                if decision == "REVIEW_REQUIRED":
+                    return "pending", None
+                threads = port.threads(job.repository, number)
+                if not isinstance(threads, list) or any(
+                    not isinstance(t, dict) or not isinstance(t.get("id"), str)
+                    or not t["id"] or t.get("resolved") is not True for t in threads
+                ):
+                    return "pending", None
+                stamp = port.quiet_since(job.repository, number, head, row["createdAt"])
+                if not isinstance(stamp, str):
+                    return "pending", None
+                when = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+                if when.tzinfo is None or when > datetime.now(UTC):
+                    return "pending", None
+                return "approved", stamp
+
+            before = view()
+            observed = evidence(before)
+            # Re-observe review, threads and exact pull identity to detect
+            # a concurrent dismissal or new finding. No cached green receipt
+            # may be used as permission to merge.
+            after = view()
+            if before != after or evidence(after) != observed:
+                return "pending"
+            if self._pull_identity(job) != identity:
+                return "pending"
+            return observed[0]
+        except Exception:
+            return "pending"
