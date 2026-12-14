@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 from pathlib import Path
+from dataclasses import replace
+
+import pytest
 
 from project_orchestrator.iron_god_crash_bootstrap import (
     ANCHOR_AND_REVIEW,
     KNOWN,
     NO_ACTION,
     ORPHANED,
+    QUARANTINED,
     bootstrap_classify,
 )
 from project_orchestrator.local_orphan_worktree_scan import (
@@ -97,3 +101,32 @@ def test_mixed_known_and_orphaned_worktrees_classified_independently():
     by_name = {entry.worktree_name: entry for entry in result}
     assert by_name["ig050-worker-1"].classification == KNOWN
     assert by_name["unregistered-worker"].classification == ORPHANED
+
+
+@pytest.mark.parametrize("problem", [
+    {"missing": True}, {"dirty": True}, {"ambiguous": True},
+    {"ignored_untracked_paths": ("unsaved.bin",)},
+    {"assume_unchanged_paths": ("source.py",)},
+    {"skip_worktree_paths": ("source.py",)},
+])
+def test_known_name_does_not_hide_unresolved_work(problem):
+    classification = replace(_classification("known"), **problem)
+    (result,) = bootstrap_classify((classification,), frozenset({"known"}))
+    assert result.classification == QUARANTINED
+    assert result.recovery_action == ANCHOR_AND_REVIEW
+
+
+@pytest.mark.parametrize("problem", [
+    {"locked": True}, {"prunable": True}, {"bare": True}, {"head": None},
+])
+def test_unverified_known_registration_is_quarantined(problem):
+    row = _classification("known")
+    row = replace(row, entry=replace(row.entry, **problem))
+    assert bootstrap_classify((row,), frozenset({"known"}))[0].classification == QUARANTINED
+
+
+def test_duplicate_names_do_not_establish_identity():
+    one = _classification("known")
+    two = replace(one, entry=replace(one.entry, path=Path("/other/known")))
+    results = bootstrap_classify((one, two), frozenset({"known"}))
+    assert all(row.classification == QUARANTINED for row in results)
