@@ -190,3 +190,15 @@ def test_unsafe_when_required_ref_verification_fails(tmp_path):
     )
     assert decision.safe_to_remove is False
     assert any("unverified" in reason for reason in decision.reasons)
+
+
+def test_unsafe_when_path_is_subdirectory_of_clean_repository(tmp_path):
+    repo = _init_repo(tmp_path / "repo")
+    nested = repo / "nested"
+    nested.mkdir()
+    (nested / "file.txt").write_text("committed\n", encoding="utf-8")
+    _git(repo, "add", "nested/file.txt")
+    _git(repo, "commit", "-q", "-m", "track nested file")
+    decision = assess_worktree_removal_safety(_clean_context(nested))
+    assert decision.safe_to_remove is False
+    assert any("failing closed" in reason for reason in decision.reasons)
