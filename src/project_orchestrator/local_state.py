@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Iterator
 from uuid import uuid4
 
+from .human_ownership import AUTHORIZED, owner_control_status
+
 
 SCHEMA_VERSION = 1
 _REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
@@ -107,6 +109,11 @@ class LocalStateStore:
         self.owner_state_path = Path(owner_state_path)
 
     def _require_owner_release(self) -> None:
+        # This explicit root is the shadow store's controller boundary.
+        # The legacy marker can veto a write, but cannot grant authority.
+        status = owner_control_status(self.owner_state_path.parent.resolve())
+        if status != AUTHORIZED:
+            raise OwnerControlBlocked(status)
         try:
             owner = json.loads(self.owner_state_path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError, TypeError) as exc:
