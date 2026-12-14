@@ -16,8 +16,17 @@ roadmap.
 
 ## Phase 0 — Authority and safety specification
 
-- [ ] IG-001–009: complete and independently review all authority,
-  state-machine, safety, storage, recovery, schema, and metrics contracts.
+| ID | Status | PR | CI | Full preflight |
+|---|---|---:|---:|---:|
+| IG-001 | [ ] authority hierarchy review pending | #1038 | - | - |
+| IG-002 | [ ] SliceSpec schema, stacked candidate | #1018 | - | - |
+| IG-003 | [x] milestone metadata schema; writer/ref authentication pending | #1051 | 49298955767 | 49298952676 |
+| IG-004 | [ ] publication schema, exact-head review pending | #1047 | - | 49293383463 |
+| IG-005 | [x] durable/detailed state transition mapping; runtime integration pending | #1052 | 49299921377 | 49299915566 |
+| IG-006 | [ ] authenticated owner-control invariant | #1042 | - | 49283237884 |
+| IG-007 | [x] storage policy and worktree containment; atomic reservations pending | #1053 | 49301318662 | 49301356464 |
+| IG-008 | [x] recovery invariants and direct ref inventory; live reboot pending | #1054 | 49302588638 | 49302579286 |
+| IG-009 | [x] historical metrics coverage; continuous production coverage unknown | #1049 | 49292000287 | 49291983060 |
 
 ## Phase 1 — Durable local state
 
@@ -118,7 +127,7 @@ Checked entries are tracked candidate engineering qualification, not live produc
 | IG-045 | [ ] pending: exact-head review of revised journal fence | #1035 | - | 49281109186 |
 | IG-046 | [ ] pending: durable watcher stacked on #1035 | #1048 | - | 49289838906 |
 | IG-047 | [x] accepted: canonical preflight | #999 | 49196969934 | 49196986525 |
-| IG-048 | [ ] pending: verified release observation; durable synchronization pending | #1046 | - | 49287592630 |
+| IG-048 | [x] accepted: exact release observation; durable synchronization integration pending | #1046 | 49287597653 | 49287592630 |
 | IG-049 | [x] accepted: transport deferral | #997 | 49199099757 | 49199091758 |
 | IG-050 | [x] accepted: validated storage telemetry | #1043 | 49284410403 | 49284405723 |
 | IG-051 | [x] accepted: guarded GC evidence | #1002 | 49198043384 | 49198061994 |
@@ -155,7 +164,7 @@ Checked entries are tracked candidate engineering qualification, not live produc
 
 ## Reconciled engineering count
 
-44/72 tracked numbered milestones: phases 0-8 respectively 0/9, 7/7, 7/7, 7/7, 6/10, 9/9, 2/8, 5/8, 1/7. The earlier count of 34 omitted five previously qualified publication/recovery entries. This is not a claim that all historical merges satisfied current review policy or that production is ready. Native Product Reality probes cover only subsets of required evidence. Phase 9-10 and major demonstrations remain separate exit gates.
+50/72 tracked numbered milestones (69.4%): phases 0-8 respectively 5/9, 7/7, 7/7, 7/7, 7/10, 9/9, 2/8, 5/8, 1/7. The earlier count of 34 omitted five previously qualified publication/recovery entries. This is not a claim that all historical merges satisfied current review policy or that production is ready. Native Product Reality probes cover only subsets of required evidence. Phase 9-10 and major demonstrations remain separate exit gates.
 
 ## Phase 9–10 — Stress and controlled migration
 
@@ -185,12 +194,44 @@ preflight 49280039180, merge c2161684d7734a5b80ac5c8e15f8b3625ec5c95d)
 qualifies migration evidence validation, not actual migration. Neither
 increases the 72-ID count.
 
-Remaining publication work: #1035, #1047, #1048 and #1046. Combined
-candidate 7ac4dad31763f90d08cb0d1bc57ddf92fb86bb83 passes 238 focused
-tests, but needs the #1047 resident schema repair and parent acceptance
-before the two integration commits can land. #1049 implements historical
-measurement coverage for IG-009; live weekly usable-product throughput
-remains unknown. No production activation or live migration claimed.
+### Qualification delta (2026-12-14, 14:37 UTC)
+
+Six further tracked engineering deliverables passed exact-head CI, full
+preflight and the independent-review gate, and were confirmed squash-merged.
+The previous 44/72 ledger is superseded by 50/72.
+
+| ID | PR | Qualified head | Main merge |
+|---|---:|---|---|
+| IG-048 | #1046 | a953c72190e7f22f0806b3337e351ea4cc2a2c0b | 21345c720fa2a1953fc7e1f6ba6b24593c56e273 |
+| IG-009 | #1049 | ab88cc78d77fc67a53e14d452a85fa8a20c49745 | af737068f883cce893adb0459dc06de666437e59 |
+| IG-003 | #1051 | 0b4fe677dbe4d2059216e2550e2c5f7e3c2e823a | a6a73b9393b4f24879723b910f03f6a814978730 |
+| IG-005 | #1052 | a136ec5f6b7a3a050a088f0e7928ed3db263a004 | 9144b4e612f39f7b3877e0b077ad60f8cd7a62c6 |
+| IG-007 | #1053 | 4eae1c34a758c7f3e913c618538a03025c3a7e47 | fa12ba2c5f812060d572cddbab020c89417523c2 |
+| IG-008 | #1054 | 6c0f0adb93a814fcc4761cfbd1e23fd21bd463e6 | 016c4d30460ecfcbb300fd56c48265039e4e0275 |
+
+Phase 0's remaining contracts and live integration are not accepted.
+IG-004 overlaps IG-040; IG-002 overlaps IG-066; each needs its own roadmap
+contract demonstrated, not merely a shared PR number.
+
+Combined candidates (focused local tests; not additional accepted IDs):
+
+| Scope | Candidate commit | Focused tests |
+|---|---|---:|
+| Publication | 0c3405f5ea5fc09510d4818961a5399aaa245f1f | 144 |
+| Capability compiler | a860acab1cb45e59bd912d0875f262aa28d933ce | 201 |
+| Scheduler | 366678cc866e05bbf7bd0820f4ba30ad9d15e9a2 | 229 |
+| Product Reality | ab7a90d843853e217d55ea4998b4ce4f01508f4b | 154 |
+| Phase 9 process loss | c4405bf442c3238a1d98e1809e2931d5c44bd28b | 70 |
+
+These combine outstanding parents at historical exact heads. Replay
+integration changes after parent qualification and reverify against current
+main. #1010 has since advanced; its earlier combined test cannot qualify
+its new head. #1055 corrects acceptance crash ordering; #1056 is an
+advisory migration canary comparison. Neither is an additional numbered ID.
+
+No continuous production metrics, physical reboot/state-loss demonstration,
+live publication outage recovery or native end-to-end portfolio qualification
+has been established by these tests. No activation or migration claimed.
 
 ## Major demonstrations
 
