@@ -148,6 +148,13 @@ class ReleaseSyncObserver(GitHubPublicationObserver):
                     f"https://github.com/{job.repository}", f"https://github.com/{job.repository}.git"
                 }:
                     raise PostMergeSyncError("LOCAL_REPOSITORY_UNVERIFIED")
+                # A symbolic ref resolving to the expected SHA is not an
+                # immutable milestone pin. Check the exact ref and its kind.
+                pin_record = _git_read(
+                    clone, "for-each-ref", "--format=%(refname)|%(objectname)|%(symref)", pin,
+                )
+                if pin_record != f"{pin}|{job.accepted_sha}|":
+                    raise PostMergeSyncError("LOCAL_MILESTONE_UNVERIFIED")
                 if (_git_read(clone, "rev-parse", "--verify", pin) != job.accepted_sha
                         or _git_read(clone, "cat-file", "-t", job.accepted_sha) != "commit"):
                     raise PostMergeSyncError("LOCAL_MILESTONE_UNVERIFIED")

@@ -659,6 +659,13 @@ class LocalFirstState:
                     ).fetchone()[0]
                     if revision != expected_event_id:
                         raise LocalStateError("PUBLICATION_STATE_CHANGED")
+                # Bound publication jobs must use the release-observation
+                # transaction, not the legacy unfenced terminal transition.
+                if next_state == "RELEASE_SYNCED" and db.execute(
+                    "SELECT 1 FROM publication_contracts WHERE milestone_id=?",
+                    (milestone_id,),
+                ).fetchone():
+                    raise LocalStateError("VERIFIED_RELEASE_OBSERVATION_REQUIRED")
                 # Repository aliases share the same GitHub lane. Check even
                 # when advancing an active job: legacy duplicate claims must
                 # not proceed to publication while ambiguity remains.

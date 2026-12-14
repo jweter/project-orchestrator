@@ -217,6 +217,9 @@ def release_observer(tmp_path, monkeypatch):
             return str(clone)
         if args == ("remote", "get-url", "--all", "origin"):
             return f"https://github.com/{api.repo}.git"
+        if args == ("for-each-ref", "--format=%(refname)|%(objectname)|%(symref)",
+                    "refs/iron-god/milestone/M-PUB-001"):
+            return f"refs/iron-god/milestone/M-PUB-001|{pin[0]}|"
         if args == ("rev-parse", "--verify", "refs/iron-god/milestone/M-PUB-001"):
             return pin[0]
         if args == ("cat-file", "-t", LOCAL_ACCEPTED_SHA):

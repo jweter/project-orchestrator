@@ -201,3 +201,91 @@ def test_unverified_release_does_not_mutate_state(tmp_path):
     with pytest.raises(PostMergeSyncError):
         observe_release_and_persist(store, tmp_path, job, 42, Failing())
     assert store.snapshot() == before
+
+def test_bound_terminal_transition_requires_release_observation(tmp_path):
+    store, job = _merged(tmp_path)
+    before = store.snapshot()
+    with pytest.raises(LocalStateError, match="VERIFIED_RELEASE_OBSERVATION_REQUIRED"):
+        store.transition_publication(milestone_id=job.milestone_id,
+                                     expected_state="MERGED", next_state="RELEASE_SYNCED")
+    assert store.snapshot() == before
+    assert store.publication_job(job.milestone_id).current_state == "MERGED"
+
+
+@pytest.mark.parametrize("symbolic", [False, True])
+def test_real_git_pin_and_squash_tree_release_observation(tmp_path, symbolic):
+    import subprocess
+    from project_orchestrator.iron_god_post_merge_sync import (
+        ReleaseSyncObserver, PostMergeSyncError, observe_release_and_persist,
+    )
+
+    clone = tmp_path / "clone"
+    clone.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(clone), *args], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Release Test")
+    git("config", "user.email", "release@example.invalid")
+    git("remote", "add", "origin", "https://github.com/jweter/VoiceStudio.git")
+    (clone / "product.txt").write_text("base\n", encoding="utf-8")
+    git("add", "product.txt")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    (clone / "product.txt").write_text("candidate\n", encoding="utf-8")
+    git("add", "product.txt")
+    git("commit", "-qm", "candidate")
+    head = git("rev-parse", "HEAD")
+    tree = git("rev-parse", "HEAD^{tree}")
+    squash = git("commit-tree", tree, "-p", base, "-m", "remote squash fixture")
+    assert squash != head
+    pin = "refs/iron-god/milestone/M1"
+    if symbolic:
+        git("symbolic-ref", pin, git("symbolic-ref", "HEAD"))
+    else:
+        git("update-ref", pin, head)
+    store = LocalFirstState(tmp_path / "native.sqlite")
+    job = PublicationJob(
+        publication_id="PUB-1", repository="jweter/VoiceStudio", milestone_id="M1",
+        accepted_sha=head, parent_accepted_sha=None, github_base_sha=base,
+        verification_receipt_ref="c"*64, product_reality_receipt_ref=None,
+        required_ci=("test",), required_review_policy="one-approval",
+        publication_branch="iron-god/publication/PUB-1", current_state="READY_TO_PUBLISH",
+    )
+    store.record_accepted_milestone(repository=job.repository, milestone_id=job.milestone_id,
+        accepted_sha=head, verification_sha256="c"*64, product_reality="NOT_REQUIRED")
+    store.bind_publication_contract(job)
+    states = ("READY", "PUSHING", "PR_OPEN", "CI_PENDING", "REVIEW_PENDING", "MERGE_READY", "MERGED")
+    for start, end in zip(states, states[1:]):
+        store.transition_publication(milestone_id="M1", expected_state=start, next_state=end)
+
+    root = "repos/" + job.repository
+    responses = {
+        root: {"full_name": job.repository, "id": 42, "default_branch": "main"},
+        root + "/pulls/12": {"number": 12, "merged": True, "state": "closed", "draft": False,
+                             "merge_commit_sha": squash,
+                             "head": {"repo": {"id": 42}, "ref": job.publication_branch, "sha": head},
+                             "base": {"repo": {"id": 42}, "ref": "main"}},
+        root + "/commits/" + squash: {"sha": squash, "parents": [{"sha": base}],
+                                      "commit": {"tree": {"sha": tree}}},
+        root + "/git/ref/heads/main": {"ref": "refs/heads/main", "object": {"type": "commit", "sha": squash}},
+    }
+
+    def api(args):
+        assert args[:3] == ["api", "--method", "GET"]
+        return responses[args[-1]]
+
+    before = store.snapshot()
+    refs_before = git("show-ref")
+    job = store.publication_job("M1")
+    if symbolic:
+        with pytest.raises(PostMergeSyncError, match="LOCAL_MILESTONE_UNVERIFIED"):
+            observe_release_and_persist(store, clone, job, 12, ReleaseSyncObserver(api))
+        assert store.snapshot() == before
+    else:
+        assert observe_release_and_persist(store, clone, job, 12, ReleaseSyncObserver(api)) == "RELEASE_SYNCED"
+        assert LocalFirstState(store.path).publication_job("M1").current_state == "RELEASE_SYNCED"
+        assert store.snapshot()["milestones"] == before["milestones"]
+    assert git("show-ref") == refs_before
