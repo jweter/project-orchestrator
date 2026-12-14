@@ -224,6 +224,20 @@ def _validated_strategy(connection: sqlite3.Connection, packet: dict[str, Any],
     return name, revision, source_id
 
 
+def _recorded_model(directed: dict[str, Any], handback: dict[str, Any]) -> str | None:
+    """The model the worker says produced this attempt, or None when it did not say.
+
+    Only an explicit, non-empty string is recorded: a Level-1 build handback names its model itself, a directed one
+    names it in ``directed``. The aider transcript is never parsed to guess one, so a historical handback replays
+    byte-identically (ATTEMPT_REPLAY_CONFLICT would otherwise follow) and an unknown model stays unknown.
+    """
+    for source in (directed, handback):
+        model = source.get("model")
+        if isinstance(model, str) and model.strip():
+            return model.strip()
+    return None
+
+
 def record_attempt(lane_root: Path, packet: dict[str, Any], handback: dict[str, Any], outcome: str) -> str:
     """One attempt's observed facts (idempotent per packet); returns its failure class."""
     # a review repair is recorded against the slice whose pull request it repairs
@@ -253,7 +267,7 @@ def record_attempt(lane_root: Path, packet: dict[str, Any], handback: dict[str, 
     values = (
         packet["packet_id"], item.get("id"), packet["repository"], packet["base_sha"], plan.get("module_path"),
         json.dumps(plan.get("targets") or []), plan.get("mode") or ("build" if plan else "none"),
-        directed.get("model"), json.dumps(instructions), directed.get("prompt"), directed.get("reply"),
+        _recorded_model(directed, handback), json.dumps(instructions), directed.get("prompt"), directed.get("reply"),
         json.dumps(handback.get("verification") or []), diagnostics, failure_class,
         outcome[:300], _now(),
     )

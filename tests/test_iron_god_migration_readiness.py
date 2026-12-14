@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from project_orchestrator.iron_god_migration_readiness import (
@@ -69,7 +71,7 @@ def test_claimed_later_stage_inconsistent_with_controller_state_raises():
 def test_later_stage_with_matching_controller_state_works():
     result = assess_migration_readiness(
         STAGE_C_LOCAL_ACCEPTANCE,
-        CANDIDATE_STATE,
+        replace(CANDIDATE_STATE, observed_stage=STAGE_C_LOCAL_ACCEPTANCE),
         evidence_capabilities=frozenset({"d-cap"}),
         required_capabilities_by_stage={
             STAGE_D_PUBLICATION_CANARY: frozenset({"d-cap"})
@@ -82,9 +84,9 @@ def test_later_stage_with_matching_controller_state_works():
 def test_final_stage_yields_at_final_stage_with_no_next():
     result = assess_migration_readiness(
         STAGE_G_FULL_AUTHORITY,
-        CANDIDATE_STATE,
-        evidence_capabilities=frozenset(),
-        required_capabilities_by_stage={},
+        replace(CANDIDATE_STATE, observed_stage=STAGE_G_FULL_AUTHORITY),
+        evidence_capabilities=frozenset({"qualified"}),
+        required_capabilities_by_stage={STAGE_G_FULL_AUTHORITY: frozenset({"qualified"})},
     )
     assert result.status == AT_FINAL_STAGE
     assert result.next_stage is None
@@ -182,3 +184,49 @@ def test_real_world_stage_a_to_b_readiness_using_ledger_activation_fences():
     )
     assert result.status == OWNER_ACTION_REQUIRED
     assert result.next_stage == STAGE_B_CANDIDATE
+
+@pytest.mark.parametrize("value", [None, 0, 1, "", "false", "true", [], {}])
+def test_truthiness_is_not_controller_authority(value):
+    with pytest.raises(MigrationReadinessError, match="explicit boolean"):
+        assess_migration_readiness(STAGE_A_SHADOW, replace(SHADOW_STATE, candidate_execution_authorized=value),
+                                   frozenset(), required_capabilities_by_stage={})
+
+
+def test_candidate_mode_alone_cannot_claim_final_stage():
+    with pytest.raises(MigrationReadinessError, match="observed-stage"):
+        assess_migration_readiness(STAGE_G_FULL_AUTHORITY, CANDIDATE_STATE,
+                                   frozenset(), required_capabilities_by_stage={})
+
+
+def test_conflicting_stage_observation_rejected():
+    with pytest.raises(MigrationReadinessError, match="does not match"):
+        assess_migration_readiness(STAGE_C_LOCAL_ACCEPTANCE,
+            replace(CANDIDATE_STATE, observed_stage=STAGE_B_CANDIDATE),
+            frozenset(), required_capabilities_by_stage={})
+
+
+def test_final_stage_needs_own_acceptance_evidence():
+    controller = replace(CANDIDATE_STATE, observed_stage=STAGE_G_FULL_AUTHORITY)
+    with pytest.raises(MigrationReadinessError, match="explicit acceptance policy"):
+        assess_migration_readiness(STAGE_G_FULL_AUTHORITY, controller,
+                                   frozenset(), required_capabilities_by_stage={})
+    result = assess_migration_readiness(STAGE_G_FULL_AUTHORITY, controller, frozenset(),
+        required_capabilities_by_stage={STAGE_G_FULL_AUTHORITY: frozenset({"outage-demonstration"})})
+    assert result.status == EVIDENCE_INSUFFICIENT
+
+
+@pytest.mark.parametrize("evidence", ["a", ["a"], frozenset({""}), frozenset({1}), frozenset({" a"})])
+def test_invalid_capability_evidence_fails_closed(evidence):
+    with pytest.raises(MigrationReadinessError, match="invalid capability evidence"):
+        assess_migration_readiness(STAGE_A_SHADOW, SHADOW_STATE, evidence,
+                                   required_capabilities_by_stage={STAGE_B_CANDIDATE: frozenset({"a"})})
+
+
+@pytest.mark.parametrize("policy", [
+    {STAGE_B_CANDIDATE: "a"}, {STAGE_B_CANDIDATE: frozenset({""})},
+    {STAGE_B_CANDIDATE: frozenset({1})}, {"unknown-stage": frozenset({"a"})},
+])
+def test_invalid_stage_policy_fails_closed(policy):
+    with pytest.raises(MigrationReadinessError, match="invalid stage requirement policy"):
+        assess_migration_readiness(STAGE_A_SHADOW, SHADOW_STATE, frozenset({"a"}),
+                                   required_capabilities_by_stage=policy)

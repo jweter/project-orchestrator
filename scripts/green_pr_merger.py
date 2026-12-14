@@ -162,12 +162,16 @@ def authenticated_codex_summary(repo: str, number: int, head: str, comment: dict
         payload = fetch_json(["api", "graphql", "-f", f"query={CODEX_COMMENT_QUERY}",
                            "-f", f"id={comment['node_id']}"])
         node = payload["data"]["node"]
+        last_edit = _review_time(node["lastEditedAt"])
         if (payload.get("errors") or node["id"] != comment["node_id"]
                 or node["databaseId"] != comment["id"] or node["body"] != body
                 or node["author"]["id"] != bot_id or node["editor"]["id"] != bot_id
                 or _review_time(node["createdAt"]) != created
                 or _review_time(node["updatedAt"]) != updated
-                or _review_time(node["lastEditedAt"]) != updated
+                # GitHub's record update timestamp may lag the content edit.
+                # Both API surfaces must agree on updatedAt, and the complete
+                # bot-only content history must end at the actual last edit.
+                or not created <= last_edit <= updated
                 or node["includesCreatedEdit"] is not True):
             return None
         history = node["userContentEdits"]
@@ -180,7 +184,7 @@ def authenticated_codex_summary(repo: str, number: int, head: str, comment: dict
         if any(e["editor"]["id"] != bot_id or e["deletedAt"] is not None for e in edits):
             return None
         stamps = [_review_time(e["editedAt"]) for e in edits]
-        if min(stamps) != created or max(stamps) != updated:
+        if min(stamps) != created or max(stamps) != last_edit:
             return None
         return thumbs[0]
     except (KeyError, TypeError, ValueError, AttributeError, RuntimeError, OSError):

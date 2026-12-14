@@ -20,7 +20,7 @@ def setup(tmp_path):
     return module, test, packet, repair
 
 
-def run(tmp_path, monkeypatch, agent, *, packet=None):
+def run(tmp_path, monkeypatch, agent, *, packet=None, handback=None):
     module, test, default_packet, repair = setup(tmp_path)
     packet = packet or default_packet
     monkeypatch.setattr(worker, "transcript_tail", lambda *args: "")
@@ -36,7 +36,8 @@ def run(tmp_path, monkeypatch, agent, *, packet=None):
         return {"status": "PASS", "detail": "mocked only"}
     monkeypatch.setattr(worker, "commit_and_verify", commit)
     outcome = worker.execute_review_repair(
-        packet, repair, tmp_path, "a" * 40, {}, lambda status, detail: {"status": status, "detail": detail},
+        packet, repair, tmp_path, "a" * 40, {} if handback is None else handback,
+        lambda status, detail: {"status": status, "detail": detail},
         authority=lambda: True, check=lambda: None, run_agent=agent,
         gates=lambda *args: None, preflight=lambda *args: {"ok": True},
         format_files=lambda *args: "")
@@ -114,3 +115,11 @@ def test_review_repair_preserves_nonstandard_admitted_test(tmp_path, monkeypatch
     repair.pop("slice")
     assert execute()["detail"] == "REVIEW_REPAIR_APPROVED_PATH_UNVERIFIABLE"
     assert len(calls) == 1
+
+
+def test_repair_handback_names_the_model_that_ran_it(tmp_path, monkeypatch):
+    """Attempt memory reads the model from the handback; a repair that never says it leaves the attempt unattributed."""
+    handback: dict = {}
+    run(tmp_path, monkeypatch, lambda *args: None, handback=handback)
+    assert handback["model"] == worker.builder_model_name()
+    assert worker.builder_model_name().strip()

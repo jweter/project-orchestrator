@@ -113,3 +113,25 @@ def test_reserved_space_is_valid_telemetry(tmp_path):
     free = HARD_SAFETY_THRESHOLD_BYTES + WARNING_MARGIN_BYTES
     usage = DiskUsageProbe(10**12, 10**11, free)
     assert check_storage_pressure(tmp_path, probe=lambda _: usage).classification == HEALTHY
+
+@pytest.mark.parametrize("initial,expected", [
+    (HARD_SAFETY_THRESHOLD_BYTES - 1, BLOCKED),
+    (HARD_SAFETY_THRESHOLD_BYTES, STORAGE_PRESSURE),
+    (HARD_SAFETY_THRESHOLD_BYTES + WARNING_MARGIN_BYTES, HEALTHY),
+])
+def test_classification_uses_only_the_validated_telemetry_snapshot(tmp_path, initial, expected):
+    class ChangingReading:
+        total = 100 * 1024**3
+        used = 0
+        reads = 0
+
+        @property
+        def free(self):
+            self.reads += 1
+            return initial if self.reads == 1 else 10**15
+
+    reading = ChangingReading()
+    report = check_storage_pressure(tmp_path, probe=lambda _: reading)
+    assert reading.reads == 1
+    assert report.classification == expected
+    assert report.free_bytes == initial

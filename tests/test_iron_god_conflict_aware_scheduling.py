@@ -111,3 +111,8 @@ def test_conflict_with_actually_selected_candidate_is_reported():
     decisions = schedule_conflict_aware(footprints, available_slots=1)
     assert [d.status for d in decisions] == [SELECTED, REJECTED_CONFLICT]
     assert "A" in decisions[1].reason
+
+@pytest.mark.parametrize("invalid", [True, 1.5, None, "2"])
+def test_malformed_capacity_is_rejected(invalid):
+    with pytest.raises(SchedulingError):
+        schedule_conflict_aware([], invalid)

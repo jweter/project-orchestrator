@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.owner_authority import grant_owner_authority
+
 from project_orchestrator.local_state import LeaseConflict, LocalStateStore
 from project_orchestrator.local_state_recovery import health_check
 
@@ -20,6 +22,7 @@ from project_orchestrator.local_state_recovery import health_check
 def store(tmp_path: Path) -> LocalStateStore:
     owner = tmp_path / "owner.json"
     owner.write_text('{"enabled": false}', encoding="utf-8")
+    grant_owner_authority(owner.parent)
     state = LocalStateStore(tmp_path / "state.sqlite", owner_state_path=owner)
     state.initialize()
     return state

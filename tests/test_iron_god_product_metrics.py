@@ -192,3 +192,56 @@ def test_cohort_zero_duration_is_not_infinite_throughput():
     c = metrics._measured_cohort({"p": {"elapsed_seconds": 0}}, {"p"}, 1)
     assert c["worker_minutes_per_measured_accepted_slice"] is None
     assert c["accepted_measured_slices_per_worker_hour"] is None
+
+def test_weekly_observations_are_deduplicated_and_not_usable_product_rate(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    lane = tmp_path / "iron-god-products"
+    publications = {}
+    for pid, when, head in [
+        ("a", "2026-12-07T00:00:00Z", "b"*40),
+        ("duplicate", "2026-12-08T00:00:00Z", "b"*40),
+        ("outside", "2026-12-06T23:59:59Z", "c"*40),
+        ("exclusive", "2026-12-14T00:00:00Z", "d"*40),
+        ("missing", None, "e"*40),
+    ]:
+        packet = {"packet_id": pid, "repository": "jweter/core", "base_sha": "a"*40}
+        write(lane / "packets" / f"{pid}.json", packet)
+        write(lane / "handbacks" / f"{pid}.json", {**packet, "head_sha": head, "status": "PASS"})
+        write(lane / "reports" / f"{pid}-verification.json",
+              {"passed": True, "head_sha": head, "verified_at_utc": when})
+        publications[pid] = {"state": "MERGED", "head_sha": head, "repository": "jweter/core",
+                             "merged_at_utc": when, "merged_sha": head}
+    write(lane / "publications.json", {"items": publications})
+    monkeypatch.setattr(metrics.backlog, "load_backlog", lambda _: ([], {}))
+    monkeypatch.setattr(metrics.backlog, "load_state", lambda _: {"items": {}})
+    report = metrics.compute(tmp_path, tmp_path, window_end=datetime(2026, 12, 14, tzinfo=timezone.utc))
+    window = report["window_observations"]
+    assert window["verified_candidate_observations_in_window"] == 1
+    assert window["recorded_release_observations_in_window"] == 1
+    assert window["verification_rows_without_usable_timestamp"] == 1
+    assert window["release_rows_without_usable_identity_or_timestamp"] == 1
+    assert window["continuous_window_coverage_proven"] is False
+    assert window["usable_accepted_milestones_per_week"] is None
+    assert window["owner_interventions"] is None
+
+
+def test_unreadable_evidence_does_not_invent_turn_or_weekly_zero(tmp_path, monkeypatch):
+    lane = tmp_path / "iron-god-products"
+    broken = lane / "handbacks" / "bad.json"
+    broken.parent.mkdir(parents=True)
+    broken.write_text("{", encoding="utf-8")
+    monkeypatch.setattr(metrics.backlog, "load_backlog", lambda _: ([], {}))
+    monkeypatch.setattr(metrics.backlog, "load_state", lambda _: {"items": {}})
+    report = metrics.compute(tmp_path, tmp_path)
+    assert report["turns"] == 0
+    assert report["unreadable_handbacks"] == 1
+    assert report["window_observations"]["verified_candidate_observations_in_window"] is None
+    assert report["window_observations"]["recorded_release_observations_in_window"] is None
+    assert report["worker_stage_measurements"]["verified_accepted_measured_turns"] is None
+
+
+def test_naive_window_is_refused(tmp_path):
+    from datetime import datetime
+    with pytest.raises(ValueError, match="timezone-aware"):
+        metrics.compute(tmp_path, tmp_path, window_end=datetime(2026, 12, 14))
