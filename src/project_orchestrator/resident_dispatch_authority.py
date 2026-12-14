@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Mapping
 
 from project_orchestrator.human_ownership import AUTHORIZED, owner_control_status
+from project_orchestrator.local_first_state import SCHEMA_VERSION
 
 
 class ResidentDispatchBlocked(RuntimeError):
@@ -51,7 +52,9 @@ def require_existing_dispatch_authority(
             sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)
         ) as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version != 2:
+            # Dispatch must not implicitly upgrade an older database. The
+            # explicitly migrated version must match the loaded store.
+            if version != SCHEMA_VERSION:
                 raise ResidentDispatchBlocked("ACCEPTANCE_STATE_SCHEMA_UNVERIFIED")
             names = {
                 row[0]
@@ -88,6 +91,13 @@ def require_existing_dispatch_authority(
                     "occurred_at",
                 },
             }
+            # Version 3 adds publication metadata without changing the
+            # acceptance authority. Validate its structure before admitting
+            # the store; a forged version number is not a migration.
+            if version == 3:
+                required["publication_contracts"] = {
+                    "milestone_id", "publication_id", "contract_json",
+                }
             if not required.keys() <= names:
                 raise ResidentDispatchBlocked("ACCEPTANCE_STATE_TABLES_UNVERIFIED")
             # Column names alone are insufficient: a spoofed table with no
@@ -96,6 +106,7 @@ def require_existing_dispatch_authority(
                 "milestones": ("milestone_id", "TEXT"),
                 "acceptance_intents": ("milestone_id", "TEXT"),
                 "journal": ("event_id", "INTEGER"),
+                "publication_contracts": ("milestone_id", "TEXT"),
             }
             for table, columns in required.items():
                 info = {
@@ -112,6 +123,28 @@ def require_existing_dispatch_authority(
                         raise ResidentDispatchBlocked(
                             "ACCEPTANCE_STATE_SCHEMA_UNVERIFIED"
                         )
+            if version == 3:
+                # Require the unique publication identity and existing
+                # publication foreign-key relationship from the migration.
+                indexes = connection.execute("PRAGMA index_list(publication_contracts)").fetchall()
+                unique_identity = False
+                for index in indexes:
+                    if index[2] != 1 or index[4] != 0:
+                        continue
+                    columns = connection.execute(
+                        "SELECT name FROM pragma_index_info(?) ORDER BY seqno",
+                        (index[1],),
+                    ).fetchall()
+                    if columns == [("publication_id",)]:
+                        unique_identity = True
+                foreign_keys = connection.execute(
+                    "PRAGMA foreign_key_list(publication_contracts)"
+                ).fetchall()
+                if not unique_identity or not any(
+                    key[2:5] == ("publications", "milestone_id", "milestone_id")
+                    for key in foreign_keys
+                ):
+                    raise ResidentDispatchBlocked("ACCEPTANCE_STATE_SCHEMA_UNVERIFIED")
             # A structurally plausible schema is not proof that its backing
             # pages and indexes are readable. Never admit a corrupt ledger.
             if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
