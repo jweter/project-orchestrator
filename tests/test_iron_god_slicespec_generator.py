@@ -110,7 +110,7 @@ def test_empty_or_whitespace_slice_id_raises(slice_id):
     {"exact_baseline_sha": None}, {"repository": " "},
     {"allowed_paths": ()}, {"allowed_paths": ("../src.py",)},
     {"allowed_paths": ("/src.py",)}, {"allowed_paths": ("C:/src.py",)},
-    {"allowed_paths": ("src//a.py",)}, {"allowed_paths": ("src/./a.py",)},
+    {"allowed_paths": ("src//a.py",)}, {"allowed_paths": ("src//",)}, {"allowed_paths": ("/",)}, {"allowed_paths": ("src/../",)}, {"allowed_paths": ("src/./a.py",)},
     {"allowed_paths": ("src/thing.py", "src/thing.py")},
     {"allowed_paths": ["src/thing.py"]},
     {"forbidden_paths": ("src/thing.py",)},
@@ -145,3 +145,11 @@ def test_repo_relative_globs_remain_valid():
         _inputs(allowed_paths=("src/**", "tests/**"), forbidden_paths=("src/private/**",),
                 estimated_conflict_scope=("src/**", "tests/**")))
     assert spec.allowed_paths == ("src/**", "tests/**")
+
+
+def test_terminal_directory_scope_is_preserved():
+    spec = generate_slice_spec(
+        'SLICE-1', _decomposition(), _ambiguity(),
+        _inputs(forbidden_paths=('telemetry/', 'workspaces/')),
+    )
+    assert spec.forbidden_paths == ('telemetry/', 'workspaces/')
