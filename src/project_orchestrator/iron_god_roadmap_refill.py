@@ -43,7 +43,7 @@ from .capability_authority import CapabilityAuthorityError, compile_capability_a
 from .grant_lifecycle import acquire_lifecycle_lock, release_lifecycle_lock
 from . import iron_god_model_routing as model_routing
 from .iron_god_calibration import DEFAULT_MODEL, capability_gate, load_profile, load_profiles
-from .iron_god_ambiguity_detector import CLEAR, detect_ambiguity
+from .iron_god_ambiguity_detector import CLEAR, AmbiguityDetectorError, detect_ambiguity
 from .iron_god_capability_graph_parser import CapabilityGraphInvalidError, parse_capability_graph
 from .iron_god_dependency_resolution import DependencyResolutionError, resolve_dependencies
 from .iron_god_duplicate_suppression import SUPPRESSED, suppress_duplicate_work
@@ -363,7 +363,7 @@ def derive(repository: str, head: str, payload: dict[str, Any], source: str, *, 
         # Both omitted is the legacy graph-only planning path. Once the
         # caller requests local dependency evidence, incomplete inputs must
         # not silently fall back to graph assertions.
-        resolutions = ()
+        resolutions = None if repo_root is None and milestones is None else ()
         if node.depends_on and (repo_root is not None or milestones is not None):
             if repo_root is None or milestones is None:
                 raise DependencyResolutionError("local dependency evidence inputs incomplete")
@@ -376,7 +376,15 @@ def derive(repository: str, head: str, payload: dict[str, Any], source: str, *, 
             "capability": capability_id, "reason": "DEPENDENCY_UNMAPPED", "evidence": str(exc)[:400],
             "question": f"Which milestone proves the dependencies of {capability_id}?"})
         return result
-    ambiguity = detect_ambiguity(decomposition, resolutions)
+    try:
+        ambiguity = detect_ambiguity(decomposition, resolutions)
+    except AmbiguityDetectorError as exc:
+        result["direction_required"].append({
+            "capability": capability_id, "reason": "DEPENDENCY_EVIDENCE_AMBIGUOUS",
+            "evidence": str(exc)[:400],
+            "question": f"Which dependency evidence is authoritative for {capability_id}?",
+        })
+        return result
     if decomposition.status != DECOMPOSED or ambiguity.status != CLEAR:
         result["direction_required" if decomposition.status in {DIRECTION_REQUIRED, DECOMPOSED} else "skipped"].append(
             {"capability": capability_id, "reason": ambiguity.reason if decomposition.status == DECOMPOSED
