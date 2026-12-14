@@ -34,6 +34,7 @@ class CacheEntry:
     cache_id: str
     kind: str
     in_active_use: bool
+    regenerable: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -50,8 +51,11 @@ def decide_cache_retention(
 
     HEALTHY: never prune (no pressure to relieve). STORAGE_PRESSURE or
     BLOCKED: eligible only if the cache is not currently in active use
-    -- an in-use cache is never "safe," regardless of pressure level.
+    and explicitly verified to be regenerable. Unknown use or recoverability
+    is not permission to prune.
     """
+    if not isinstance(entry.cache_id, str) or not entry.cache_id.strip():
+        return CacheRetentionDecision(entry.cache_id, False, "identity unverified")
     if entry.kind not in KNOWN_CACHE_KINDS:
         raise UnknownCacheKindError(f"unknown cache kind: {entry.kind!r}")
     if pressure not in KNOWN_PRESSURE_CLASSIFICATIONS:
@@ -59,7 +63,7 @@ def decide_cache_retention(
             f"unknown pressure classification: {pressure!r}"
         )
 
-    if entry.in_active_use:
+    if entry.in_active_use is not False:
         return CacheRetentionDecision(
             cache_id=entry.cache_id,
             eligible_for_pruning=False,
@@ -71,6 +75,13 @@ def decide_cache_retention(
             cache_id=entry.cache_id,
             eligible_for_pruning=False,
             reason="storage is HEALTHY; no pruning pressure",
+        )
+
+    if entry.regenerable is not True:
+        return CacheRetentionDecision(
+            cache_id=entry.cache_id,
+            eligible_for_pruning=False,
+            reason="regeneration not established; preserve potentially unique or offline-required cache",
         )
 
     return CacheRetentionDecision(
