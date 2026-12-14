@@ -520,6 +520,7 @@ class LocalFirstState:
         expected_accepted_sha: str | None = None,
         expected_event_id: int | None = None,
         ci_observation: bool = False,
+        review_observation: bool = False,
     ) -> None:
         """Optimistic, atomic publication transition; never changes acceptance.
 
@@ -533,6 +534,20 @@ class LocalFirstState:
             expected_state != "PUSHING" or next_state != "DEFERRED" or not detail.strip()
         )):
             raise LocalStateError("INVALID_TRANSPORT_DEFERRAL")
+        if type(review_observation) is not bool or (review_observation and ci_observation):
+            raise LocalStateError("INVALID_REVIEW_OBSERVATION")
+        if review_observation and (
+            expected_state not in {"REVIEW_PENDING", "MERGE_READY"}
+            or type(expected_event_id) is not int or expected_event_id <= 0
+            or not expected_changed_at or not expected_repository or not expected_accepted_sha
+            or detail not in {"REVIEW_OBSERVATION:approved", "REVIEW_OBSERVATION:pending",
+                              "REVIEW_OBSERVATION:changes_requested", "REVIEW_OBSERVATION:dismissed",
+                              "REVIEW_OBSERVATION:error"}
+            or transport_failure
+            or next_state != ("MERGE_READY" if detail == "REVIEW_OBSERVATION:approved"
+                              else "REVIEW_PENDING")
+        ):
+            raise LocalStateError("INVALID_REVIEW_OBSERVATION")
         if type(ci_observation) is not bool:
             raise LocalStateError("INVALID_CI_OBSERVATION")
         if ci_observation and (
@@ -555,7 +570,7 @@ class LocalFirstState:
             if target != next_state:
                 raise LocalStateError("INVALID_CI_OBSERVATION")
         if next_state not in TRANSITIONS.get(expected_state, frozenset()) and not (
-            ci_observation and expected_state == next_state
+            (ci_observation or review_observation) and expected_state == next_state
         ):
             raise LocalStateError("INVALID_PUBLICATION_TRANSITION")
         with closing(self._connect()) as db:
@@ -604,6 +619,7 @@ class LocalFirstState:
                     "INSERT INTO journal(milestone_id,event_type,detail,occurred_at) "
                     "VALUES (?,?,?,?)",
                     (milestone_id, "PUBLICATION_CI_OBSERVED" if ci_observation and next_state == expected_state
+                     else "PUBLICATION_REVIEW_OBSERVED" if review_observation and next_state == expected_state
                      else "PUBLICATION_" + next_state, detail, now),
                 )
                 if transport_failure:
