@@ -165,3 +165,97 @@ def test_known_dirty_worktree_prevents_clean_recovery_report(tmp_path):
     assert report.has_quarantined_worktree is True
     assert report.clean is False
     assert (wt / "unresolved.py").exists()
+
+def test_unrequested_protected_ref_is_not_silently_omitted(tmp_path):
+    repo = _init_repo(tmp_path / "repo")
+    sha = _git(repo, "rev-parse", "HEAD")
+    set_candidate(repo, "unregistered", sha, expected_current_sha=None)
+    report = build_recovery_reconstruction_report(
+        repo, _authorized_state_root(tmp_path),
+        (SliceReconstructionRequest("requested", "M-requested"),),
+        frozenset({repo.name}),
+    )
+    assert not report.clean
+    assert "UNCLASSIFIED_PROTECTED_REF:refs/iron-god/candidate/unregistered" in report.inventory_issues
+    assert _git(repo, "rev-parse", "refs/iron-god/candidate/unregistered") == sha
+
+
+def test_missing_registered_worktree_is_incomplete_coverage(tmp_path):
+    repo = _init_repo(tmp_path / "repo")
+    report = build_recovery_reconstruction_report(
+        repo, _authorized_state_root(tmp_path),
+        (SliceReconstructionRequest("requested", "M-requested"),),
+        frozenset({repo.name, "missing-worker"}),
+    )
+    assert not report.clean
+    assert "REGISTERED_WORKTREE_NOT_OBSERVED:missing-worker" in report.inventory_issues
+
+
+def test_duplicate_requests_cannot_establish_clean_inventory(tmp_path):
+    repo = _init_repo(tmp_path / "repo")
+    request = SliceReconstructionRequest("requested", "M-requested")
+    report = build_recovery_reconstruction_report(
+        repo, _authorized_state_root(tmp_path), (request, request), frozenset({repo.name}),
+    )
+    assert not report.clean
+    assert "DUPLICATE_SLICE_REQUEST" in report.inventory_issues
+    assert "DUPLICATE_MILESTONE_REQUEST" in report.inventory_issues
+
+
+def test_new_ref_during_reconstruction_is_not_clean(tmp_path, monkeypatch):
+    from project_orchestrator import iron_god_recovery_reconstruction_report as module
+
+    repo = _init_repo(tmp_path / "repo")
+    original = module.scan_worktrees
+    sha = _git(repo, "rev-parse", "HEAD")
+
+    def scan(*args):
+        set_candidate(repo, "new-worker", sha, expected_current_sha=None)
+        return original(*args)
+
+    monkeypatch.setattr(module, "scan_worktrees", scan)
+    report = build_recovery_reconstruction_report(
+        repo, _authorized_state_root(tmp_path),
+        (SliceReconstructionRequest("requested", "M-requested"),),
+        frozenset({repo.name}),
+    )
+    assert not report.clean
+    assert "REF_INVENTORY_CHANGED" in report.inventory_issues
+
+def test_transient_slice_observation_cannot_hide_behind_equal_inventories(tmp_path, monkeypatch):
+    from project_orchestrator import iron_god_recovery_reconstruction_report as module
+
+    repo = _init_repo(tmp_path / "repo")
+    original = module.reconstruct_slice_state
+    first = _git(repo, "rev-parse", "HEAD")
+    second = _commit(repo, "next.txt")
+    ref = "refs/iron-god/candidate/requested"
+    _git(repo, "update-ref", ref, first)
+
+    def observe(*args):
+        _git(repo, "update-ref", ref, second, first)
+        try:
+            return original(*args)
+        finally:
+            _git(repo, "update-ref", ref, first, second)
+
+    monkeypatch.setattr(module, "reconstruct_slice_state", observe)
+    report = build_recovery_reconstruction_report(
+        repo, _authorized_state_root(tmp_path),
+        (SliceReconstructionRequest("requested", "M-requested"),), frozenset({repo.name}),
+    )
+    assert not report.clean
+    assert "REF_INVENTORY_CHANGED" not in report.inventory_issues
+    assert "SLICE_INVENTORY_MISMATCH:requested" in report.inventory_issues
+    assert _git(repo, "rev-parse", ref) == first
+
+
+def test_symbolic_protected_inventory_is_not_clean(tmp_path):
+    repo = _init_repo(tmp_path / "repo")
+    _git(repo, "symbolic-ref", "refs/iron-god/candidate/requested", _git(repo, "symbolic-ref", "HEAD"))
+    report = build_recovery_reconstruction_report(
+        repo, _authorized_state_root(tmp_path),
+        (SliceReconstructionRequest("requested", "M-requested"),), frozenset({repo.name}),
+    )
+    assert not report.clean
+    assert "REF_INVENTORY_UNAVAILABLE" in report.inventory_issues

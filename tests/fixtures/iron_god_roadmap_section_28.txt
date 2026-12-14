@@ -1,0 +1,287 @@
+28. Project Roadmap
+
+Phase 0 — Architecture Freeze and Safety Contract
+
+Deliverables
+
+IG-001 — Document authority hierarchy
+IG-002 — Define SliceSpec schema
+IG-003 — Define milestone schema
+IG-004 — Define publication schema
+IG-005 — Define state-machine transitions
+IG-006 — Define owner-control invariant
+IG-007 — Define storage safety policy
+IG-008 — Define recovery invariants
+IG-009 — Define metrics baseline
+
+Exit criteria
+
+No coding begins until every major state transition and authority boundary is documented.
+
+⸻
+
+Phase 1 — Durable Local State Foundation
+
+Deliverables
+
+IG-010 — SQLite control-state database
+IG-011 — schema migration framework
+IG-012 — append-only event journal
+IG-013 — transactional lease manager
+IG-014 — local state health checker
+IG-015 — state snapshot/backup system
+IG-016 — JSON compatibility exports
+
+Required testing
+
+* abrupt-process termination
+* partial transaction
+* reboot simulation
+* corrupt snapshot
+* duplicate worker claim
+* stale lease
+* database recovery
+
+Exit criteria
+
+The system can lose a worker process without corrupting shared orchestration state.
+
+⸻
+
+Phase 2 — Local Git Authority
+
+Deliverables
+
+IG-020 — accepted-baseline refs
+IG-021 — candidate refs
+IG-022 — milestone refs
+IG-023 — recovery refs
+IG-024 — ref protection rules
+IG-025 — worktree lifecycle manager
+IG-026 — orphan-worktree scanner
+
+Exit criteria
+
+A candidate commit can survive worker death, supervisor death, and reboot without GitHub.
+
+⸻
+
+Phase 3 — Verification and Integration Engine
+
+Deliverables
+
+IG-030 — Verification Receipt schema
+IG-031 — exact-head verification engine
+IG-032 — integration worktree controller
+IG-033 — conflict detector
+IG-034 — local accepted-baseline advancement
+IG-035 — failed-integration repair routing
+IG-036 — combined regression verification
+
+Exit criteria
+
+Two independent worker candidates can be locally integrated into a new accepted baseline without GitHub.
+
+⸻
+
+Phase 4 — Durable Publication Queue
+
+Deliverables
+
+IG-040 — PublicationJob database model
+IG-041 — publication state machine
+IG-042 — GitHub publication adapter
+IG-043 — retry/backoff policy
+IG-044 — one-active-PR-per-repo controller
+IG-045 — CI watcher
+IG-046 — review watcher
+IG-047 — safe auto-merge controller
+IG-048 — post-merge synchronization
+IG-049 — transport-failure deferral
+
+Critical acceptance test
+
+Disable GitHub access.
+
+Complete a valid local milestone.
+
+Verify:
+
+MILESTONE_ACCEPTED
+
+and:
+
+PUBLICATION_DEFERRED
+
+Then verify another independent slice starts.
+
+Restore GitHub.
+
+Verify the queued milestone publishes automatically.
+
+Exit criteria
+
+GitHub failure no longer stops development.
+
+This is the architectural turning point of the project.
+
+⸻
+
+Phase 5 — Storage and Recovery Controller
+
+Deliverables
+
+IG-050 — storage-pressure monitor
+IG-051 — worktree garbage collector
+IG-052 — cache retention rules
+IG-053 — artifact retention rules
+IG-054 — checkpoint controller
+IG-055 — off-device checkpoint adapter
+IG-056 — state reconstruction engine
+IG-057 — crash/reboot bootstrap
+IG-058 — protected-work audit
+
+Exit criteria
+
+Iron God can survive laptop reboot or orchestration-state loss without losing accepted or unresolved candidate work.
+
+⸻
+
+Phase 6 — Capability Compiler
+
+Deliverables
+
+IG-060 — capability graph parser
+IG-061 — roadmap parser
+IG-062 — issue/task importer
+IG-063 — automatic slice decomposition
+IG-064 — dependency resolution
+IG-065 — ambiguity detector
+IG-066 — SliceSpec generator
+IG-067 — duplicate-work suppression
+
+Initial target
+
+Knowledge Engine.
+
+Exit criteria
+
+Knowledge Engine can move from existing roadmap/issues to executable slices without Jeremy supplying routine engineering direction.
+
+⸻
+
+Phase 7 — Event-Driven Scheduler
+
+Deliverables
+
+IG-070 — capacity model
+IG-071 — runner manifest enforcement
+IG-072 — repository fairness policy
+IG-073 — conflict-aware scheduling
+IG-074 — immediate refill after worker completion
+IG-075 — stalled-worker recovery
+IG-076 — resource lease management
+IG-077 — Rocksmith candidate explanation trace
+
+Exit criteria
+
+Eligible capacity is filled without waiting for the hourly automation.
+
+⸻
+
+Phase 8 — Product Reality Framework
+
+Deliverables
+
+IG-080 — Product Reality adapter interface
+IG-081 — Knowledge Engine adapter
+IG-082 — Rocksmith adapter
+IG-083 — Everward adapter
+IG-084 — VoiceStudio adapter
+IG-085 — human-only debt representation
+IG-086 — deterministic evidence receipts
+
+Exit criteria
+
+No project milestone may be locally accepted unless its required Product Reality policy passes.
+
+⸻
+
+Phase 9 — Publication Independence Stress Tests
+
+Scenarios
+
+1. GitHub unavailable for one hour.
+2. PR creation denied.
+3. GitHub CI delayed.
+4. CI failure.
+5. review delayed.
+6. local worker crashes.
+7. supervisor crashes.
+8. laptop reboots.
+9. storage falls into RED.
+10. orchestration database unavailable.
+11. stale runtime lease.
+12. TAKE THE WHEEL activated during work.
+13. TAKE THE WHEEL activated during publication.
+14. one repo blocked while three others remain actionable.
+
+Exit criteria
+
+Independent development continues whenever safety permits.
+
+No verified commit is lost.
+
+No duplicate execution occurs.
+
+No safety gate is bypassed.
+
+⸻
+
+Phase 10 — Controlled Migration
+
+Do not replace the current engine all at once.
+
+Stage A — Shadow Mode
+
+New Iron God state engine observes current work.
+
+No scheduling authority.
+
+Stage B — Candidate Mode
+
+New worker lifecycle creates local candidate commits.
+
+Old publication path remains authoritative.
+
+Stage C — Local Acceptance Mode
+
+Integration Controller advances shadow accepted baselines.
+
+Compare its decisions with current production behavior.
+
+Stage D — Publication Queue Canary
+
+Enable local-first publication for one repository.
+
+Choose the repository with:
+
+* strongest deterministic tests
+* smallest external-runtime burden
+* lowest destructive risk
+
+Stage E — Multi-Repository Rollout
+
+Add remaining repositories incrementally.
+
+Stage F — Retire GitHub-Coupled Worker Behavior
+
+Workers cease owning PR creation entirely.
+
+Stage G — Full Iron God Authority
+
+Local development pipeline becomes production architecture.
+
+GitHub remains release authority.
+
+⸻

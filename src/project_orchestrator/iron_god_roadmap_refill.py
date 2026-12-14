@@ -43,12 +43,12 @@ from .capability_authority import CapabilityAuthorityError, compile_capability_a
 from .grant_lifecycle import acquire_lifecycle_lock, release_lifecycle_lock
 from . import iron_god_model_routing as model_routing
 from .iron_god_calibration import DEFAULT_MODEL, capability_gate, load_profile, load_profiles
-from .iron_god_ambiguity_detector import CLEAR, detect_ambiguity
+from .iron_god_ambiguity_detector import CLEAR, AmbiguityDetectorError, detect_ambiguity
 from .iron_god_capability_graph_parser import CapabilityGraphInvalidError, parse_capability_graph
 from .iron_god_dependency_resolution import DependencyResolutionError, resolve_dependencies
 from .iron_god_duplicate_suppression import SUPPRESSED, suppress_duplicate_work
 from .iron_god_slice_decomposition import DECOMPOSED, DIRECTION_REQUIRED, decompose_capability
-from .iron_god_slicespec_generator import SliceSpecInputs, generate_slice_spec
+from .iron_god_slicespec_generator import SliceSpecGenerationError, SliceSpecInputs, generate_slice_spec
 from .state_io import atomic_json
 from .roadmap_clarification import explain_rows
 
@@ -360,14 +360,31 @@ def derive(repository: str, head: str, payload: dict[str, Any], source: str, *, 
     node = next(n for n in graph.nodes if n.capability_id == capability_id)
     decomposition = decompose_capability(node)
     try:
-        resolutions = (resolve_dependencies(repo_root, capability_id, node.depends_on,
-                                            milestone_id_by_capability=milestones) if repo_root and milestones else ())
+        # Both omitted is the legacy graph-only planning path. Once the
+        # caller requests local dependency evidence, incomplete inputs must
+        # not silently fall back to graph assertions.
+        resolutions = None if repo_root is None and milestones is None else ()
+        if node.depends_on and (repo_root is not None or milestones is not None):
+            if repo_root is None or milestones is None:
+                raise DependencyResolutionError("local dependency evidence inputs incomplete")
+            resolutions = resolve_dependencies(
+                repo_root, capability_id, node.depends_on,
+                milestone_id_by_capability=milestones,
+            )
     except DependencyResolutionError as exc:
         result["direction_required"].append({
             "capability": capability_id, "reason": "DEPENDENCY_UNMAPPED", "evidence": str(exc)[:400],
             "question": f"Which milestone proves the dependencies of {capability_id}?"})
         return result
-    ambiguity = detect_ambiguity(decomposition, resolutions)
+    try:
+        ambiguity = detect_ambiguity(decomposition, resolutions)
+    except AmbiguityDetectorError as exc:
+        result["direction_required"].append({
+            "capability": capability_id, "reason": "DEPENDENCY_EVIDENCE_AMBIGUOUS",
+            "evidence": str(exc)[:400],
+            "question": f"Which dependency evidence is authoritative for {capability_id}?",
+        })
+        return result
     if decomposition.status != DECOMPOSED or ambiguity.status != CLEAR:
         result["direction_required" if decomposition.status in {DIRECTION_REQUIRED, DECOMPOSED} else "skipped"].append(
             {"capability": capability_id, "reason": ambiguity.reason if decomposition.status == DECOMPOSED
@@ -424,12 +441,20 @@ def derive(repository: str, head: str, payload: dict[str, Any], source: str, *, 
                 "capability": capability_id, "slice": chosen["slice_id"], "reason": "ALLOWED_PATHS_MISSING", "evidence": [],
                 "question": f"Slice {chosen['slice_id']} names no allowed paths; which files may it change?"})
             continue
-        spec = generate_slice_spec(expected, decomposition, ambiguity, SliceSpecInputs(
-            repository=repository, exact_baseline_sha=head, allowed_paths=tuple(chosen["allowed_paths"]),
-            forbidden_paths=tuple(chosen["forbidden_paths"]), runner_requirements=tuple(chosen["runner_requirements"]),
-            runtime_requirements=tuple(chosen["runtime_requirements"]), resource_requirements=(),
-            product_reality_requirements=(), expected_artifacts=(), risk_class="standard",
-            verification_policy="canonical-preflight-and-ci", estimated_conflict_scope=tuple(chosen["allowed_paths"])))
+        try:
+            spec = generate_slice_spec(expected, decomposition, ambiguity, SliceSpecInputs(
+                repository=repository, exact_baseline_sha=head, allowed_paths=tuple(chosen["allowed_paths"]),
+                forbidden_paths=tuple(chosen["forbidden_paths"]), runner_requirements=tuple(chosen["runner_requirements"]),
+                runtime_requirements=tuple(chosen["runtime_requirements"]), resource_requirements=(),
+                product_reality_requirements=(), expected_artifacts=(), risk_class="standard",
+                verification_policy="canonical-preflight-and-ci", estimated_conflict_scope=tuple(chosen["allowed_paths"])))
+        except SliceSpecGenerationError as exc:
+            result["direction_required"].append({
+                "capability": capability_id, "slice": chosen["slice_id"],
+                "reason": "SLICE_SPEC_INVALID", "evidence": str(exc),
+                "question": f"Which exact baseline or scope is valid for {chosen['slice_id']}?",
+            })
+            continue
         candidates.append((spec, chosen, status, base_id))
         break  # one slice per capability at a time; the rest wait for it to merge
     verdicts = suppress_duplicate_work(tuple(spec for spec, *_rest in candidates))

@@ -59,6 +59,7 @@ a different route) the moment any of them says no.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import subprocess
 from dataclasses import dataclass
@@ -184,17 +185,50 @@ def provision_candidate_worktree(
     recreating it -- a crashed cycle must be able to resume, not
     duplicate provisioning work.
     """
-    allocation = decide_allocation(worktree_root)
+    # The storage probe must describe the same volume on which Git will
+    # allocate. A handoff name is a single directory component, never a
+    # path, drive name, Windows device name or link to another location.
+    if (not isinstance(worktree_name, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", worktree_name)
+            or worktree_name.endswith(".")
+            or worktree_name.split(".", 1)[0].upper() in {
+                "CON", "PRN", "AUX", "NUL",
+                *(f"COM{i}" for i in range(1, 10)),
+                *(f"LPT{i}" for i in range(1, 10)),
+            }):
+        raise OrchestrationBlockedError("INVALID_WORKTREE_NAME", outcomes=[])
+    try:
+        root = worktree_root.resolve(strict=True)
+        if not root.is_dir():
+            raise ValueError("not a directory")
+        target = root / worktree_name
+        if target.is_symlink() or target.is_junction() or target.resolve() != target:
+            raise ValueError("redirected worktree target")
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise OrchestrationBlockedError("WORKTREE_LOCATION_UNVERIFIED", outcomes=[]) from exc
+
+    allocation = decide_allocation(root)
     if allocation.status != ALLOCATION_PERMITTED:
         raise OrchestrationBlockedError(
             f"worktree provisioning blocked by allocation gate: {allocation.reason}",
             outcomes=[],
         )
 
-    target = worktree_root / worktree_name
     if target.exists():
-        existing_branch = _git(target, "rev-parse", "--abbrev-ref", "HEAD")
-        existing_head = _git(target, "rev-parse", "HEAD")
+        try:
+            existing_root = Path(_git(target, "rev-parse", "--show-toplevel")).resolve()
+            existing_common = Path(_git(target, "rev-parse", "--path-format=absolute",
+                                        "--git-common-dir")).resolve()
+            source_common = Path(_git(repo, "rev-parse", "--path-format=absolute",
+                                      "--git-common-dir")).resolve()
+            existing_branch = _git(target, "rev-parse", "--abbrev-ref", "HEAD")
+            existing_head = _git(target, "rev-parse", "HEAD")
+            dirty = _git(target, "status", "--porcelain", "--untracked-files=all")
+        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+            raise OrchestrationBlockedError("EXISTING_WORKTREE_UNVERIFIED", outcomes=[]) from exc
+        if (existing_root != target or existing_common != source_common
+                or dirty):
+            raise OrchestrationBlockedError("EXISTING_WORKTREE_UNVERIFIED", outcomes=[])
         if existing_branch == branch and existing_head == base_sha:
             return target
         raise OrchestrationBlockedError(
@@ -499,6 +533,7 @@ def run_continuous_development_cycle(
             candidate_sha=candidate_sha,
             new_milestone_id=new_milestone_id,
             verification_sha256=receipt_sha256,
+            slice_ids=(slice_id,),
             product_reality_adapter=product_reality_adapter,
             product_reality_required=product_reality_required,
         )
