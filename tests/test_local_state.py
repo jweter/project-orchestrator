@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.owner_authority import grant_owner_authority, revoke_owner_authority, tamper_owner_authority
+
 from project_orchestrator.local_state import (
     LeaseConflict,
     LocalStateStore,
@@ -21,6 +23,7 @@ def subject(tmp_path: Path) -> tuple[LocalStateStore, Path]:
     owner = tmp_path / "flow-state" / "human-mode.json"
     owner.parent.mkdir()
     owner.write_text('{"enabled": false}', encoding="utf-8")
+    grant_owner_authority(owner.parent)
     store = LocalStateStore(tmp_path / "db" / "iron-god.sqlite3", owner_state_path=owner)
     return store, owner
 
@@ -171,6 +174,7 @@ def test_read_only_uri_escapes_uri_special_characters(tmp_path):
 
     owner = tmp_path / "human-mode.json"
     owner.write_text('{"enabled": false}', encoding="utf-8")
+    grant_owner_authority(owner.parent)
     filename = "state#question?token.sqlite" if os.name != "nt" else "state#fragment%20.sqlite"
     store = LocalStateStore(tmp_path / filename, owner_state_path=owner)
     store.initialize()
@@ -248,3 +252,48 @@ def test_unversioned_existing_tables_are_not_silently_adopted(subject):
         store.initialize()
     with sqlite3.connect(store.database) as db:
         assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone() == (0,)
+
+@pytest.mark.parametrize("scenario", ["revoked", "tampered", "missing"])
+def test_shadow_mutation_requires_authenticated_controller(subject, scenario):
+    from project_orchestrator.iron_god_owner_control import control_root
+    import shutil
+
+    store, owner = subject
+    store.initialize()
+    token = store.claim_lease("voice", "worker", "fp")
+    before = store.snapshot()
+    if scenario == "revoked":
+        revoke_owner_authority(owner.parent)
+    elif scenario == "tampered":
+        tamper_owner_authority(owner.parent)
+    else:
+        shutil.rmtree(control_root(owner.parent))
+    assert json.loads(owner.read_text()) == {"enabled": False}
+    for operation in (
+        store.initialize,
+        lambda: store.append_event("denied", "SLICE_PLANNED", "s1", {}),
+        lambda: store.claim_lease("new", "worker", "fp"),
+        lambda: store.heartbeat("voice", token, "fp"),
+        lambda: store.release_lease("voice", token, "fp"),
+    ):
+        with pytest.raises(OwnerControlBlocked):
+            operation()
+    assert store.snapshot() == before
+    assert store.integrity_check()
+
+
+def test_controller_revocation_during_transaction_rolls_back(subject, monkeypatch):
+    store, owner = subject
+    store.initialize()
+    before = store.snapshot()
+    original = store._event
+
+    def revoke_after_event(*args, **kwargs):
+        result = original(*args, **kwargs)
+        revoke_owner_authority(owner.parent)
+        return result
+
+    monkeypatch.setattr(store, "_event", revoke_after_event)
+    with pytest.raises(OwnerControlBlocked, match="OWNER_CONTROL_ACTIVE"):
+        store.claim_lease("voice", "worker", "fp")
+    assert store.snapshot() == before

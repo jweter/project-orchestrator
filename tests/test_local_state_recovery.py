@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.owner_authority import grant_owner_authority, revoke_owner_authority, tamper_owner_authority
+
 from project_orchestrator.local_state import LocalStateStore, OwnerControlBlocked
 from project_orchestrator.local_state_recovery import (
     export_snapshot,
@@ -19,6 +21,7 @@ from project_orchestrator.local_state_recovery import (
 def sample(tmp_path: Path) -> tuple[LocalStateStore, Path]:
     owner = tmp_path / "human-mode.json"
     owner.write_text('{"enabled": false}', encoding="utf-8")
+    grant_owner_authority(owner.parent)
     store = LocalStateStore(tmp_path / "state.sqlite", owner_state_path=owner)
     store.initialize()
     store.append_event("e1", "SLICE_PLANNED", "slice-1", {"sha": "abcd"})
@@ -140,6 +143,7 @@ def test_health_and_backup_handle_uri_special_database_paths(tmp_path):
 
     owner = tmp_path / "human-mode.json"
     owner.write_text('{"enabled": false}', encoding="utf-8")
+    grant_owner_authority(owner.parent)
     name = "events#local?resume.sqlite" if os.name != "nt" else "events#local%20.sqlite"
     store = LocalStateStore(tmp_path / name, owner_state_path=owner)
     store.initialize()
@@ -234,3 +238,46 @@ def test_invalid_schema_history_blocks_health_backup_and_export(sample, tmp_path
     with pytest.raises(RuntimeError, match="not healthy"):
         export_snapshot(store, tmp_path / "invalid.json")
     assert not list(tmp_path.glob("invalid.*"))
+
+@pytest.mark.parametrize("operation", [online_backup, export_snapshot])
+@pytest.mark.parametrize("scenario", ["missing", "revoked", "tampered"])
+def test_legacy_marker_cannot_authorize_recovery(sample, tmp_path, operation, scenario):
+    from project_orchestrator.iron_god_owner_control import control_root
+    import shutil
+
+    store, owner = sample
+    if scenario == "missing":
+        shutil.rmtree(control_root(owner.parent))
+    elif scenario == "revoked":
+        revoke_owner_authority(owner.parent)
+    else:
+        tamper_owner_authority(owner.parent)
+    assert json.loads(owner.read_text()) == {"enabled": False}
+    target = tmp_path / "unauthorized-output"
+    before = store.snapshot()
+    with pytest.raises(OwnerControlBlocked):
+        operation(store, target)
+    assert not target.exists()
+    assert not list(tmp_path.glob(".unauthorized-output.pending-*"))
+    assert store.snapshot() == before
+    assert health_check(store)["status"] == "HEALTHY"
+
+
+@pytest.mark.parametrize("operation", [online_backup, export_snapshot])
+def test_recovery_rechecks_controller_before_publication(sample, tmp_path, monkeypatch, operation):
+    import project_orchestrator.local_state_recovery as module
+
+    store, owner = sample
+    original = module.health_check
+
+    def revoke_after_health(source):
+        result = original(source)
+        revoke_owner_authority(owner.parent)
+        return result
+
+    monkeypatch.setattr(module, "health_check", revoke_after_health)
+    target = tmp_path / "revoked-output"
+    with pytest.raises(OwnerControlBlocked, match="OWNER_CONTROL_ACTIVE"):
+        operation(store, target)
+    assert not target.exists()
+    assert not list(tmp_path.glob(".revoked-output.pending-*"))

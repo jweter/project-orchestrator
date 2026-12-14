@@ -18,6 +18,7 @@ import math
 import re
 import os
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -206,18 +207,94 @@ def _measured_cohort(measured: dict[str, dict], accepted: set[str],
     }
 
 
-def compute(state_root: Path, release_repo: Path) -> dict[str, Any]:
+def _timestamp(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return stamp.astimezone(timezone.utc) if stamp.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def _window_observations(lane: Path, publications: dict, accepted: set[str],
+                         publication_evidence_complete: bool, end: datetime) -> dict:
+    """A bounded historical observation, not verified usable-product throughput.
+
+    Legacy verification and release timestamps do not prove local acceptance,
+    product usability, zero interventions, or continuous observation coverage.
+    """
+    start = end - timedelta(days=7)
+    verified: dict[tuple[str, str], datetime] = {}
+    releases: dict[tuple[str, str], datetime] = {}
+    missing_verified = missing_release = 0
+    for packet_id, row in publications.items():
+        verifier = row.get("verified_by") or packet_id
+        repo, head = row.get("repository"), row.get("head_sha")
+        if not isinstance(repo, str) or not repo or not _sha(head):
+            if isinstance(verifier, str) and verifier in accepted:
+                missing_verified += 1
+            if row.get("state") == "MERGED":
+                missing_release += 1
+            continue
+        if (isinstance(verifier, str) and verifier in accepted
+                and not row.get("external_merge_observed") and not row.get("external_merge_revalidated")
+                and verifier in _accepted_packets(lane, {packet_id: row})):
+            report = _json(lane / "reports" / f"{verifier}-verification.json", {})
+            stamp = _timestamp(report.get("verified_at_utc")) if isinstance(report, dict) else None
+            if stamp is None or stamp > end:
+                missing_verified += 1
+            else:
+                key = (repo.casefold(), head)
+                verified[key] = min(stamp, verified.get(key, stamp))
+        if row.get("state") == "MERGED":
+            stamp = _timestamp(row.get("merged_at_utc"))
+            merge = row.get("merged_sha")
+            if stamp is None or stamp > end or not _sha(merge):
+                missing_release += 1
+            else:
+                key = (repo.casefold(), merge)
+                releases[key] = min(stamp, releases.get(key, stamp))
+    return {
+        "window_start_utc": start.isoformat(),
+        "window_end_utc_exclusive": end.isoformat(),
+        "basis": "retained_legacy_evidence_observations_not_production_throughput",
+        "publication_inventory_structurally_complete": publication_evidence_complete,
+        "verified_candidate_observations_in_window": (
+            sum(start <= stamp < end for stamp in verified.values())
+            if publication_evidence_complete else None),
+        "recorded_release_observations_in_window": (
+            sum(start <= stamp < end for stamp in releases.values())
+            if publication_evidence_complete else None),
+        "verification_rows_without_usable_timestamp": missing_verified,
+        "release_rows_without_usable_identity_or_timestamp": missing_release,
+        "continuous_window_coverage_proven": False,
+        "usable_accepted_milestones_per_week": None,
+        "verified_roadmap_capabilities_per_week": None,
+        "productive_utilization": None,
+        "owner_interventions": None,
+        "activation_authorized": False,
+    }
+
+
+def compute(state_root: Path, release_repo: Path, *, window_end: datetime | None = None) -> dict[str, Any]:
+    end = window_end if window_end is not None else datetime.now(timezone.utc)
+    if not isinstance(end, datetime) or end.tzinfo is None or end.utcoffset() is None:
+        raise ValueError("window_end requires timezone-aware datetime")
+    end = end.astimezone(timezone.utc)
     lane = Path(state_root) / "iron-god-products"
     turns, repairs = Counter(), Counter()
     measured: dict[str, dict] = {}
     measured_by_repo: dict[str, dict[str, dict]] = {}
     observed_by_repo: Counter = Counter()
     unidentified_turns = 0
+    unreadable_handbacks = 0
     stage_totals: Counter = Counter()
     stage_calls: Counter = Counter()
     for path in sorted((lane / "handbacks").glob("*.json")):
-        handback = _json(path, {})
+        handback = _json(path, None)
         if not isinstance(handback, dict):
+            unreadable_handbacks += 1
             continue
         turns[turn_class(handback)] += 1
         if handback.get("repaired"):
@@ -272,6 +349,9 @@ def compute(state_root: Path, release_repo: Path) -> dict[str, Any]:
     stage_report = {stage: {"seconds": round(stage_totals[stage], 3), "calls": stage_calls[stage]}
                     for stage in sorted(stage_totals, key=lambda key: (-stage_totals[key], key))}
     return {
+        "window_observations": _window_observations(lane, publications, accepted,
+                                                     publication_evidence_complete, end),
+        "unreadable_handbacks": unreadable_handbacks,
         "turns": total_turns,
         "turn_outcomes": dict(turns),
         "duplicate_planning_failures": turns["duplicate_plan"],
@@ -293,7 +373,8 @@ def compute(state_root: Path, release_repo: Path) -> dict[str, Any]:
         # Only report this portfolio-wide ratio when every recorded turn was
         # measured, and the numerator and verified denominator share a cohort.
         "worker_minutes_per_accepted_slice": (round(seconds / 60 / measured_accepted, 1)
-                                              if publication_evidence_complete and measured_accepted and len(measured) == total_turns
+                                              if publication_evidence_complete and not unreadable_handbacks
+                                              and seconds > 0 and measured_accepted and len(measured) == total_turns
                                               and measured_accepted == len(accepted) else None),
         "measured_worker_cohort": {
             "basis": "measured_python_worker_wall_time_including_unsuccessful_turns_not_delivery_throughput",
@@ -309,7 +390,7 @@ def compute(state_root: Path, release_repo: Path) -> dict[str, Any]:
         "worker_stage_measurements": {
             "basis": "historical_measured_worker_wall_time_only_not_capacity_qualification",
             "measured_turns": len(measured), "unmeasured_turns": total_turns - len(measured),
-            "verified_accepted_measured_turns": measured_accepted,
+            "verified_accepted_measured_turns": measured_accepted if publication_evidence_complete else None,
             "total_measured_seconds": round(seconds, 3) if measured else None,
             "unattributed_seconds": (round(max(0.0, seconds - sum(stage_totals.values())), 3)
                                      if measured else None),

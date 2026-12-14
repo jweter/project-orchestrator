@@ -18,3 +18,13 @@ def test_ambiguous_authority_fails_closed_without_starving_later_safe_task():
 def test_worker_capacity_bounds_batch():
     ready=[s("a","a/"),s("b","b/"),s("c","c/")]
     assert [x["slice_id"] for x in supervisor.select_conflict_free_slices(ready,2)]==["a","b"]
+
+def test_zero_worker_capacity_selects_nothing():
+    assert supervisor.select_conflict_free_slices([s("a", "a/")], 0) == []
+
+
+def test_shared_contract_conflict_is_not_independence_even_when_paths_disjoint():
+    a = {**s("a", "src/a.py"), "shared_contracts": ["api-v1"]}
+    b = {**s("b", "src/b.py"), "shared_contracts": ["API-V1"]}
+    c = {**s("c", "src/c.py"), "shared_contracts": []}
+    assert supervisor.select_conflict_free_slices([a, b, c]) == [a, c]
