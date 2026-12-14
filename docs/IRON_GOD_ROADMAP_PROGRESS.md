@@ -110,25 +110,25 @@ Checked entries are tracked candidate engineering qualification, not live produc
 
 | ID | Status | PR | CI | Full preflight |
 |---|---|---:|---:|---:|
-| IG-040 | [ ] pending: unresolved review | #989 | 49197850537 | 49198403332 |
+| IG-040 | [ ] pending: schema v3 compatibility repaired; fresh gates required | #1047 | pending | 49293383463 |
 | IG-041 | [x] accepted: durable readiness revocation | #995 | 49195240559 | 49195257732 |
-| IG-042 | [ ] pending: retrospective preflight, unresolved review; write transport not qualified | #993 | 49259393210 | 49259560002 |
+| IG-042 | [x] accepted: candidate publication transport; live wiring pending | #1037 | 49275989953 | 49275985559 |
 | IG-043 | [x] accepted: retry policy | #997 | 49199099757 | 49199091758 |
 | IG-044 | [x] accepted: durable lane fencing | #995 | 49195240559 | 49195257732 |
-| IG-045 | [ ] pending: new watcher PR | #1035 | pending | 49275086297 |
-| IG-046 | [ ] pending: latest merged head lacks preflight; #1017 repair separate | #996 | 49266766384 | missing |
+| IG-045 | [ ] pending: exact-head review of revised journal fence | #1035 | - | 49281109186 |
+| IG-046 | [ ] pending: durable watcher stacked on #1035 | #1048 | - | 49289838906 |
 | IG-047 | [x] accepted: canonical preflight | #999 | 49196969934 | 49196986525 |
-| IG-048 | [ ] pending: independent review unconfirmed | #998 | 49196572466 | 49196588478 |
+| IG-048 | [ ] pending: verified release observation; durable synchronization pending | #1046 | - | 49287592630 |
 | IG-049 | [x] accepted: transport deferral | #997 | 49199099757 | 49199091758 |
-| IG-050 | [ ] pending: unresolved review | #1000 | 49197481850 | 49197506224 |
+| IG-050 | [x] accepted: validated storage telemetry | #1043 | 49284410403 | 49284405723 |
 | IG-051 | [x] accepted: guarded GC evidence | #1002 | 49198043384 | 49198061994 |
 | IG-052 | [x] accepted: cache recoverability | #1003 | 49198694299 | 49198710412 |
 | IG-053 | [x] accepted: artifact relevance | #1003 | 49198694299 | 49198710412 |
 | IG-054 | [x] accepted: checkpoint protection | #1005 | 49200034311 | 49200053477 |
 | IG-055 | [x] accepted: off-device adapter candidate | #1007 | 49200765492 | 49200800998 |
 | IG-056 | [x] accepted: reconstruction evidence | #1008 | 49201475903 | 49201487332 |
-| IG-057 | [ ] pending: independent review unconfirmed | #1009 | 49202188780 | 49202197054 |
-| IG-058 | [ ] pending: independent review unconfirmed | #1009 | 49202188780 | 49202197054 |
+| IG-057 | [x] accepted: recovery inventory coverage | #1044 | 49285497501 | 49285491104 |
+| IG-058 | [x] accepted: preserve/reclaim distinction and pressure evidence | #1045 | 49286414830 | 49286410664 |
 | IG-060 | [ ] pending: review | #1010 | - | - |
 | IG-061 | [ ] pending: review | #1011 | - | - |
 | IG-062 | [x] accepted: issue inventory | #1012 | 49204269930 | 49204283538 |
@@ -145,7 +145,7 @@ Checked entries are tracked candidate engineering qualification, not live produc
 | IG-075 | [x] accepted: worker recovery | #1025 | 49266557990 | 49266553713 |
 | IG-076 | [ ] pending: repaired mypy failure | #1026 | - | - |
 | IG-077 | [ ] pending: stacked draft | #1027 | - | - |
-| IG-080 | [ ] pending: Product Reality implementation and acceptance | #1028 | - | - |
+| IG-080 | [x] accepted: Product Reality interface; live integration pending | #1028 | 49270310559 | 49270308086 |
 | IG-081 | [ ] pending: Product Reality implementation and acceptance | #1029 | - | - |
 | IG-082 | [ ] pending: Product Reality implementation and acceptance | #1030 | - | - |
 | IG-083 | [ ] pending: Product Reality implementation and acceptance | #1031 | - | - |
@@ -155,13 +155,42 @@ Checked entries are tracked candidate engineering qualification, not live produc
 
 ## Reconciled engineering count
 
-39/72 tracked numbered milestones: phases 0-8 respectively 0/9, 7/7, 7/7, 7/7, 5/10, 6/9, 2/8, 5/8, 0/7. The earlier count of 34 omitted five previously qualified publication/recovery entries. This is not a claim that all historical merges satisfied current review policy or that production is ready. Native Product Reality probes cover only subsets of required evidence. Phase 9-10 and major demonstrations remain separate exit gates.
+44/72 tracked numbered milestones: phases 0-8 respectively 0/9, 7/7, 7/7, 7/7, 6/10, 9/9, 2/8, 5/8, 1/7. The earlier count of 34 omitted five previously qualified publication/recovery entries. This is not a claim that all historical merges satisfied current review policy or that production is ready. Native Product Reality probes cover only subsets of required evidence. Phase 9-10 and major demonstrations remain separate exit gates.
 
 ## Phase 9–10 — Stress and controlled migration
 
 - [ ] Outage/crash/reboot/storage/owner-control stress matrix.
 - [ ] Shadow mode → candidate mode → local acceptance → publication canary →
   multi-repository rollout → retire legacy → full authority.
+
+### Qualification delta (2026-12-14, 13:17 UTC)
+
+The following five numbered milestones passed the exact-head CI, full
+preflight and independent-review merge gate, and were confirmed squash-merged.
+The previous historical ledger count was 39/72.
+
+| ID | PR | Qualified head | Main merge |
+|---|---:|---|---|
+| IG-080 | #1028 | 96d4f6d704ac57beff1fbea0ab60184a02b858f5 | ce1f9d4cf5c02a717c587d88a7993a3c5d897877 |
+| IG-042 | #1037 | 7af6acdc1c4324254524ce57a995b82af708dfc8 | 9aa0c85621ffff9208588bc46043441fda75e307 |
+| IG-050 | #1043 | 9e3bf36db6e5629baad3ff1b0527259458761831 | 66ef070d90cb0f306cc9641390be7759324a1f30 |
+| IG-057 | #1044 | 325088cd79316ade18337998b2125099510d1663 | c1398244e9d546cd5931964064b35cae4158892b |
+| IG-058 | #1045 | f68dc424f006d0c4b61c7505ff1c9cb258496b7b | 72cc00fa802779ba81176fc5b6758feb34c13f8b |
+
+Phase 5 is 9/9 candidate engineering deliverables, not a passed live
+reboot/state-loss exit demonstration. Phase 9 #1039 (CI 49277884182,
+preflight 49277868541, merge f658aee7977588559373846863ee4afd7377c6e7)
+qualifies a simulated outage/refill test. Phase 10 #1041 (CI 49280041730,
+preflight 49280039180, merge c2161684d7734a5b80ac5c8e15f8b3625ec5c95d)
+qualifies migration evidence validation, not actual migration. Neither
+increases the 72-ID count.
+
+Remaining publication work: #1035, #1047, #1048 and #1046. Combined
+candidate 7ac4dad31763f90d08cb0d1bc57ddf92fb86bb83 passes 238 focused
+tests, but needs the #1047 resident schema repair and parent acceptance
+before the two integration commits can land. #1049 implements historical
+measurement coverage for IG-009; live weekly usable-product throughput
+remains unknown. No production activation or live migration claimed.
 
 ## Major demonstrations
 
