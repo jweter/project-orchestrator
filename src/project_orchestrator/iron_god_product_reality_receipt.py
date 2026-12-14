@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import hmac
+import re
 from dataclasses import dataclass
 
 from .iron_god_product_reality_adapter import (
@@ -80,18 +82,26 @@ def compute_content_hash(
 
 def build_receipt(evidence: ProductRealityEvidence) -> ProductRealityReceipt:
     """Construct a receipt with a freshly-computed, correct content hash."""
+    try:
+        evidence.validate()
+    except (AttributeError, ValueError) as exc:
+        raise EvidenceReceiptValidationError("invalid Product Reality evidence") from exc
+    results = tuple(sorted(evidence.category_results, key=lambda row: row.category))
     content_hash = compute_content_hash(
-        evidence.repository, evidence.candidate_sha, evidence.category_results
+        evidence.repository, evidence.candidate_sha, results
     )
     return ProductRealityReceipt(
         repository=evidence.repository,
         candidate_sha=evidence.candidate_sha,
-        category_results=evidence.category_results,
+        category_results=results,
         content_hash=content_hash,
     )
 
 
-def validate_receipt(payload: dict) -> ProductRealityReceipt:
+def validate_receipt(
+    payload: dict, *, expected_repository: str | None = None,
+    expected_candidate_sha: str | None = None,
+) -> ProductRealityReceipt:
     """Parse and validate a raw (e.g. JSON-decoded) receipt payload.
 
     Fails closed: any missing field, malformed category entry,
@@ -99,6 +109,10 @@ def validate_receipt(payload: dict) -> ProductRealityReceipt:
     EvidenceReceiptValidationError rather than returning a
     best-effort receipt.
     """
+    if not isinstance(payload, dict):
+        raise EvidenceReceiptValidationError("receipt must be an object")
+    if set(payload) - set(REQUIRED_RECEIPT_FIELDS):
+        raise EvidenceReceiptValidationError("receipt contains unknown fields")
     for field_name in REQUIRED_RECEIPT_FIELDS:
         if field_name not in payload:
             raise EvidenceReceiptValidationError(
@@ -117,6 +131,8 @@ def validate_receipt(payload: dict) -> ProductRealityReceipt:
             raise EvidenceReceiptValidationError(
                 "each category entry must be an object"
             )
+        if set(raw) - set(REQUIRED_CATEGORY_FIELDS):
+            raise EvidenceReceiptValidationError("category contains unknown fields")
         for field_name in REQUIRED_CATEGORY_FIELDS:
             if field_name not in raw:
                 raise EvidenceReceiptValidationError(
@@ -128,22 +144,17 @@ def validate_receipt(payload: dict) -> ProductRealityReceipt:
             )
         )
 
-    names = [result.category for result in results]
-    if len(names) != len(set(names)):
-        raise EvidenceReceiptValidationError("receipt contains duplicate categories")
-
-    expected_hash = compute_content_hash(
-        payload["repository"], payload["candidate_sha"], tuple(results)
-    )
-    if payload["content_hash"] != expected_hash:
-        raise EvidenceReceiptValidationError(
-            f"content_hash mismatch: recorded {payload['content_hash']!r} does not "
-            f"match recomputed {expected_hash!r}; receipt may have been tampered with"
-        )
-
-    return ProductRealityReceipt(
-        repository=payload["repository"],
-        candidate_sha=payload["candidate_sha"],
+    evidence = ProductRealityEvidence(
+        repository=payload["repository"], candidate_sha=payload["candidate_sha"],
         category_results=tuple(results),
-        content_hash=payload["content_hash"],
     )
+    receipt = build_receipt(evidence)
+    if expected_repository is not None and receipt.repository != expected_repository:
+        raise EvidenceReceiptValidationError("receipt repository mismatch")
+    if expected_candidate_sha is not None and receipt.candidate_sha != expected_candidate_sha:
+        raise EvidenceReceiptValidationError("receipt candidate mismatch")
+    recorded = payload["content_hash"]
+    if (not isinstance(recorded, str) or not re.fullmatch(r"[0-9a-f]{64}", recorded)
+            or not hmac.compare_digest(recorded, receipt.content_hash)):
+        raise EvidenceReceiptValidationError("content_hash mismatch; receipt may have been tampered with")
+    return receipt
