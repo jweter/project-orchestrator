@@ -36,7 +36,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from .iron_god_crash_bootstrap import ORPHANED, BootstrapEntry, bootstrap_classify
+from .iron_god_crash_bootstrap import ORPHANED, QUARANTINED, BootstrapEntry, bootstrap_classify
 from .iron_god_state_reconstruction import (
     AMBIGUOUS,
     ReconstructedSliceState,
@@ -68,6 +68,10 @@ class RecoveryReconstructionReport:
         )
 
     @property
+    def has_quarantined_worktree(self) -> bool:
+        return any(entry.classification == QUARANTINED for entry in self.worktree_bootstrap)
+
+    @property
     def has_coverage(self) -> bool:
         """True only when at least one slice was reconstructed and at
         least one worktree was scanned. Checking nothing must never
@@ -86,6 +90,7 @@ class RecoveryReconstructionReport:
             self.has_coverage
             and not self.has_ambiguous_slice
             and not self.has_orphaned_worktree
+            and not self.has_quarantined_worktree
         )
 
 

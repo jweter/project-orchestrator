@@ -52,6 +52,7 @@ def audit_protected_work(
     mismatched pair silently.
     """
     results: list[ProtectedWorkAuditResult] = []
+    seen: set[str] = set()
     for entry, decision in pairs:
         if entry.artifact_id != decision.artifact_id:
             raise ArtifactIdMismatchError(
@@ -59,7 +60,11 @@ def audit_protected_work(
                 f"decision artifact_id {decision.artifact_id!r}"
             )
 
-        if not decision.eligible_for_reclamation:
+        if (not isinstance(entry.artifact_id, str) or not entry.artifact_id.strip()
+                or entry.artifact_id in seen):
+            raise ArtifactIdMismatchError("invalid or duplicate artifact identity")
+        seen.add(entry.artifact_id)
+        if decision.eligible_for_reclamation is False:
             results.append(
                 ProtectedWorkAuditResult(
                     artifact_id=entry.artifact_id,
@@ -70,7 +75,11 @@ def audit_protected_work(
             )
             continue
 
-        if entry.checkpoint_class in RECLAIMABLE_CHECKPOINT_CLASSES:
+        if (decision.eligible_for_reclamation is True
+                and type(entry.checkpoint_class) is int
+                and entry.checkpoint_class in RECLAIMABLE_CHECKPOINT_CLASSES
+                and entry.in_active_use is False
+                and entry.no_longer_relevant is True):
             results.append(
                 ProtectedWorkAuditResult(
                     artifact_id=entry.artifact_id,
@@ -78,7 +87,7 @@ def audit_protected_work(
                     safe_to_proceed=True,
                     reason=(
                         f"checkpoint class {entry.checkpoint_class} is "
-                        "independently confirmed reclaimable"
+                        "and positive inactivity/relevance evidence independently confirmed reclaimable"
                     ),
                 )
             )
@@ -90,9 +99,8 @@ def audit_protected_work(
                 status=CONFLICT,
                 safe_to_proceed=False,
                 reason=(
-                    f"decision claims eligibility but checkpoint class "
-                    f"{entry.checkpoint_class} is protected; refusing to trust "
-                    "the retention decision"
+                    "reclamation eligibility lacks valid independent identity, class, "
+                    "inactivity or irrelevance evidence; preserve artifact"
                 ),
             )
         )

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from project_orchestrator.iron_god_artifact_retention import (
@@ -25,6 +27,7 @@ def _pair(
         artifact_id=artifact_id,
         checkpoint_class=checkpoint_class,
         in_active_use=False,
+        no_longer_relevant=True,
     )
     decision = ArtifactRetentionDecision(
         artifact_id=decision_artifact_id or artifact_id,
@@ -80,3 +83,28 @@ def test_multiple_pairs_audited_independently():
 
 def test_empty_input_yields_empty_result():
     assert audit_protected_work(()) == ()
+
+
+@pytest.mark.parametrize("problem", [
+    {"in_active_use": True}, {"in_active_use": None},
+    {"no_longer_relevant": None}, {"no_longer_relevant": False},
+    {"no_longer_relevant": 1}, {"checkpoint_class": True},
+    {"checkpoint_class": 1.0},
+])
+def test_forged_eligible_decision_cannot_override_protected_work(problem):
+    entry, decision = _pair("art-1", 1, True)
+    (result,) = audit_protected_work(((replace(entry, **problem), decision),))
+    assert result.status == CONFLICT
+    assert result.safe_to_proceed is False
+
+
+def test_nonboolean_decision_cannot_authorize_reclamation():
+    entry, decision = _pair("art-1", 1, True)
+    (result,) = audit_protected_work(((entry, replace(decision, eligible_for_reclamation=1)),))
+    assert result.status == CONFLICT
+
+
+def test_duplicate_artifact_identity_cannot_authorize_batch():
+    pair = _pair("art-1", 1, True)
+    with pytest.raises(ArtifactIdMismatchError):
+        audit_protected_work((pair, pair))
