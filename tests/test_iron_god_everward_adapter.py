@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-import inspect
+import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -33,16 +34,53 @@ def test_deterministic_categories_are_not_human_debt():
     assert SUBJECTIVE_VISUAL_GAMEPLAY_EVALUATION not in deterministic
 
 
-def test_evaluate_raises_naming_repository():
-    adapter = EverwardAdapter()
-    with pytest.raises(NotImplementedError, match="repo-a"):
-        adapter.evaluate("repo-a", "a" * 40)
+
+REPO = "jweter/Project-Everward"
+SHA = "a" * 40
 
 
-def test_module_contains_no_subprocess_or_network_import():
-    import project_orchestrator.iron_god_everward_adapter as module
+def test_unconfigured_adapter_fails_without_inventing_evidence():
+    evidence = EverwardAdapter().evaluate(REPO, SHA)
+    assert evidence.overall_status == "FAIL"
+    assert {r.category for r in evidence.category_results if r.status == "HUMAN_DEBT"} == HUMAN_DEBT_CATEGORIES
 
-    source = inspect.getsource(module)
-    forbidden = ("subprocess", "socket", "requests", "httpx", "urllib")
-    for token in forbidden:
-        assert token not in source, f"module must not import/use {token!r}"
+
+@pytest.mark.parametrize("case", ["success", "wrong_head", "dirty", "bad_marker", "error", "dirty_after", "failed"])
+def test_native_launcher_only_proves_opening_smoke(tmp_path, monkeypatch, case):
+    launcher = tmp_path / "installed" / "launch.ps1"
+    launcher.parent.mkdir()
+    launcher.write_text("fixture")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        if args[0] == "git":
+            if "rev-parse" in args:
+                return SimpleNamespace(stdout="b"*40 if case == "wrong_head" else SHA)
+            dirty = case == "dirty" or (case == "dirty_after" and len(calls) > 3)
+            return SimpleNamespace(stdout="?? file" if dirty else "")
+        assert args[-3:] == ["-CandidateRepo", str(repo), "-Smoke"]
+        if case == "failed":
+            raise subprocess.CalledProcessError(2, args)
+        stdout = (
+            f"GENESIS LAUNCH TARGET: {SHA} res://earned_eye/awakening.tscn\n"
+            "CANDIDATE INSPECTION ONLY: no promotion or graphical launch.\n"
+            "OPENING_STARTUP_PASS scene=res://earned_eye/awakening.tscn\n"
+        )
+        return SimpleNamespace(stdout=stdout if case != "bad_marker" else "PASS",
+                               stderr="SCRIPT ERROR: fixture" if case == "error" else "")
+    monkeypatch.setattr(subprocess, "run", run)
+    evidence = EverwardAdapter(repo, launcher).evaluate(REPO, SHA)
+    assert evidence.overall_status == "FAIL"
+    proven = {r.category for r in evidence.category_results if r.status == "PASS"}
+    assert proven == ({"game_startup", "expected_map_load_state", "headless_checks_where_possible"}
+                      if case == "success" else set())
+
+
+def test_candidate_launcher_is_not_trusted(tmp_path, monkeypatch):
+    launcher = tmp_path / "launch.ps1"
+    launcher.write_text("fixture")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected execution"))
+    assert EverwardAdapter(tmp_path, launcher).evaluate(REPO, SHA).overall_status == "FAIL"
