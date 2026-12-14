@@ -33,15 +33,28 @@ RESOLVED_CANDIDATE_STATES = frozenset({"ACCEPTED", "REJECTED", "ABANDONED"})
 
 def _read_git_status(worktree_path: Path) -> str | None:
     """Return `git status --porcelain` output, or None if it could not be read."""
-    result = subprocess.run(
-        ["git", "-C", str(worktree_path), "status", "--porcelain"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
+    # Git can discover an enclosing repository when given an ordinary
+    # subdirectory. Require the actual checkout root before trusting status.
+    try:
+        root = subprocess.run(
+            ["git", "-C", str(worktree_path), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if root.returncode != 0 or Path(root.stdout.strip()).resolve() != worktree_path.resolve():
+            return None
+        result = subprocess.run(
+            ["git", "-C", str(worktree_path), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            return None
+        return result.stdout
+    except (OSError, ValueError, RuntimeError):
         return None
-    return result.stdout
 
 
 @dataclass(frozen=True)
