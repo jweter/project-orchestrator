@@ -22,16 +22,35 @@ roadmap.
 ## Phase 1 — Durable local state
 
 - [x] IG-010: isolated SQLite WAL / FULL durability foundation (candidate).
-- [ ] IG-011: forward-only schema migrations.
+- [x] IG-011: forward-only schema migrations; transactional ordered migration registry,
+  rollback and history validation. PR #983: 46 focused Windows tests passed,
+  CI 49189645206 and FULL preflight 49189661713 GREEN on
+  `8cf6a1570b87bb54f6e5c945525251f33db54516`; squash merged as
+  `00e7dff4b47c01566a6b75396c17fc9d03dbe570`. Production schema remains v1.
 - [x] IG-012: transactional append-only journal for milestone/publication state
   in the candidate foundation.
-- [ ] IG-013–016: leases, health, backup, compatibility exports and crash suite.
+- [x] IG-013: transactional lease manager; real process-loss tests at claim/release
+  transaction boundaries and stale lease fencing (7/7 focused). PR #984,
+  CI 49189885141 and FULL preflight 49189902990 GREEN at
+  `f68803603383ad910c3e80f9c4aab3874779a043`; merged
+  `664503b5035eff7fea0ef0f09a1a9a95a4cc83ff`.
+- [ ] IG-014–016: health, backup, compatibility exports.
 
 ## Phase 2 — Local Git authority
 
 - [x] IG-020–024: candidate immutable refs, milestone/recovery refs, accepted
   baseline compare-and-swap and owner-control veto; verified locally.
-- [ ] IG-025–026: worktree lifecycle and orphan scanning.
+- [x] IG-025: worktree lifecycle manager; protected-ref proof, native removal
+  safeguards and exact checkout identity (20/20 focused). PR #982,
+  CI 49189318357 and FULL preflight 49189333333 GREEN at
+  `92cd7ddbd7b89efd89d1c0951bbf06f01b53dcf1`; merged
+  `d21f66ffefe8247a7d2f6ef5ddd2c8a652c80bc6`.
+- [x] IG-026: orphan worktree scanning; concurrent registration and late owner
+  takeover fencing (10/10 focused). PR #981, CI 49188808620 and FULL preflight
+  49188886144 GREEN at `a1cc3a5b4392414589e52a83a13194e79d2710ca`;
+  merged `f1b37848d3cf4e5c6a3926dd01e02917ca483bbc`. Full preflight completed
+  after external merge; this is retrospective candidate verification, not
+  evidence that the mandatory merge order was honored.
 
 ## Phase 3 — Verification and integration
 
