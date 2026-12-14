@@ -6,6 +6,7 @@ from project_orchestrator.iron_god_repository_fairness import (
     FairnessPolicyError,
     RepositoryDemand,
     allocate_capacity_fairly,
+    select_fair_candidates,
 )
 
 
@@ -109,3 +110,33 @@ def test_duplicate_repository_raises():
 
 def test_empty_demands_yields_empty_result():
     assert allocate_capacity_fairly(5, ()) == ()
+
+@pytest.mark.parametrize("invalid", [True, 2.5, None, "2"])
+def test_invalid_slot_counts_are_not_capacity(invalid):
+    with pytest.raises(FairnessPolicyError):
+        allocate_capacity_fairly(invalid, ())
+
+
+def test_conflict_does_not_consume_repository_turn_or_global_slot():
+    candidates = [("a", "blocked"), ("a", "a1"), ("a", "a2"),
+                  ("b", "b1"), ("b", "b2"), ("c", "c1")]
+    selected = select_fair_candidates(
+        candidates, 4, repository_of=lambda item: item[0],
+        conflicts=lambda left, right: left[1] == "blocked" and right[1] == "held",
+        already_selected=(("x", "held"),),
+    )
+    assert selected == [("a", "a1"), ("b", "b1"), ("c", "c1"), ("a", "a2")]
+
+
+def test_cross_repo_conflict_is_skipped_and_capacity_flows_to_other_repos():
+    rows = [("a", "same"), ("b", "same"), ("b", "other"), ("c", "third")]
+    selected = select_fair_candidates(
+        rows, 3, repository_of=lambda row: row[0],
+        conflicts=lambda left, right: left[1] == right[1],
+    )
+    assert selected == [rows[0], rows[2], rows[3]]
+
+
+def test_fair_selector_respects_zero_limit():
+    assert select_fair_candidates([("a", "x")], 0,
+        repository_of=lambda row: row[0], conflicts=lambda left, right: False) == []

@@ -1,8 +1,9 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
-import json, os, re, time, uuid
+import json, math, os, re, time, uuid
 from contextlib import contextmanager
+from typing import TypeGuard
 
 # An HTTP client dying does not prove its server-side inference ended.
 # Retain this exact experimental lease until terminal evidence is established.
@@ -42,9 +43,23 @@ class RuntimeLease:
     acquired_at:float
     heartbeat_at:float
 
+def _valid_pid(pid):
+    return type(pid) is int and 0 < pid <= 0xFFFFFFFF
+
+
+def _valid_identity(value: object) -> TypeGuard[str]:
+    return (isinstance(value, str) and bool(value) and value == value.strip()
+            and not any(ord(char) < 32 for char in value))
+
+
+def _valid_timestamp(value):
+    return (type(value) in (int, float) and 0 <= value <= 1e12
+            and math.isfinite(value))
+
+
 def _proven_stale_owner(pid, expected, pid_alive, fingerprint):
     """A failed identity probe is UNKNOWN, never permission to reclaim capacity."""
-    if type(pid) is not int or pid <= 0:
+    if not _valid_pid(pid):
         return False
     try:
         alive = pid_alive(pid)
@@ -62,7 +77,10 @@ class RuntimeLeasePool:
     """Durable capacity authority for execution runtimes."""
     def __init__(self,capacities:dict[str,int],state_path:Path|None=None,
                  fingerprint=None,pid_alive=None):
-        if any(not k or v<1 for k,v in capacities.items()):
+        if not isinstance(capacities, dict) or any(
+            not _valid_identity(k) or type(v) is not int or v < 1
+            for k, v in capacities.items()
+        ):
             raise ValueError("runtime capacities must be positive")
         self._capacities=dict(capacities)
         self.state_path=state_path
@@ -150,7 +168,7 @@ class RuntimeLeasePool:
                 stale=False
                 try:
                     current=json.loads(lock.read_text(encoding="utf-8"))
-                    pid=int(current["pid"]); fp=current["fingerprint"]
+                    pid=current["pid"]; fp=current["fingerprint"]
                     stale=_proven_stale_owner(pid,fp,self._pid_alive,self._fingerprint)
                     # An aged same-PID lock may belong to another live thread.
                     # Elapsed time alone never proves the transaction ended.
@@ -233,24 +251,31 @@ class RuntimeLeasePool:
         try: raw=json.loads(self.state_path.read_text(encoding="utf-8"))
         except (OSError,json.JSONDecodeError,TypeError) as exc:
             raise RuntimeError("RUNTIME_LEASE_STATE_INVALID") from exc
-        if not isinstance(raw,dict) or raw.get("schema_version") not in {1,2}:
+        if (not isinstance(raw,dict) or type(raw.get("schema_version")) is not int
+                or raw["schema_version"] not in {1,2}):
             raise RuntimeError("RUNTIME_LEASE_STATE_INVALID")
         records=raw.get("leases")
         if not isinstance(records,list):
             raise RuntimeError("RUNTIME_LEASE_STATE_INVALID")
         loaded={}
+        tokens=set()
         for x in records:
             try:
-                lease=RuntimeLease(x["runtime_id"],x["worker_id"],int(x["owner_pid"]),
-                    x["owner_fingerprint"],x["lease_id"],float(x["acquired_at"]),
-                    float(x.get("heartbeat_at",x["acquired_at"])))
+                lease=RuntimeLease(x["runtime_id"],x["worker_id"],x["owner_pid"],
+                    x["owner_fingerprint"],x["lease_id"],x["acquired_at"],
+                    x.get("heartbeat_at",x["acquired_at"]))
             except (KeyError,TypeError,ValueError) as exc:
                 raise RuntimeError("RUNTIME_LEASE_STATE_INVALID") from exc
-            if (not lease.worker_id or not lease.lease_id or not lease.owner_fingerprint
-                    or lease.owner_pid<=0 or lease.runtime_id not in self._capacities
-                    or lease.worker_id in loaded):
+            if (not all(_valid_identity(value) for value in (
+                    lease.worker_id, lease.lease_id, lease.owner_fingerprint, lease.runtime_id))
+                    or not _valid_pid(lease.owner_pid)
+                    or not _valid_timestamp(lease.acquired_at)
+                    or not _valid_timestamp(lease.heartbeat_at)
+                    or lease.runtime_id not in self._capacities
+                    or lease.worker_id in loaded or lease.lease_id in tokens):
                 raise RuntimeError("RUNTIME_LEASE_STATE_INVALID")
             loaded[lease.worker_id]=lease
+            tokens.add(lease.lease_id)
         self._leases.update(loaded)
 
     @classmethod
@@ -278,10 +303,9 @@ class RuntimeLeasePool:
                     raise RuntimeError("RUNTIME_BENCHMARK_RECONCILIATION_REQUIRED")
                 if isinstance(record.get("worker_id"), str) and record["worker_id"].startswith(PACKET_CODING_PREFIX):
                     raise RuntimeError("RUNTIME_CODING_RECONCILIATION_REQUIRED")
-                try: pid=int(record.get("owner_pid",0))
-                except (TypeError,ValueError): pid=0
+                pid=record.get("owner_pid")
                 expected=record.get("owner_fingerprint")
-                if pid>0 and not _proven_stale_owner(pid,expected,pid_alive,fingerprint):
+                if not _valid_pid(pid) or not _proven_stale_owner(pid,expected,pid_alive,fingerprint):
                     raise RuntimeError("RUNTIME_LEASE_RECOVERY_LIVE_OWNER")
         quarantine=state_path.with_name(f"{state_path.name}.quarantine-{int(time.time())}-{uuid.uuid4().hex[:8]}")
         state_path.replace(quarantine)
@@ -329,6 +353,11 @@ class RuntimeLeasePool:
         return removed
 
     def acquire(self,runtime_id:str,worker_id:str,owner_pid:int|None=None)->RuntimeLease:
+        if not _valid_identity(worker_id) or not _valid_identity(runtime_id):
+            raise RuntimeError("RUNTIME_WORKER_IDENTITY_INVALID")
+        pid = os.getpid() if owner_pid is None else owner_pid
+        if not _valid_pid(pid):
+            raise RuntimeError("RUNTIME_OWNER_FINGERPRINT_UNAVAILABLE")
         with self._locked():
             if self.state_path:
                 self._reload()
@@ -342,12 +371,17 @@ class RuntimeLeasePool:
             _check_ollama_cohort(runtime_id, worker_id, self._leases.values())
             if self.running(runtime_id)>=self._capacities[runtime_id]:
                 raise RuntimeError(f"RUNTIME_SATURATED:{runtime_id}")
-            pid=owner_pid or os.getpid()
             fp=self._fingerprint(pid)
-            if not fp or self._pid_alive(pid) is not True: raise RuntimeError("RUNTIME_OWNER_FINGERPRINT_UNAVAILABLE")
+            if not _valid_identity(fp) or self._pid_alive(pid) is not True: raise RuntimeError("RUNTIME_OWNER_FINGERPRINT_UNAVAILABLE")
             now=time.time()
             lease=RuntimeLease(runtime_id,worker_id,pid,fp,uuid.uuid4().hex,now,now)
-            self._leases[worker_id]=lease; self._persist()
+            previous = self._leases.copy()
+            self._leases[worker_id]=lease
+            try:
+                self._persist()
+            except Exception:
+                self._leases = previous
+                raise
             return lease
 
     def acquire_worker(
@@ -360,8 +394,14 @@ class RuntimeLeasePool:
         generation are committed together; a rejected admission preserves
         the durable lease state. This grants capacity, not execution scope.
         """
-        if not worker_id or worker_id == BENCHMARK_WORKER_ID or ":resource:" in worker_id or runtime_id.startswith("resource:"):
+        if (not _valid_identity(worker_id) or not _valid_identity(runtime_id)
+                or worker_id == BENCHMARK_WORKER_ID or ":resource:" in worker_id
+                or runtime_id.startswith("resource:")):
             raise RuntimeError("RUNTIME_WORKER_IDENTITY_INVALID")
+        if not isinstance(resources, tuple) or any(
+            not _valid_identity(rid) for rid in resources
+        ):
+            raise RuntimeError("RUNTIME_RESOURCE_IDENTITY_INVALID")
         if len(set(resources)) != len(resources):
             raise RuntimeError("RUNTIME_RESOURCE_DUPLICATE")
         if any(not rid.startswith("resource:") for rid in resources):
@@ -384,8 +424,10 @@ class RuntimeLeasePool:
                 if sum(lease.runtime_id == rid for lease in live.values()) >= self._capacities[rid]:
                     raise RuntimeError(f"RUNTIME_SATURATED:{rid}")
             pid = os.getpid() if owner_pid is None else owner_pid
+            if not _valid_pid(pid):
+                raise RuntimeError("RUNTIME_OWNER_FINGERPRINT_UNAVAILABLE")
             fp = self._fingerprint(pid)
-            if not fp or self._pid_alive(pid) is not True:
+            if not _valid_identity(fp) or self._pid_alive(pid) is not True:
                 raise RuntimeError("RUNTIME_OWNER_FINGERPRINT_UNAVAILABLE")
             now = time.time()
             parent = RuntimeLease(runtime_id, worker_id, pid, fp, uuid.uuid4().hex, now, now)

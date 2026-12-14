@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Callable
 
 from .decision_learning import planning_hint
-from .iron_god_conflict_detector import shared_contracts_conflict
+from .iron_god_conflict_detector import mutation_scopes_conflict, shared_contracts_conflict
+from .iron_god_repository_fairness import select_fair_candidates
 from .portfolio_advancement import build_resilient_advancement_plan
 from .state_io import atomic_json
 from .fix_it_routing import candidate_blocker
@@ -55,25 +56,19 @@ def decision_learning_hint(state_root: Path, decision_class: str) -> dict:
 
 def slice_paths_conflict(left: dict, right: dict) -> bool:
     """Fail closed unless two slices prove disjoint mutation authority."""
-    a = left.get("allowed_paths")
-    b = right.get("allowed_paths")
-    if not isinstance(a, list) or not isinstance(b, list) or not a or not b:
-        return True
-
-    def norm(path: object) -> str:
-        return path.replace("\\", "/").strip("/").casefold() if isinstance(path, str) else ""
-
-    for x in map(norm, a):
-        for y in map(norm, b):
-            if not x or not y or x == y or x.startswith(y + "/") or y.startswith(x + "/"):
-                return True
-    return False
+    return mutation_scopes_conflict(left, right)
 
 
 def select_conflict_free_slices(slices: list[dict], limit: int | None = None) -> list[dict]:
+    if limit is not None:
+        if type(limit) is not int or limit < 0:
+            raise ValueError("limit must be a nonnegative integer")
+        if limit == 0:
+            return []
     selected: list[dict] = []
     for candidate in slices:
-        if any(slice_paths_conflict(candidate, owned) for owned in selected):
+        if any(slice_paths_conflict(candidate, owned)
+               or shared_contracts_conflict(candidate, owned) for owned in selected):
             continue
         selected.append(candidate)
         if limit is not None and len(selected) >= limit:
@@ -178,12 +173,14 @@ def planner_decision_id(product: str, repo: str, head: str, task: dict) -> str:
 
 
 def persist_planner_decision(
-    state_root: Path, product: str, candidates: list, selected: list
+    state_root: Path, product: str, candidates: list, selected: list,
+    *, priorities: list[tuple[float, int, str]] | None = None,
 ) -> None:
     rows = []
     selected_ids = {(repo, task.get("slice_id")) for repo, _, task in selected}
-    for repo, head, task in candidates:
-        priority = task_outcome_priority(state_root, task)
+    if priorities is None:
+        priorities = [task_outcome_priority(state_root, task) for _, _, task in candidates]
+    for (repo, head, task), priority in zip(candidates, priorities, strict=True):
         rows.append({
             "decision_id": planner_decision_id(product, repo, head, task),
             "repository": repo,
@@ -390,44 +387,39 @@ def ready_task_batch(
     )
     history = _repository_claim_history(state_root)
     never_served = datetime.min.replace(tzinfo=UTC)
-    candidates.sort(
-        key=lambda item: (
-            task_outcome_priority(state_root, item[2]),
-            history.get(item[0], never_served),
-            item[0],
-            item[2].get("slice_id", ""),
-        )
-    )
+    # Freeze learned priorities once per planning pass. Re-reading mutable
+    # history during groupby can split an equal-priority band and defeat
+    # repository fairness (as well as repeating expensive ledger reads).
+    ranked = [(task_outcome_priority(state_root, item[2]), item) for item in candidates]
+    ranked.sort(key=lambda row: (
+        row[0], history.get(row[1][0], never_served), row[1][0],
+        row[1][2].get("slice_id", ""),
+    ))
+    candidates = [item for _, item in ranked]
+    priorities = [priority for priority, _ in ranked]
     selected: list[tuple[str, str, dict]] = []
     if limit <= 0:
-        persist_planner_decision(state_root, product, candidates, selected)
+        persist_planner_decision(state_root, product, candidates, selected, priorities=priorities)
         return selected
-    # Keep learned priority primary; within one priority band, allocate one
-    # conflict-free slice per repository per round before assigning seconds.
+
     from itertools import groupby
 
-    for _, group in groupby(candidates, key=lambda item: task_outcome_priority(state_root, item[2])):
-        pending = list(group)
-        while pending and len(selected) < limit:
-            served: set[str] = set()
-            deferred: list[tuple[str, str, dict]] = []
-            for candidate in pending:
-                repo, head, task = candidate
-                if any(shared_contracts_conflict(task, other) or
-                       (repo == r and slice_paths_conflict(task, other))
-                       for r, _, other in selected):
-                    continue
-                if repo in served:
-                    deferred.append(candidate)
-                    continue
-                selected.append(candidate)
-                served.add(repo)
-                if len(selected) >= limit:
-                    break
-            pending = deferred
+    def conflicts(left, right):
+        repo, _, task = left
+        other_repo, _, other = right
+        return shared_contracts_conflict(task, other) or (
+            repo == other_repo and slice_paths_conflict(task, other)
+        )
+
+    for _, group in groupby(ranked, key=lambda row: row[0]):
+        selected.extend(select_fair_candidates(
+            [item for _, item in group], limit - len(selected),
+            repository_of=lambda item: item[0], conflicts=conflicts,
+            already_selected=tuple(selected),
+        ))
         if len(selected) >= limit:
             break
-    persist_planner_decision(state_root, product, candidates, selected)
+    persist_planner_decision(state_root, product, candidates, selected, priorities=priorities)
     return selected
 
 

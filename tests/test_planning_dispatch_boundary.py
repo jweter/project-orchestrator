@@ -37,7 +37,7 @@ def test_product_repository_mapping_has_single_owner():
 
 
 
-def _repository_batch(tmp_path, grants, limit, monkeypatch, blocked=()):
+def _repository_batch(tmp_path, grants, limit, monkeypatch, blocked=(), priority=None):
     import json
 
     repos = ["jweter/knowledge-engine-" + name for name in ("ai", "core", "web")]
@@ -55,7 +55,7 @@ def _repository_batch(tmp_path, grants, limit, monkeypatch, blocked=()):
             for n in (1, 2, 3)
         ]}
 
-    monkeypatch.setattr(planning, "task_outcome_priority", lambda state, task: (0.0, 0, "code"))
+    monkeypatch.setattr(planning, "task_outcome_priority", priority or (lambda state, task: (0.0, 0, "code")))
     return planning.ready_task_batch(
         tmp_path, activation, "knowledge-engine", limit, derive_slices_fn=derive,
         conflict_check_fn=lambda state, repo, task: {"grant_id": "held"} if repo in blocked else None,
@@ -80,3 +80,22 @@ def test_parallel_batch_skips_owned_repository_without_wasting_capacity(tmp_path
     selected = _repository_batch(tmp_path, {}, 4, monkeypatch, blocked=(core,))
     assert [r for r, _, _ in selected] == [ai, web, ai, web]
     assert _repository_batch(tmp_path, {}, 0, monkeypatch) == []
+
+def test_parallel_batch_snapshots_priority_once_per_candidate(tmp_path, monkeypatch):
+    calls = {}
+
+    def priority(state, task):
+        key = (task["repository"], task["slice_id"])
+        calls[key] = calls.get(key, 0) + 1
+        # Simulate evidence changing after the initial observation.
+        return (0.0 if calls[key] == 1 else 10.0, 0, "code")
+
+    selected = _repository_batch(tmp_path, {}, 4, monkeypatch, priority=priority)
+    ai, core, web = ["jweter/knowledge-engine-" + name for name in ("ai", "core", "web")]
+    assert [r for r, _, _ in selected] == [ai, core, web, ai]
+    assert len(calls) == 9
+    assert all(count == 1 for count in calls.values())
+    import json
+    report = json.loads((tmp_path / "planner-decisions" / "knowledge-engine.json").read_text())
+    assert {row["priority_score"] for row in report["candidates"]} == {0.0}
+    assert report["selected_count"] == 4
