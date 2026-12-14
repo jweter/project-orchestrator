@@ -298,12 +298,23 @@ def _classify_capable(lane_root: Path, worktree: Path) -> dict[str, Any]:
     return row
 
 
+class CleanupEvidenceError(RuntimeError):
+    """A required Git observation failed; the checkout must remain intact."""
+
+
+def _required_git(cwd: Path, *args: str) -> str:
+    result = _git(cwd, *args)
+    if result.returncode != 0:
+        raise CleanupEvidenceError(args[0])
+    return result.stdout
+
+
 def _evidence(worktree: Path, row: dict[str, Any], clone: Path) -> dict[str, Any]:
     # Lossless: UTF-8 text verbatim, anything else as base64 bytes. A file that
     # cannot be read is listed in "unreadable" and remove_one keeps the worktree.
     untracked: dict[str, Any] = {}
     unreadable: list[str] = []
-    listed = _git(worktree, "ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0")
+    listed = _required_git(worktree, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
     for name in filter(None, listed):
         try:
             data = (worktree / name).read_bytes()
@@ -316,11 +327,11 @@ def _evidence(worktree: Path, row: dict[str, Any], clone: Path) -> dict[str, Any
             untracked[name] = {"base64": base64.b64encode(data).decode("ascii"), "bytes": len(data)}
     branch_ref = _git(clone, "rev-parse", "--verify", "-q", f"refs/heads/{row['branch']}").stdout.strip()
     return {**row, "branch_ref_sha": branch_ref or None,
-            "status": _git(worktree, "status", "--porcelain").stdout,
+            "status": _required_git(worktree, "status", "--porcelain"),
             # --binary: a plain diff records only "Binary files differ" for binary changes.
-            "diff_against_head": _git(worktree, "diff", "--binary", "HEAD").stdout,
+            "diff_against_head": _required_git(worktree, "diff", "--binary", "HEAD"),
             "unreadable": unreadable,
-            "commits": _git(worktree, "log", "--format=%H %s", f"{row['base_sha']}..HEAD").stdout,
+            "commits": _required_git(worktree, "log", "--format=%H %s", f"{row['base_sha']}..HEAD"),
             "untracked": untracked}
 
 
@@ -336,11 +347,17 @@ def remove_one(state_root: Path, row: dict[str, Any]) -> dict[str, Any]:
     if row.get("class") == "ORPHAN_SHELL":
         return remove_orphan_shell(state_root, row)
     worktree = Path(row["path"])
-    common = _git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
-    if not common:
-        return {**row, "result": "KEPT_NOT_A_GIT_WORKTREE"}
-    clone = Path(common).parent
-    evidence = _evidence(worktree, row, clone)
+    try:
+        common = _required_git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+        top = _required_git(worktree, "rev-parse", "--show-toplevel").strip()
+        if not common or not top or Path(top).resolve() != worktree.resolve():
+            return {**row, "result": "KEPT_NOT_A_GIT_WORKTREE"}
+        clone = Path(common).parent
+        if _required_git(worktree, "rev-parse", "HEAD").strip() != row["head_sha"]:
+            return {**row, "result": "KEPT_HEAD_CHANGED"}
+        evidence = _evidence(worktree, row, clone)
+    except (CleanupEvidenceError, OSError, ValueError):
+        return {**row, "result": "KEPT_GIT_EVIDENCE_UNAVAILABLE"}
     if evidence["unreadable"]:
         return {**row, "result": "KEPT_UNREADABLE_UNTRACKED_FILE", "unreadable": evidence["unreadable"]}
     if row["commits_ahead"] and evidence["branch_ref_sha"] != row["head_sha"]:
@@ -354,7 +371,22 @@ def remove_one(state_root: Path, row: dict[str, Any]) -> dict[str, Any]:
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
     if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
         return {**row, "result": "KEPT_ARCHIVE_VERIFICATION_FAILED"}
-    removed = _git(clone, "worktree", "remove", "--force", str(worktree))
+    # Archive success alone does not prove the worktree still matches the
+    # saved bytes. Re-read all required evidence and classification before
+    # using the existing archived-dirty removal path.
+    try:
+        current = classify(Path(state_root) / "iron-god-products", worktree)
+        if current != row:
+            return {**row, "result": "KEPT_WORKTREE_STATE_CHANGED", "archive": str(archive)}
+        if _evidence(worktree, current, clone) != evidence:
+            return {**row, "result": "KEPT_WORKTREE_EVIDENCE_CHANGED", "archive": str(archive)}
+    except (CleanupEvidenceError, OSError, ValueError):
+        return {**row, "result": "KEPT_GIT_EVIDENCE_UNAVAILABLE", "archive": str(archive)}
+    # Clean checkouts retain Git's own final dirty-worktree protection.
+    # The existing archived-dirty path relies on the caller's exclusive
+    # ownership guarantee; it is not safe against arbitrary external writes.
+    args = ("worktree", "remove", "--force") if evidence["status"].strip() else ("worktree", "remove")
+    removed = _git(clone, *args, str(worktree))
     if removed.returncode != 0 or worktree.exists():
         return {**row, "result": "KEPT_REMOVE_FAILED", "detail": (removed.stderr or "")[-300:]}
     if row["branch"] and row["commits_ahead"]:
