@@ -69,8 +69,8 @@ def schedule_conflict_aware(
     REJECTED_CAPACITY, never attributed a conflict it doesn't have
     against a winner.
     """
-    if available_slots < 0:
-        raise SchedulingError("available_slots must be >= 0")
+    if type(available_slots) is not int or available_slots < 0:
+        raise SchedulingError("available_slots must be a nonnegative integer")
 
     seen_ids: set[str] = set()
     for item in footprints:

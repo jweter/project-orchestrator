@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Callable
 
 from .decision_learning import planning_hint
-from .iron_god_conflict_detector import shared_contracts_conflict
+from .iron_god_conflict_detector import mutation_scopes_conflict, shared_contracts_conflict
 from .iron_god_repository_fairness import select_fair_candidates
 from .portfolio_advancement import build_resilient_advancement_plan
 from .state_io import atomic_json
@@ -56,25 +56,19 @@ def decision_learning_hint(state_root: Path, decision_class: str) -> dict:
 
 def slice_paths_conflict(left: dict, right: dict) -> bool:
     """Fail closed unless two slices prove disjoint mutation authority."""
-    a = left.get("allowed_paths")
-    b = right.get("allowed_paths")
-    if not isinstance(a, list) or not isinstance(b, list) or not a or not b:
-        return True
-
-    def norm(path: object) -> str:
-        return path.replace("\\", "/").strip("/").casefold() if isinstance(path, str) else ""
-
-    for x in map(norm, a):
-        for y in map(norm, b):
-            if not x or not y or x == y or x.startswith(y + "/") or y.startswith(x + "/"):
-                return True
-    return False
+    return mutation_scopes_conflict(left, right)
 
 
 def select_conflict_free_slices(slices: list[dict], limit: int | None = None) -> list[dict]:
+    if limit is not None:
+        if type(limit) is not int or limit < 0:
+            raise ValueError("limit must be a nonnegative integer")
+        if limit == 0:
+            return []
     selected: list[dict] = []
     for candidate in slices:
-        if any(slice_paths_conflict(candidate, owned) for owned in selected):
+        if any(slice_paths_conflict(candidate, owned)
+               or shared_contracts_conflict(candidate, owned) for owned in selected):
             continue
         selected.append(candidate)
         if limit is not None and len(selected) >= limit:

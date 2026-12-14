@@ -145,3 +145,45 @@ def test_eligible_remaining_selected_carried_through_with_roadmap():
     assert result.remaining == ("cap-a", "cap-b")
     assert result.selected == "cap-a"
     assert len(result.nodes) == 2
+
+
+@pytest.mark.parametrize("problem", [
+    {"id": []}, {"id": {}}, {"state": []}, {"state": {}},
+    {"capability": None}, {"capability": {}},
+    {"completion_evidence": [None]}, {"completion_evidence": ["valid", 1]},
+    {"depends_on": [[]]}, {"depends_on": ["cap-b", "cap-b"]},
+])
+def test_malformed_graph_requires_direction(problem):
+    a = {"id": "cap-a", "capability": "a", "state": "PLANNED",
+         "completion_evidence": ["proof"], "depends_on": []}
+    b = {**a, "id": "cap-b"}
+    with pytest.raises(CapabilityGraphInvalidError):
+        parse_capability_graph({"capabilities": [{**a, **problem}, b],
+                                "roadmap": ["cap-a", "cap-b"]})
+
+
+@pytest.mark.parametrize("payload", [None, [], 1, "invalid"])
+def test_invalid_top_level_requires_direction(payload):
+    with pytest.raises(CapabilityGraphInvalidError):
+        parse_capability_graph(payload)
+
+
+def test_long_dependency_chain_parses_without_recursion_failure():
+    count = 1500
+    caps = [{"id": f"cap-{i}", "capability": f"work {i}", "state": "PLANNED",
+             "completion_evidence": ["test"],
+             "depends_on": [f"cap-{i-1}"] if i else []}
+            for i in reversed(range(count))]
+    result = parse_capability_graph({"capabilities": caps,
+                                     "roadmap": [f"cap-{i}" for i in range(count)]})
+    assert result.eligible == ("cap-0",)
+    assert result.selected == "cap-0"
+    assert len(result.nodes) == count
+
+
+def test_malformed_roadmap_never_authorizes_work():
+    payload = {"capabilities": [
+        {"id": "cap-a", "capability": "a", "state": "PLANNED",
+         "completion_evidence": ["proof"]}], "roadmap": [{}]}
+    with pytest.raises(CapabilityGraphInvalidError):
+        parse_capability_graph(payload)

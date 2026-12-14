@@ -10,12 +10,15 @@ import json
 import re
 import sqlite3
 from contextlib import closing
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .iron_god_retry_policy import retry_eligibility
 
-SCHEMA_VERSION = 2
+from .iron_god_publication_job import PublicationJob, PublicationJobError, validate_publication_job
+
+SCHEMA_VERSION = 3
 ACTIVE_PUBLICATIONS = frozenset({"PUSHING", "PR_OPEN", "CI_PENDING", "REVIEW_PENDING", "MERGE_READY"})
 TRANSITIONS = {
     "READY": frozenset({"PUSHING", "DEFERRED"}),
@@ -66,7 +69,7 @@ class LocalFirstState:
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 version = db.execute("PRAGMA user_version").fetchone()[0]
-                if version not in (0, 1, SCHEMA_VERSION):
+                if version not in (0, 1, 2, SCHEMA_VERSION):
                     raise LocalStateError("UNSUPPORTED_SCHEMA_VERSION")
                 if version == 0:
                     db.execute("""
@@ -125,6 +128,15 @@ class LocalFirstState:
                         ON acceptance_intents(repository) WHERE state='PREPARED'
                     """)
                     db.execute("PRAGMA user_version = 2")
+                if version in (0, 1, 2):
+                    db.execute("""
+                        CREATE TABLE publication_contracts (
+                            milestone_id TEXT PRIMARY KEY REFERENCES publications(milestone_id),
+                            publication_id TEXT NOT NULL UNIQUE,
+                            contract_json TEXT NOT NULL
+                        )
+                    """)
+                    db.execute("PRAGMA user_version = 3")
             result = db.execute("PRAGMA integrity_check").fetchone()[0]
             if result != "ok":
                 raise LocalStateError("DATABASE_INTEGRITY_FAILED")
@@ -345,6 +357,116 @@ class LocalFirstState:
                     "WHERE milestone_id=? AND state='PREPARED'", (now, milestone_id),
                 )
                 return True
+
+    @staticmethod
+    def _contract_payload(job: PublicationJob) -> str:
+        try:
+            payload = asdict(job)
+            validated = validate_publication_job(payload)
+            if (validated != job or job.current_state != "READY_TO_PUBLISH"
+                    or job.retry_history or job.last_error is not None
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", job.publication_id)
+                    or job.publication_branch != "iron-god/publication/" + job.publication_id
+                    or any(value == "0" * 40 for value in (
+                        job.accepted_sha, job.parent_accepted_sha, job.github_base_sha))
+                    or job.accepted_sha == job.github_base_sha):
+                raise LocalStateError("INVALID_PUBLICATION_CONTRACT")
+            return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError, PublicationJobError) as exc:
+            raise LocalStateError("INVALID_PUBLICATION_CONTRACT") from exc
+
+    @staticmethod
+    def _check_contract_identity(db: sqlite3.Connection, job: PublicationJob) -> str:
+        row = db.execute(
+            "SELECT m.repository,m.accepted_sha,m.verification_sha256,m.product_reality,"
+            "p.repository AS publication_repo,p.state FROM milestones m JOIN publications p "
+            "USING(milestone_id) WHERE m.milestone_id=?", (job.milestone_id,),
+        ).fetchone()
+        if (row is None or row["repository"] != job.repository
+                or row["publication_repo"] != job.repository
+                or row["accepted_sha"] != job.accepted_sha
+                or row["verification_sha256"] != job.verification_receipt_ref
+                or (row["product_reality"] == "NOT_REQUIRED") !=
+                   (job.product_reality_receipt_ref is None)):
+            raise LocalStateError("PUBLICATION_CONTRACT_IDENTITY_CONFLICT")
+        intent = db.execute("SELECT accepted_base_sha,state FROM acceptance_intents "
+                            "WHERE milestone_id=?", (job.milestone_id,)).fetchone()
+        if intent is not None:
+            if intent["state"] != "COMMITTED" or intent["accepted_base_sha"] != job.parent_accepted_sha:
+                raise LocalStateError("PUBLICATION_CONTRACT_PARENT_CONFLICT")
+        elif job.parent_accepted_sha is not None:
+            raise LocalStateError("PUBLICATION_CONTRACT_PARENT_UNVERIFIED")
+        return row["state"]
+
+    def bind_publication_contract(self, job: PublicationJob) -> bool:
+        """Persist immutable caller-verified metadata on an existing queued milestone.
+
+        The legacy acceptance record provides no remote base or policy proof.
+        Do not synthesize those values on migration. This method does not verify
+        Git, receipt contents, or authority and grants no permission to publish.
+        """
+        payload = self._contract_payload(job)
+        with closing(self._connect()) as db:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                state = self._check_contract_identity(db, job)
+                existing = db.execute("SELECT contract_json FROM publication_contracts "
+                                      "WHERE milestone_id=?", (job.milestone_id,)).fetchone()
+                if existing is not None:
+                    if existing["contract_json"] != payload:
+                        raise LocalStateError("PUBLICATION_CONTRACT_IDENTITY_CONFLICT")
+                    return False
+                if state != "READY":
+                    raise LocalStateError("PUBLICATION_CONTRACT_NOT_READY")
+                if db.execute("SELECT 1 FROM publication_contracts WHERE publication_id=?",
+                              (job.publication_id,)).fetchone():
+                    raise LocalStateError("DUPLICATE_PUBLICATION_ID")
+                db.execute("INSERT INTO publication_contracts VALUES (?,?,?)",
+                           (job.milestone_id, job.publication_id, payload))
+                db.execute("INSERT INTO journal(milestone_id,event_type,detail,occurred_at) "
+                           "VALUES (?,?,?,?)", (job.milestone_id, "PUBLICATION_CONTRACT_BOUND",
+                                               job.publication_id, _utc()))
+                return True
+
+    def publication_job(self, milestone_id: str) -> PublicationJob:
+        """Project the bound contract and durable state in one read transaction.
+
+        Retry history includes recorded transport failures only. No metadata is
+        inferred for legacy unbound jobs; callers must reconcile them explicitly.
+        """
+        with closing(self._connect()) as db:
+            db.execute("BEGIN")
+            row = db.execute("SELECT * FROM publication_contracts WHERE milestone_id=?",
+                             (milestone_id,)).fetchone()
+            if row is None:
+                raise LocalStateError("PUBLICATION_CONTRACT_UNBOUND")
+            try:
+                payload = json.loads(row["contract_json"])
+                bound = validate_publication_job(payload)
+                if (self._contract_payload(bound) != row["contract_json"]
+                        or bound.milestone_id != milestone_id
+                        or bound.publication_id != row["publication_id"]):
+                    raise LocalStateError("PUBLICATION_CONTRACT_CORRUPT")
+                state = self._check_contract_identity(db, bound)
+                payload["current_state"] = {"READY": "READY_TO_PUBLISH",
+                                            "DEFERRED": "PUBLICATION_DEFERRED"}.get(state, state)
+                payload["last_error"] = db.execute(
+                    "SELECT last_error FROM publications WHERE milestone_id=?", (milestone_id,)
+                ).fetchone()[0]
+                payload["retry_history"] = []
+                for number, failure in enumerate(db.execute(
+                    "SELECT detail,occurred_at FROM journal WHERE milestone_id=? "
+                    "AND event_type='PUBLICATION_TRANSPORT_FAILED' ORDER BY event_id",
+                    (milestone_id,),
+                ), 1):
+                    stamp = datetime.fromisoformat(failure["occurred_at"])
+                    if stamp.tzinfo is None:
+                        raise LocalStateError("PUBLICATION_RETRY_EVIDENCE_INVALID")
+                    payload["retry_history"].append(dict(attempt_number=number,
+                        occurred_at=stamp.timestamp(), error=failure["detail"]))
+                return validate_publication_job(payload)
+            except (ValueError, TypeError, KeyError, OverflowError, OSError, PublicationJobError) as exc:
+                raise LocalStateError("PUBLICATION_CONTRACT_UNVERIFIED") from exc
 
     def defer_transport_failure(self, *, milestone_id: str, detail: str) -> None:
         """Record a confirmed pre-PR transport failure and defer atomically.

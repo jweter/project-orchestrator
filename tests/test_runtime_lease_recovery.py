@@ -42,3 +42,15 @@ def test_invalid_state_with_unknown_owner_is_preserved(tmp_path,alive,actual):
             fingerprint=lambda p:actual if p==77 else f"p:{p}",
             pid_alive=lambda p:alive if p==77 else True)
     assert state.read_bytes()==before
+
+@pytest.mark.parametrize("pid", [True, 7.5, "7", None, 0])
+def test_invalid_owner_identity_is_not_proof_of_death(tmp_path, pid):
+    state = tmp_path / "leases.json"
+    row = {"runtime_id":"unknown","worker_id":"w","owner_pid":pid,
+           "owner_fingerprint":"p:7","lease_id":"l","acquired_at":1,"heartbeat_at":1}
+    state.write_text(json.dumps({"schema_version":2,"leases":[row]}))
+    before = state.read_bytes()
+    with pytest.raises(RuntimeError,match="RUNTIME_LEASE_RECOVERY_LIVE_OWNER"):
+        RuntimeLeasePool.recover_invalid_state(CAP,state,
+            fingerprint=lambda p:f"p:{p}",pid_alive=lambda p:False)
+    assert state.read_bytes() == before
