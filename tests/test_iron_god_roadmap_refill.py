@@ -1566,3 +1566,8 @@ def test_local_dependency_evidence_requested_cannot_be_silently_skipped(tmp_path
     # No evidence parameters retains the existing graph-only path.
     legacy = refill.derive(PORTFOLIO[0], head, payload, SOURCE, items=[], state={})
     assert len(legacy["requests"]) == 1
+
+def test_invalid_slicespec_baseline_never_creates_request():
+    result = refill.derive(PORTFOLIO[0], "0" * 40, graph(PORTFOLIO[0]), SOURCE, items=[], state={})
+    assert result["requests"] == []
+    assert result["direction_required"]

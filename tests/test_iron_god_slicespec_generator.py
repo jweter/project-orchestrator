@@ -104,3 +104,52 @@ def test_capability_id_mismatch_raises():
 def test_empty_or_whitespace_slice_id_raises(slice_id):
     with pytest.raises(SliceSpecGenerationError):
         generate_slice_spec(slice_id, _decomposition(), _ambiguity(), _inputs())
+
+@pytest.mark.parametrize("overrides", [
+    {"exact_baseline_sha": "short"}, {"exact_baseline_sha": "0" * 40},
+    {"exact_baseline_sha": None}, {"repository": " "},
+    {"allowed_paths": ()}, {"allowed_paths": ("../src.py",)},
+    {"allowed_paths": ("/src.py",)}, {"allowed_paths": ("C:/src.py",)},
+    {"allowed_paths": ("src//a.py",)}, {"allowed_paths": ("src//",)}, {"allowed_paths": ("/",)}, {"allowed_paths": ("src/../",)}, {"allowed_paths": ("src/./a.py",)},
+    {"allowed_paths": ("src/thing.py", "src/thing.py")},
+    {"allowed_paths": ["src/thing.py"]},
+    {"forbidden_paths": ("src/thing.py",)},
+    {"estimated_conflict_scope": ()}, {"runner_requirements": ("",)},
+    {"runtime_requirements": "python"}, {"resource_requirements": (None,)},
+    {"product_reality_requirements": ("",)}, {"expected_artifacts": (False,)},
+    {"risk_class": ""}, {"verification_policy": None},
+])
+def test_invalid_inputs_never_generate_authority(overrides):
+    with pytest.raises(SliceSpecGenerationError):
+        generate_slice_spec("SLICE-1", _decomposition(), _ambiguity(), _inputs(**overrides))
+
+
+@pytest.mark.parametrize("overrides", [
+    {"next_increment": None}, {"next_increment": " "},
+    {"completion_evidence": ()}, {"completion_evidence": (None,)},
+    {"depends_on": ("cap-a",)}, {"depends_on": ("cap-dep", "cap-dep")},
+])
+def test_malformed_decomposition_refused(overrides):
+    with pytest.raises(SliceSpecGenerationError):
+        generate_slice_spec("SLICE-1", _decomposition(**overrides), _ambiguity(), _inputs())
+
+
+def test_clear_status_with_unresolved_evidence_refused():
+    with pytest.raises(SliceSpecGenerationError):
+        generate_slice_spec("SLICE-1", _decomposition(),
+                            _ambiguity(unresolved_dependencies=("cap-dep",)), _inputs())
+
+
+def test_repo_relative_globs_remain_valid():
+    spec = generate_slice_spec("SLICE-1", _decomposition(), _ambiguity(),
+        _inputs(allowed_paths=("src/**", "tests/**"), forbidden_paths=("src/private/**",),
+                estimated_conflict_scope=("src/**", "tests/**")))
+    assert spec.allowed_paths == ("src/**", "tests/**")
+
+
+def test_terminal_directory_scope_is_preserved():
+    spec = generate_slice_spec(
+        'SLICE-1', _decomposition(), _ambiguity(),
+        _inputs(forbidden_paths=('telemetry/', 'workspaces/')),
+    )
+    assert spec.forbidden_paths == ('telemetry/', 'workspaces/')
