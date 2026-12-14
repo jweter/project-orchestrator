@@ -167,3 +167,92 @@ def test_duplicate_publication_identity_refused():
     queued = _job("PUB-002", "demo-repo", "READY_TO_PUBLISH")
     with pytest.raises(PostMergeSyncError, match="DUPLICATE_PUBLICATION_IDENTITY"):
         _sync(merged, (queued, queued))
+
+class ReleaseAPI:
+    def __init__(self):
+        self.repo = "jweter/project-orchestrator"
+        self.parent = BASE_SHA
+        self.head = LOCAL_ACCEPTED_SHA
+        self.tree = TREE_SHA
+        self.tip = REMOTE_MERGE_SHA
+        self.merged = True
+        self.repo_id = 42
+        self.head_id = 42
+        self.reads = 0
+        self.change = False
+
+    def __call__(self, args):
+        assert args[:3] == ["api", "--method", "GET"]
+        endpoint = args[-1]
+        root = f"repos/{self.repo}"
+        if endpoint == root:
+            return {"full_name": self.repo, "id": self.repo_id, "default_branch": "main"}
+        if endpoint == f"{root}/pulls/12":
+            self.reads += 1
+            return {"number": 12, "merged": self.merged, "state": "closed", "draft": False,
+                    "merge_commit_sha": REMOTE_MERGE_SHA,
+                    "head": {"repo": {"id": self.head_id}, "ref": "iron-god/publication/PUB-001",
+                             "sha": self.head},
+                    "base": {"repo": {"id": self.repo_id}, "ref": "main"}}
+        if endpoint == f"{root}/commits/{REMOTE_MERGE_SHA}":
+            return {"sha": REMOTE_MERGE_SHA, "parents": [{"sha": self.parent}],
+                    "commit": {"tree": {"sha": self.tree}}}
+        if endpoint == f"{root}/git/ref/heads/main":
+            return {"ref": "refs/heads/main", "object": {"type": "commit",
+                    "sha": NEXT_SHA if self.change and self.reads > 1 else self.tip}}
+        raise AssertionError(endpoint)
+
+
+@pytest.fixture
+def release_observer(tmp_path, monkeypatch):
+    from project_orchestrator import iron_god_post_merge_sync as module
+
+    api = ReleaseAPI()
+    clone = tmp_path
+    pin = [LOCAL_ACCEPTED_SHA]
+
+    def git(path, *args):
+        assert path == clone
+        if args == ("rev-parse", "--show-toplevel"):
+            return str(clone)
+        if args == ("remote", "get-url", "--all", "origin"):
+            return f"https://github.com/{api.repo}.git"
+        if args == ("rev-parse", "--verify", "refs/iron-god/milestone/M-PUB-001"):
+            return pin[0]
+        if args == ("cat-file", "-t", LOCAL_ACCEPTED_SHA):
+            return "commit"
+        if args == ("rev-parse", LOCAL_ACCEPTED_SHA + "^{tree}"):
+            return TREE_SHA
+        raise AssertionError(args)
+
+    monkeypatch.setattr(module, "_git_read", git)
+    return module.ReleaseSyncObserver(api), clone, api, pin
+
+
+def test_release_observation_reconciles_successors_without_mutation(release_observer):
+    observer, clone, api, _ = release_observer
+    job = _job("PUB-001", api.repo, "MERGED")
+    queued = _job("PUB-002", api.repo, "READY_TO_PUBLISH")
+    result = observer.observe(clone, job, 12, (queued,))
+    assert result.new_released_sha == REMOTE_MERGE_SHA
+    assert result.rebased_queued_jobs == ()
+    assert result.reconciliation_required_ids == ("PUB-002",)
+    assert api.reads == 2
+
+
+@pytest.mark.parametrize("field,value", [
+    ("parent", NEXT_SHA), ("head", NEXT_SHA), ("tree", NEXT_SHA),
+    ("tip", NEXT_SHA), ("merged", False), ("head_id", 99), ("change", True),
+])
+def test_release_observation_rejects_wrong_or_changing_identity(release_observer, field, value):
+    observer, clone, api, _ = release_observer
+    setattr(api, field, value)
+    with pytest.raises(PostMergeSyncError):
+        observer.observe(clone, _job("PUB-001", api.repo, "MERGED"), 12, ())
+
+
+def test_release_observation_rejects_unpinned_local_candidate(release_observer):
+    observer, clone, api, pin = release_observer
+    pin[0] = NEXT_SHA
+    with pytest.raises(PostMergeSyncError, match="LOCAL_MILESTONE_UNVERIFIED"):
+        observer.observe(clone, _job("PUB-001", api.repo, "MERGED"), 12, ())

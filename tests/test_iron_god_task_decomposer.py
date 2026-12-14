@@ -1743,3 +1743,44 @@ def test_a_replay_vetoed_plan_reports_zero_ready_and_keeps_its_plan_active(tmp_p
     assert all(n["wait_reason"] == "REPLAY_VETO" and not n["ready"] for n in projection["nodes"])
     assert _assert_parity(lane, [], {}) == set()
     assert td.active_parent_ids(lane) == {PARENT["id"]}  # reported, never reset or blocked
+
+
+@pytest.mark.parametrize("residual", [None, "wire integration", {}, False, [None], [" "]])
+def test_salvage_never_drops_malformed_residual(residual):
+    raw = mutated(lambda p: p.update(residual=residual))
+    plan, problems = td.salvage_plan(raw, PARENT, exists=lambda _: False)
+    assert plan is None and any("residual" in p for p in problems)
+
+
+@pytest.mark.parametrize("change", [
+    lambda p: p.pop("residual"),
+    lambda p: p["subtasks"].append(None),
+    lambda p: p["subtasks"][1].update(key="t1"),
+    lambda p: p["subtasks"][0].update(kind="unknown"),
+    lambda p: p["subtasks"][0].update(depends_on=[{}]),
+    lambda p: p["coverage"].update({"1": [{"key": "t1"}]}),
+    lambda p: p["coverage"].update({"1": ["t1", "t1"]}),
+    lambda p: p["coverage"].update({"not-a-criterion": ["t1"]}),
+])
+def test_ambiguous_plan_shape_cannot_be_salvaged(change):
+    raw = mutated(change)
+    assert check(raw)[0] is None
+    plan, problems = td.salvage_plan(raw, PARENT, exists=lambda _: False)
+    assert plan is None and problems
+
+
+def test_valid_partial_plan_preserves_full_residual_text():
+    residual = "Remaining integration work: " + "x" * 400
+    plan, problems = td.salvage_plan(
+        {**GOOD, "residual": [residual]}, PARENT, exists=lambda _: False
+    )
+    assert not problems and plan["residual"] == [residual]
+
+
+def test_harvest_rejects_malformed_residual_in_actual_planning_job(tmp_path, clone):
+    lane = tmp_path / "lane"
+    td.advance(lane, [PARENT], clone, head_of(clone),
+               spawn=Spawner({"ok": True, "raw": {**GOOD, "residual": "unfinished"}}))
+    (outcome,) = td.harvest(lane)
+    assert outcome["status"] == "FAILED"
+    assert not td.plan_path(lane, PARENT["id"]).exists()

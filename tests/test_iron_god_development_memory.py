@@ -193,3 +193,46 @@ def test_backfill_rejects_conflicting_packet_identity_even_if_packet_already_rec
     with pytest.raises(sqlite3.IntegrityError, match="ATTEMPT_REPLAY_CONFLICT"):
         dm.backfill(tmp_path)
     assert dm.stats(tmp_path)["attempts"] == 1
+
+
+def _stored_models(tmp_path):
+    import sqlite3
+    with sqlite3.connect(dm.db_path(tmp_path)) as connection:
+        return connection.execute("SELECT packet_id, model FROM attempts ORDER BY packet_id").fetchall()
+
+
+def build_handback(status, summary, **extra):
+    """A Level-1 build handback: no directed block, the way the product worker writes it."""
+    return {"status": status, "summary": summary,
+            "plan": {"mode": "build", "module_path": "pkg/mod.py", "targets": []}, **extra}
+
+
+def test_a_build_attempt_records_the_model_the_worker_reports(tmp_path):
+    """Regression: 235 of 249 recorded attempts had no model, because only directed handbacks carried one."""
+    dm.record_attempt(tmp_path, packet("B1", "KEW-1"),
+                      build_handback("FAIL", "SLICE_TESTS_FAILED", model="ollama/qwen2.5-coder:7b"), "FAIL: x")
+    assert _stored_models(tmp_path) == [("B1", "ollama/qwen2.5-coder:7b")]
+
+
+def test_the_directed_model_still_wins_over_the_handback_model(tmp_path):
+    shown = handback("FAIL", "UNEXPECTED_UNIT: X")
+    shown["model"] = "ollama/qwen2.5-coder:3b"
+    dm.record_attempt(tmp_path, packet("D1", "KEA-7"), shown, "FAIL: x")
+    assert _stored_models(tmp_path) == [("D1", "ollama/qwen2.5-coder:7b")]
+
+
+@pytest.mark.parametrize("reported", [None, "", "   ", 7, ["ollama/qwen2.5-coder:7b"]])
+def test_a_missing_or_malformed_model_is_stored_as_unknown_not_guessed(tmp_path, reported):
+    shown = build_handback("FAIL", "SLICE_TESTS_FAILED")
+    if reported is not None:
+        shown["model"] = reported
+    dm.record_attempt(tmp_path, packet("U1", "KEW-1"), shown, "FAIL: x")
+    assert _stored_models(tmp_path) == [("U1", None)]
+
+
+def test_a_legacy_handback_without_a_model_replays_without_conflict(tmp_path):
+    """Historical packets stay immutable: replaying one must not become an ATTEMPT_REPLAY_CONFLICT."""
+    legacy = build_handback("FAIL", "SLICE_TESTS_FAILED", transcript_tail="> Model: ollama/qwen2.5-coder:7b with whole")
+    dm.record_attempt(tmp_path, packet("L1", "KEW-1"), legacy, "FAIL: x")
+    dm.record_attempt(tmp_path, packet("L1", "KEW-1"), legacy, "FAIL: x")
+    assert _stored_models(tmp_path) == [("L1", None)]

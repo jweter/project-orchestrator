@@ -1,4 +1,5 @@
 import json
+import pytest
 from pathlib import Path
 import scripts.autonomous_slice_builder as builder
 
@@ -51,3 +52,44 @@ def test_builder_rejects_unbound_grant_before_execution(tmp_path, monkeypatch):
         "--runner-id", "aider-ollama", "--runtime-id", "laptop-actor"])
     assert builder.main() == 1
     assert json.loads(state.read_text())["status"] == "EXECUTION_LEASE_AUTHORITY_MISMATCH"
+
+@pytest.mark.parametrize("version", [True, 5.0, "5", None, 4, 6, [], {}])
+def test_unrecognized_or_malformed_schema_is_not_authority(tmp_path, version):
+    p = write_grant(tmp_path)
+    grant = json.loads(p.read_text())
+    grant["schema_version"] = version
+    p.write_text(json.dumps(grant))
+    assert builder.grant_execution_identity(p) is None
+    assert not builder.execution_identity_matches(p, "aider-ollama", "laptop-actor")
+
+
+@pytest.mark.parametrize("runner,runtime", [
+    (" ", "laptop-actor"), ("aider-ollama", " "), (" aider-ollama", "laptop-actor"),
+    ("aider-ollama", "laptop-actor\x00"), (None, "laptop-actor"), ([], "laptop-actor"),
+])
+def test_malformed_identity_never_matches_even_identical_arguments(tmp_path, runner, runtime):
+    p = write_grant(tmp_path, runner, runtime)
+    assert builder.grant_execution_identity(p) is None
+    assert not builder.execution_identity_matches(p, runner, runtime)
+
+
+def test_duplicate_runner_fields_are_not_resolved_by_json_order(tmp_path):
+    p = tmp_path / "ambiguous.json"
+    p.write_text('{"schema_version":5,"execution_slice":{"runner_id":"claude-code",'
+                 '"runner_id":"aider-ollama","execution_runtime":"laptop-actor"}}')
+    assert builder.grant_execution_identity(p) is None
+
+
+def test_top_level_runner_runtime_cannot_disagree_with_slice_authority(tmp_path):
+    p = write_grant(tmp_path)
+    grant = json.loads(p.read_text())
+    grant["runner_id"] = "claude-code"
+    p.write_text(json.dumps(grant))
+    assert builder.grant_execution_identity(p) is None
+    grant["runner_id"] = "aider-ollama"
+    grant["execution_runtime"] = "native-windows"
+    p.write_text(json.dumps(grant))
+    assert builder.grant_execution_identity(p) is None
+    grant["execution_runtime"] = "laptop-actor"
+    p.write_text(json.dumps(grant))
+    assert builder.execution_identity_matches(p, "aider-ollama", "laptop-actor")
