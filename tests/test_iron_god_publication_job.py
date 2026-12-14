@@ -79,3 +79,44 @@ def test_publication_job_is_frozen():
     job = validate_publication_job(_payload())
     with pytest.raises(dataclasses.FrozenInstanceError):
         job.current_state = "MERGED"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"accepted_sha": "main"},
+        {"accepted_sha": None},
+        {"parent_accepted_sha": "not-a-sha"},
+        {"github_base_sha": 123},
+        {"required_ci": "test"},
+        {"required_ci": []},
+        {"required_ci": ["test", "test"]},
+        {"required_ci": ["test", None]},
+        {"required_review_policy": ""},
+        {"verification_receipt_ref": None},
+        {"publication_branch": []},
+        {"current_state": []},
+        {"retry_history": None},
+        {"retry_history": [{}]},
+        {"retry_history": [{"attempt_number": True, "occurred_at": 1, "error": None}]},
+        {"retry_history": [{"attempt_number": 2, "occurred_at": 1, "error": None}]},
+        {"retry_history": [{"attempt_number": 1, "occurred_at": float("nan"), "error": None}]},
+        {"retry_history": [
+            {"attempt_number": 1, "occurred_at": 2, "error": None},
+            {"attempt_number": 2, "occurred_at": 1, "error": None},
+        ]},
+    ],
+)
+def test_malformed_publication_payload_fails_closed(overrides):
+    with pytest.raises(PublicationJobError):
+        validate_publication_job(_payload(**overrides))
+
+
+def test_valid_serialized_retry_history_round_trips():
+    job = validate_publication_job(_payload(
+        retry_history=[
+            {"attempt_number": 1, "occurred_at": 1.0, "error": "transport unavailable"},
+            {"attempt_number": 2, "occurred_at": 2.0, "error": None},
+        ],
+    ))
+    assert validate_publication_job(dataclasses.asdict(job)) == job

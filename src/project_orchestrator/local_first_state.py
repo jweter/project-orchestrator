@@ -13,6 +13,8 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .iron_god_retry_policy import retry_eligibility
+
 SCHEMA_VERSION = 2
 ACTIVE_PUBLICATIONS = frozenset({"PUSHING", "PR_OPEN", "CI_PENDING", "REVIEW_PENDING", "MERGE_READY"})
 TRANSITIONS = {
@@ -22,8 +24,8 @@ TRANSITIONS = {
     "PR_OPEN": frozenset({"CI_PENDING", "DEFERRED"}),
     "CI_PENDING": frozenset({"CI_FAILED", "REVIEW_PENDING", "DEFERRED"}),
     "CI_FAILED": frozenset({"DEFERRED"}),
-    "REVIEW_PENDING": frozenset({"MERGE_READY", "DEFERRED"}),
-    "MERGE_READY": frozenset({"MERGED", "DEFERRED"}),
+    "REVIEW_PENDING": frozenset({"MERGE_READY", "DEFERRED", "CI_PENDING", "CI_FAILED"}),
+    "MERGE_READY": frozenset({"MERGED", "DEFERRED", "CI_PENDING", "CI_FAILED", "REVIEW_PENDING"}),
     "MERGED": frozenset({"RELEASE_SYNCED"}),
     "RELEASE_SYNCED": frozenset(),
 }
@@ -344,27 +346,78 @@ class LocalFirstState:
                 )
                 return True
 
+    def defer_transport_failure(self, *, milestone_id: str, detail: str) -> None:
+        """Record a confirmed pre-PR transport failure and defer atomically.
+
+        The external controller must establish that no PR was created.
+        An ambiguous remote write outcome requires remote reconciliation,
+        not release of the publication lane. This method grants no authority.
+        """
+        self.transition_publication(
+            milestone_id=milestone_id, expected_state="PUSHING",
+            next_state="DEFERRED", detail=detail, transport_failure=True,
+        )
+
+    @staticmethod
+    def _require_retry_due(db: sqlite3.Connection, milestone_id: str,
+                           changed_at: str, now: str) -> None:
+        last = db.execute(
+            "SELECT event_type,occurred_at FROM journal WHERE milestone_id=? "
+            "ORDER BY event_id DESC LIMIT 1", (milestone_id,),
+        ).fetchone()
+        if last is None:
+            raise LocalStateError("PUBLICATION_RETRY_EVIDENCE_MISSING")
+        if last["event_type"] != "PUBLICATION_TRANSPORT_FAILED":
+            return  # Nontransport deferrals retain their existing policy.
+        failures = db.execute(
+            "SELECT COUNT(*) FROM journal WHERE milestone_id=? "
+            "AND event_type='PUBLICATION_TRANSPORT_FAILED'", (milestone_id,),
+        ).fetchone()[0]
+        if last["occurred_at"] != changed_at or failures < 1:
+            raise LocalStateError("PUBLICATION_RETRY_EVIDENCE_INVALID")
+        try:
+            failed_at = datetime.fromisoformat(last["occurred_at"])
+            current = datetime.fromisoformat(now)
+            if failed_at.tzinfo is None or current.tzinfo is None:
+                raise ValueError("missing timezone")
+            decision = retry_eligibility(
+                failures - 1, failed_at=failed_at.timestamp(), now=current.timestamp(),
+            )
+        except (ValueError, TypeError, OverflowError, OSError) as exc:
+            raise LocalStateError("PUBLICATION_RETRY_EVIDENCE_INVALID") from exc
+        if not decision.decision.should_retry:
+            raise LocalStateError("PUBLICATION_RETRY_BUDGET_EXHAUSTED")
+        if not decision.eligible:
+            raise LocalStateError("PUBLICATION_RETRY_NOT_DUE")
+
     def transition_publication(
         self, *, milestone_id: str, expected_state: str, next_state: str,
-        detail: str = "",
+        detail: str = "", transport_failure: bool = False,
     ) -> None:
         """Optimistic, atomic publication transition; never changes acceptance."""
         if not isinstance(detail, str) or len(detail) > 2000:
             raise LocalStateError("INVALID_DETAIL")
+        if type(transport_failure) is not bool or (transport_failure and (
+            expected_state != "PUSHING" or next_state != "DEFERRED" or not detail.strip()
+        )):
+            raise LocalStateError("INVALID_TRANSPORT_DEFERRAL")
         if next_state not in TRANSITIONS.get(expected_state, frozenset()):
             raise LocalStateError("INVALID_PUBLICATION_TRANSITION")
         with closing(self._connect()) as db:
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 row = db.execute(
-                    "SELECT repository,state FROM publications WHERE milestone_id=?",
+                    "SELECT repository,state,changed_at FROM publications WHERE milestone_id=?",
                     (milestone_id,),
                 ).fetchone()
                 if row is None or row["state"] != expected_state:
                     raise LocalStateError("PUBLICATION_STATE_CHANGED")
-                if next_state in ACTIVE_PUBLICATIONS and expected_state not in ACTIVE_PUBLICATIONS:
+                # Repository aliases share the same GitHub lane. Check even
+                # when advancing an active job: legacy duplicate claims must
+                # not proceed to publication while ambiguity remains.
+                if next_state in ACTIVE_PUBLICATIONS or next_state == "MERGED":
                     concurrent = db.execute(
-                        "SELECT 1 FROM publications WHERE repository=? "
+                        "SELECT 1 FROM publications WHERE repository=? COLLATE NOCASE "
                         "AND milestone_id<>? AND state IN ("
                         "'PUSHING','PR_OPEN','CI_PENDING','REVIEW_PENDING','MERGE_READY') LIMIT 1",
                         (row["repository"], milestone_id),
@@ -372,6 +425,8 @@ class LocalFirstState:
                     if concurrent:
                         raise LocalStateError("REPOSITORY_PUBLICATION_LANE_OCCUPIED")
                 now = _utc()
+                if expected_state == "DEFERRED" and next_state == "PUSHING":
+                    self._require_retry_due(db, milestone_id, row["changed_at"], now)
                 db.execute(
                     "UPDATE publications SET state=?,last_error=?,changed_at=? "
                     "WHERE milestone_id=?",
@@ -382,10 +437,17 @@ class LocalFirstState:
                     "VALUES (?,?,?,?)",
                     (milestone_id, "PUBLICATION_" + next_state, detail, now),
                 )
+                if transport_failure:
+                    db.execute(
+                        "INSERT INTO journal(milestone_id,event_type,detail,occurred_at) "
+                        "VALUES (?,?,?,?)",
+                        (milestone_id, "PUBLICATION_TRANSPORT_FAILED", detail, now),
+                    )
 
     def snapshot(self) -> dict:
         """Return a read-only summary suitable for diagnostics, not proof of Git state."""
         with closing(self._connect()) as db:
+            db.execute("BEGIN")
             milestones = [
                 dict(row) for row in db.execute(
                     "SELECT * FROM milestones ORDER BY accepted_at,milestone_id"

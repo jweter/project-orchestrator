@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from project_orchestrator.iron_god_merge_safety import decide_safe_to_merge
@@ -35,7 +37,9 @@ def test_requires_merge_ready():
 
 @pytest.mark.parametrize("recorded_base", [None, "", "b" * 39, "b" * 41, "G" * 40])
 def test_missing_or_invalid_recorded_base_never_authorizes_merge(recorded_base):
-    job = _job("MERGE_READY", recorded_base)
+    # Model a corrupted in-memory job that bypasses the strict record parser.
+    # The independent merge gate must still refuse it.
+    job = replace(_job("MERGE_READY", "b" * 40), github_base_sha=recorded_base)
     decision = decide_safe_to_merge(job, current_default_branch_sha="b" * 40)
     assert decision.safe_to_merge is False
     assert decision.resulting_job is job

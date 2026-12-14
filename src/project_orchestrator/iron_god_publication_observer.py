@@ -135,6 +135,39 @@ class GitHubPublicationObserver(NotImplementedAdapter):
                 else:
                     result = "error"
                 by_name.setdefault(name, []).append(result)
+            # Bind mandatory native checks to authenticated workflow provenance.
+            mandatory = {"test": "CI", "full-preflight": "Preflight"} if (
+                job.repository == "jweter/project-orchestrator"
+            ) else {}
+            native_names = set(by_name)
+            if mandatory:
+                rollup = self._api([
+                    "pr", "view", str(before[1]), "--repo", job.repository,
+                    "--json", "headRefOid,statusCheckRollup",
+                ])
+                if rollup["headRefOid"] != job.accepted_sha:
+                    return "error"
+                observations = rollup["statusCheckRollup"]
+                if not isinstance(observations, list):
+                    return "error"
+                for name, workflow in mandatory.items():
+                    native = [row for row in runs if row["name"] == name]
+                    if not native:
+                        continue
+                    matches = [row for row in observations
+                               if row.get("name") == name or row.get("context") == name]
+                    if len(native) != 1 or len(matches) != 1:
+                        return "error"
+                    row, proof = native[0], matches[0]
+                    if (proof.get("__typename") != "CheckRun"
+                            or proof.get("workflowName") != workflow
+                            or not isinstance(row.get("details_url"), str)
+                            or not row["details_url"]
+                            or proof.get("detailsUrl") != row["details_url"]
+                            or str(proof.get("status") or "").lower() != row["status"]
+                            or str(proof.get("conclusion") or "").lower()
+                            != (row["conclusion"] or "")):
+                        return "error"
             # Read legacy status contexts too, to avoid treating a check run
             # and a competing same-name status as one unambiguous success.
             status_pages = self._pages(f"{root}/statuses?per_page=100")
@@ -157,10 +190,12 @@ class GitHubPublicationObserver(NotImplementedAdapter):
             if self._pull_identity(job) != before:
                 return "error"
             required = set(job.required_ci)
-            if job.repository == "jweter/project-orchestrator":
-                required.update(("test", "full-preflight"))
+            required.update(mandatory)
             results = []
             for name in required:
+                if name in mandatory and name not in native_names:
+                    results.append("pending")
+                    continue
                 observed = by_name.get(name, [])
                 if len(observed) > 1:
                     return "error"
@@ -173,7 +208,6 @@ class GitHubPublicationObserver(NotImplementedAdapter):
             # No credentials, API response bodies or remote commands are
             # included in status output. Unverified is never green.
             return "error"
-
 
     def get_review_status(self, job: PublicationJob) -> str:
         """Observe an authenticated independent review on the accepted head.

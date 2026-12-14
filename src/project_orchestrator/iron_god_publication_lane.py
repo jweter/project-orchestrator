@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .iron_god_publication_job import TERMINAL_STATES, PublicationJob
+from .iron_god_publication_job import PUBLICATION_STATES, TERMINAL_STATES, PublicationJob
 
 IN_FLIGHT_STATES = frozenset(
     {
@@ -29,6 +29,10 @@ class MultipleActivePublicationsError(RuntimeError):
     """Raised when more than one job for the same repository is already
     in-flight -- this must never happen and signals a bug elsewhere,
     not something this function silently resolves."""
+
+
+class PublicationLaneIdentityError(MultipleActivePublicationsError):
+    """Ambiguous durable job identity; no publication may be selected."""
 
 
 @dataclass(frozen=True)
@@ -51,11 +55,34 @@ def decide_active_publication(
     other repositories are ignored; terminal jobs are excluded
     entirely from both results.
     """
-    repo_jobs = [
-        job
-        for job in jobs
-        if job.repository == repository and job.current_state not in TERMINAL_STATES
-    ]
+    if not isinstance(repository, str) or not repository.strip() or repository != repository.strip():
+        raise PublicationLaneIdentityError("invalid repository identity")
+    # GitHub repository names are case-insensitive. Do not allow aliases
+    # to create an independent publication lane for the same repository.
+    matching = []
+    ids: set[str] = set()
+    branches: set[str] = set()
+    for job in jobs:
+        if not isinstance(job.repository, str) or not job.repository.strip() or job.repository != job.repository.strip():
+            raise PublicationLaneIdentityError("invalid job repository identity")
+        if job.repository.casefold() != repository.casefold():
+            continue
+        if (not isinstance(job.current_state, str) or job.current_state not in PUBLICATION_STATES
+                or not isinstance(job.publication_id, str) or not job.publication_id.strip()
+                or not isinstance(job.publication_branch, str) or not job.publication_branch.strip()):
+            raise PublicationLaneIdentityError("invalid publication record identity")
+        if job.publication_id in ids:
+            raise PublicationLaneIdentityError("duplicate publication ID")
+        ids.add(job.publication_id)
+        if job.current_state in TERMINAL_STATES:
+            continue
+        # Branches differing only by case may alias on Windows.
+        branch = job.publication_branch.casefold()
+        if branch in branches:
+            raise PublicationLaneIdentityError("duplicate active or queued publication branch")
+        branches.add(branch)
+        matching.append(job)
+    repo_jobs = matching
 
     in_flight = [job for job in repo_jobs if job.current_state in IN_FLIGHT_STATES]
     if len(in_flight) > 1:

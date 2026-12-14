@@ -53,22 +53,29 @@ def check_storage_pressure(
     """Classify free space on `path`'s drive as HEALTHY, STORAGE_PRESSURE,
     or BLOCKED. A missing path or a probe that raises is reported BLOCKED
     (fail closed) rather than assumed healthy."""
-    if not path.exists():
-        return StoragePressureReport(
-            path=path,
-            classification=BLOCKED,
-            free_bytes=None,
-            reason="path does not exist; failing closed",
-        )
+    def blocked(reason: str) -> StoragePressureReport:
+        return StoragePressureReport(path, BLOCKED, None, reason)
+
+    if (type(hard_threshold_bytes) is not int
+            or hard_threshold_bytes < HARD_SAFETY_THRESHOLD_BYTES
+            or type(warning_margin_bytes) is not int
+            or warning_margin_bytes < 0):
+        return blocked("invalid storage policy; hard safety floor cannot be reduced")
     try:
+        if not path.exists():
+            return blocked("path does not exist; failing closed")
         usage = probe(path)
-    except OSError as exc:
-        return StoragePressureReport(
-            path=path,
-            classification=BLOCKED,
-            free_bytes=None,
-            reason=f"drive inaccessible; failing closed: {exc}",
-        )
+        total, used, free = usage.total, usage.used, usage.free
+    except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+        return blocked("drive or usage probe inaccessible; failing closed")
+
+    # Some filesystems reserve space: used + free can be less than total.
+    # An impossible or malformed reading must not authorize heavy work.
+    if (any(type(value) is not int for value in (total, used, free))
+            or total <= 0 or used < 0 or free < 0
+            or used + free > total):
+        return blocked("invalid disk usage evidence; failing closed")
+
     if usage.free < hard_threshold_bytes:
         return StoragePressureReport(
             path=path,

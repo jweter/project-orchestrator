@@ -27,7 +27,9 @@ def job():
 
 def check(name, number, **changes):
     return {"name": name, "id": number, "head_sha": HEAD,
-            "status": "completed", "conclusion": "success", **changes}
+            "status": "completed", "conclusion": "success",
+            "details_url": f"https://github.com/{REPO}/actions/runs/42/job/{number}",
+            **changes}
 
 
 class API:
@@ -42,8 +44,24 @@ class API:
         self.checks = [check("test", 1), check("full-preflight", 2)]
         self.statuses = []
         self.total_override = None
+        self.workflow_overrides = {}
+        self.rollup_head = HEAD
+        self.proof_url = None
 
     def __call__(self, args):
+        if args[:2] == ["pr", "view"]:
+            assert args == ["pr", "view", "12", "--repo", REPO,
+                            "--json", "headRefOid,statusCheckRollup"]
+            return {"headRefOid": self.rollup_head, "statusCheckRollup": [
+                {"__typename": "CheckRun", "name": row["name"],
+                 "workflowName": self.workflow_overrides.get(
+                     row["name"], {"test": "CI", "full-preflight": "Preflight"}.get(row["name"])
+                 ),
+                 "detailsUrl": self.proof_url or row["details_url"],
+                 "status": row["status"].upper(),
+                 "conclusion": (row["conclusion"] or "").upper()}
+                for row in self.checks
+            ]}
         assert args[:3] == ["api", "--method", "GET"]
         self.calls.append(args)
         endpoint = args[-1]
@@ -118,10 +136,18 @@ def test_ambiguous_or_changed_evidence_is_not_green(scenario):
 
 def test_legacy_context_observes_only_latest_state():
     api = API()
-    api.checks.pop(0)
-    api.statuses = [{"context": "test", "state": "success"},
-                    {"context": "test", "state": "failure"}]
-    assert GitHubPublicationObserver(api).get_ci_status(job()) == "success"
+    api.statuses = [{"context": "custom-build", "state": "success"},
+                    {"context": "custom-build", "state": "failure"}]
+    custom_job = replace(job(), required_ci=("test", "custom-build"))
+    assert GitHubPublicationObserver(api).get_ci_status(custom_job) == "success"
+
+
+@pytest.mark.parametrize("name", ["test", "full-preflight"])
+def test_legacy_context_cannot_replace_mandatory_native_check(name):
+    api = API()
+    api.checks = [row for row in api.checks if row["name"] != name]
+    api.statuses = [{"context": name, "state": "success"}]
+    assert GitHubPublicationObserver(api).get_ci_status(job()) == "pending"
 
 
 def test_unauthorized_repository_and_missing_base_refused_without_transport():
@@ -139,11 +165,35 @@ def test_transport_exception_is_unverified():
 
 
 @pytest.mark.parametrize("method", ["push_branch", "open_pull_request"])
-def test_unwired_mutation_remains_refused(method):
+def test_unwired_mutation_and_review_remain_refused(method):
     api = API()
     with pytest.raises(NotImplementedError):
         getattr(GitHubPublicationObserver(api), method)(job())
     assert not api.calls
+
+
+@pytest.mark.parametrize("workflow", [None, "Lookalike"])
+@pytest.mark.parametrize("name", ["test", "full-preflight"])
+def test_mandatory_check_requires_canonical_workflow_provenance(name, workflow):
+    api = API()
+    api.workflow_overrides[name] = workflow
+    assert GitHubPublicationObserver(api).get_ci_status(job()) == "error"
+
+
+def test_failure_precedes_missing_preflight():
+    api = API()
+    api.checks = [check("test", 1, conclusion="failure")]
+    assert GitHubPublicationObserver(api).get_ci_status(job()) == "failure"
+
+
+@pytest.mark.parametrize("scenario", ["head", "url"])
+def test_rollup_must_match_exact_native_evidence(scenario):
+    api = API()
+    if scenario == "head":
+        api.rollup_head = "c" * 40
+    else:
+        api.proof_url = "https://github.com/other/repo/actions/runs/42/job/1"
+    assert GitHubPublicationObserver(api).get_ci_status(job()) == "error"
 
 
 class ReviewAPI(API):
