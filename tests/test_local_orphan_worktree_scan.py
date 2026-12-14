@@ -146,3 +146,45 @@ def test_main_worktree_is_present_and_not_missing(tmp_path):
     results = scan_worktrees(repo, _authorized_state_root(tmp_path))
     entry = _by_path(results, repo)
     assert entry.missing is False
+
+
+def test_reports_worktree_registered_during_scan(tmp_path, monkeypatch):
+    from project_orchestrator import local_orphan_worktree_scan as scanner
+
+    repo = _init_repo(tmp_path / "repo")
+    state_root = _authorized_state_root(tmp_path)
+    late = tmp_path / "wt-late"
+    classify = scanner.classify_worktree
+
+    def register_during_classification(entry):
+        if not late.exists():
+            _git(repo, "worktree", "add", "-b", "feature/late", str(late))
+        return classify(entry)
+
+    monkeypatch.setattr(scanner, "classify_worktree", register_during_classification)
+    result = _by_path(scan_worktrees(repo, state_root), late)
+    assert result.ambiguous is True
+    assert any("registered during scan" in note for note in result.notes)
+
+
+def test_refuses_owner_takeover_during_final_registry_read(tmp_path, monkeypatch):
+    from project_orchestrator import local_orphan_worktree_scan as scanner
+
+    repo = _init_repo(tmp_path / "repo")
+    state_root = _authorized_state_root(tmp_path)
+    run_git = scanner._run_git
+    registry_reads = 0
+
+    def revoke_during_read(root, *args):
+        nonlocal registry_reads
+        output = run_git(root, *args)
+        if args[:2] == ("worktree", "list"):
+            registry_reads += 1
+            if registry_reads == 2:
+                revoke_owner_authority(state_root)
+        return output
+
+    monkeypatch.setattr(scanner, "_run_git", revoke_during_read)
+    with pytest.raises(OwnerControlActive):
+        scan_worktrees(repo, state_root)
+    assert registry_reads == 2
