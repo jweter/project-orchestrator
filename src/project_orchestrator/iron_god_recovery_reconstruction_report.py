@@ -33,6 +33,7 @@ composition slice, not folded into this fix.
 
 from __future__ import annotations
 
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -107,6 +108,22 @@ def _inventory(repo: Path) -> tuple[str, ...]:
     return tuple(sorted(raw.splitlines()))
 
 
+def _inventory_identities(rows: tuple[str, ...]) -> dict[str, str]:
+    """Parse direct, exact protected ref identities; never accept symbolic pins."""
+    identities: dict[str, str] = {}
+    for line in rows:
+        fields = line.split("\t")
+        if len(fields) not in (2, 3):
+            raise ReconstructionEvidenceError("REF_INVENTORY_INVALID")
+        name, sha = fields[:2]
+        if (not name.startswith(("refs/iron-god/candidate/", "refs/iron-god/milestone/"))
+                or name in identities or (len(fields) == 3 and fields[2])
+                or not re.fullmatch(r"[0-9a-f]{40}", sha) or sha == "0"*40):
+            raise ReconstructionEvidenceError("REF_INVENTORY_INVALID")
+        identities[name] = sha
+    return identities
+
+
 def build_recovery_reconstruction_report(
     repo_root: Path,
     state_root: Path,
@@ -152,10 +169,20 @@ def build_recovery_reconstruction_report(
         after = _inventory(repo_root)
         if before != after:
             issues.append("REF_INVENTORY_CHANGED")
-        for row in after:
-            name = row.split("\t", 1)[0]
+        identities = _inventory_identities(after)
+        for name in identities:
             if name not in expected:
                 issues.append(f"UNCLASSIFIED_PROTECTED_REF:{name}")
+        # A ref may change and return to its old value during the scan.
+        # Equal outer inventories alone cannot certify the intervening
+        # per-slice observation. Bind every reported identity to them.
+        for request, observed in zip(slice_requests, slice_states, strict=True):
+            if (observed.slice_id != request.slice_id
+                    or observed.candidate_sha != identities.get(
+                        f"refs/iron-god/candidate/{request.slice_id}")
+                    or observed.milestone_sha != identities.get(
+                        f"refs/iron-god/milestone/{request.milestone_id}")):
+                issues.append(f"SLICE_INVENTORY_MISMATCH:{request.slice_id}")
     except (ReconstructionEvidenceError, OSError, subprocess.TimeoutExpired):
         issues.append("REF_INVENTORY_UNAVAILABLE")
     return RecoveryReconstructionReport(
