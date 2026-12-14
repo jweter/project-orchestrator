@@ -114,3 +114,38 @@ def shared_contracts_conflict(left: dict, right: dict) -> bool:
     if a is None or b is None:
         return bool(a or b)
     return bool(a & b)
+
+def mutation_scopes_conflict(left: dict, right: dict) -> bool:
+    """Prove disjoint repository-relative scopes using Windows-safe prefixes.
+
+    For glob patterns, compare their literal directory prefixes. This is
+    conservative: overlapping roots are not proof of independence. Unknown
+    or malformed scopes fail closed. This never grants additional authority.
+    """
+    def roots(item):
+        paths = item.get("allowed_paths")
+        if not isinstance(paths, list) or not paths:
+            return None
+        result = []
+        for path in paths:
+            if not isinstance(path, str) or not path or path != path.strip():
+                return None
+            path = path.replace(chr(92), "/").rstrip("/")
+            parts = path.split("/")
+            if any(not part or part in (".", "..") or ":" in part
+                   or part.endswith((".", " ")) or any(ord(c) < 32 for c in part)
+                   for part in parts):
+                return None
+            root = []
+            for part in parts:
+                if any(char in part for char in "*?["):
+                    break
+                root.append(part.casefold())
+            result.append(tuple(root))
+        return result
+
+    a, b = roots(left), roots(right)
+    if a is None or b is None:
+        return True
+    return any(x[:min(len(x), len(y))] == y[:min(len(x), len(y))]
+               for x in a for y in b)
