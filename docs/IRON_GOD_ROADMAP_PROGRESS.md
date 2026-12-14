@@ -18,12 +18,12 @@ roadmap.
 
 | ID | Status | PR | CI | Full preflight |
 |---|---|---:|---:|---:|
-| IG-001 | [ ] authority hierarchy review pending | #1038 | - | - |
-| IG-002 | [ ] SliceSpec schema, stacked candidate | #1018 | - | - |
+| IG-001 | [x] retrospectively qualified: authority hierarchy documentation; further owner-only contract changes reserved | #1038 | 49281988711 | 49281974522 |
+| IG-002 | [ ] merged; exact-head full preflight not established | #1018 | 49356047193 | not found |
 | IG-003 | [x] milestone metadata schema; writer/ref authentication pending | #1051 | 49298955767 | 49298952676 |
-| IG-004 | [ ] publication schema, exact-head review pending | #1047 | - | 49293383463 |
+| IG-004 | [x] retrospectively qualified: publication schema engineering qualification | #1047 | 49293393845 | 49293383463 |
 | IG-005 | [x] durable/detailed state transition mapping; runtime integration pending | #1052 | 49299921377 | 49299915566 |
-| IG-006 | [ ] authenticated owner-control invariant | #1042 | - | 49283237884 |
+| IG-006 | [x] retrospectively qualified: authenticated shadow owner-control invariant; further changes owner-only | #1042 | 49283247615 | 49283237884 |
 | IG-007 | [x] storage policy and worktree containment; atomic reservations pending | #1053 | 49301318662 | 49301356464 |
 | IG-008 | [x] recovery invariants and direct ref inventory; live reboot pending | #1054 | 49302588638 | 49302579286 |
 | IG-009 | [x] historical metrics coverage; continuous production coverage unknown | #1049 | 49292000287 | 49291983060 |
@@ -119,12 +119,12 @@ Checked entries are tracked candidate engineering qualification, not live produc
 
 | ID | Status | PR | CI | Full preflight |
 |---|---|---:|---:|---:|
-| IG-040 | [ ] pending: schema v3 compatibility repaired; fresh gates required | #1047 | pending | 49293383463 |
+| IG-040 | [x] retrospectively qualified: publication database model and schema compatibility | #1047 | 49293393845 | 49293383463 |
 | IG-041 | [x] accepted: durable readiness revocation | #995 | 49195240559 | 49195257732 |
 | IG-042 | [x] accepted: candidate publication transport; live wiring pending | #1037 | 49275989953 | 49275985559 |
 | IG-043 | [x] accepted: retry policy | #997 | 49199099757 | 49199091758 |
 | IG-044 | [x] accepted: durable lane fencing | #995 | 49195240559 | 49195257732 |
-| IG-045 | [ ] pending: exact-head review of revised journal fence | #1035 | - | 49281109186 |
+| IG-045 | [x] retrospectively qualified: CI watcher engineering qualification | #1035 | 49281116370 | 49281109186 |
 | IG-046 | [x] qualified engineering candidate; live operation not established | #1048 | 49353466043 | 49365885949 |
 | IG-047 | [x] accepted: canonical preflight | #999 | 49196969934 | 49196986525 |
 | IG-048 | [x] accepted: exact release observation; durable synchronization integration pending | #1046 | 49287597653 | 49287592630 |
@@ -138,21 +138,21 @@ Checked entries are tracked candidate engineering qualification, not live produc
 | IG-056 | [x] accepted: reconstruction evidence | #1008 | 49201475903 | 49201487332 |
 | IG-057 | [x] accepted: recovery inventory coverage | #1044 | 49285497501 | 49285491104 |
 | IG-058 | [x] accepted: preserve/reclaim distinction and pressure evidence | #1045 | 49286414830 | 49286410664 |
-| IG-060 | [ ] pending: review | #1010 | - | - |
-| IG-061 | [ ] pending: review | #1011 | - | - |
+| IG-060 | [x] retrospectively qualified: capability graph validation | #1010 | 49309950679 | 49311338648 |
+| IG-061 | [ ] merged; exact-head full preflight not established | #1011 | 49317230093 | not found |
 | IG-062 | [x] accepted: issue inventory | #1012 | 49204269930 | 49204283538 |
 | IG-063 | [x] accepted: decomposition | #1014 | 49204953053 | 49204963135 |
-| IG-064 | [ ] pending: draft | #1015 | - | - |
-| IG-065 | [ ] pending: stacked draft | #1016 | - | - |
-| IG-066 | [ ] pending: stacked draft | #1018 | - | - |
+| IG-064 | [x] retrospectively qualified: dependency evidence | #1015 | 49256544050 | 49256694011 |
+| IG-065 | [ ] merged; exact-head full preflight not established | #1016 | 49350261514 | not found |
+| IG-066 | [ ] merged; exact-head full preflight not established | #1018 | 49356047193 | not found |
 | IG-067 | [x] qualified engineering candidate; live operation not established | #1019 | 49363552737 | 49365894271 |
 | IG-070 | [x] accepted: capacity model | #1020 | 49263584329 | 49263581285 |
 | IG-071 | [x] accepted: runner authority | #1021 | 49264257400 | 49264253160 |
 | IG-072 | [x] accepted: fairness | #1022 | 49264689784 | 49264684893 |
-| IG-073 | [ ] pending: fresh acceptance | #1023 | - | - |
+| IG-073 | [x] retrospectively qualified: conflict-aware scheduling | #1023 | 49271923384 | 49271913756 |
 | IG-074 | [x] accepted: immediate refill | #1024 | 49266100056 | 49266095591 |
 | IG-075 | [x] accepted: worker recovery | #1025 | 49266557990 | 49266553713 |
-| IG-076 | [ ] pending: repaired mypy failure | #1026 | - | - |
+| IG-076 | [x] retrospectively qualified: resource lease management | #1026 | 49272860985 | 49272851326 |
 | IG-077 | [x] qualified engineering candidate; live operation not established | #1027 | 49352805270 | 49365875472 |
 | IG-080 | [x] accepted: Product Reality interface; live integration pending | #1028 | 49270310559 | 49270308086 |
 | IG-081 | [x] qualified engineering candidate; live operation not established | #1029 | 49369627382 | 49372142818 |
@@ -164,7 +164,27 @@ Checked entries are tracked candidate engineering qualification, not live produc
 
 ## Reconciled engineering count
 
-59/72 tracked numbered milestones (81.9%): phases 0-8 respectively 5/9, 7/7, 7/7, 7/7, 8/10, 9/9, 3/8, 6/8, 7/7. The earlier count of 34 omitted five previously qualified publication/recovery entries. This is not a claim that all historical merges satisfied current review policy or that production is ready. Native Product Reality probes cover only subsets of required evidence. Phase 9-10 and major demonstrations remain separate exit gates.
+68/72 tracked numbered milestones (94.4%): phases 0-8 respectively 8/9, 7/7, 7/7, 7/7, 10/10, 9/9, 5/8, 8/8, 7/7. The earlier count of 34 omitted five previously qualified publication/recovery entries. This is not a claim that all historical merges satisfied current review policy or that production is ready. Native Product Reality probes cover only subsets of required evidence. Phase 9-10 and major demonstrations remain separate exit gates.
+
+
+### Q0 exact-head evidence (2026-12-14)
+
+Run IDs above refer to the following exact PR heads. Nine additional numbered milestones have green aggregate test and full-preflight jobs; four remain unticked because full-preflight was not found. This is retrospective engineering evidence, not proof of historical merge ordering or live readiness. Further IG-001/006 contract changes, live activation, cutover, physical reboot, paid runs and Milestone 3 remain owner-only.
+
+| IG ID | PR | Exact head SHA |
+|---|---:|---|
+| 001 | #1038 | `4f085e6d8d855cbe8787489ccb21483580317e52` |
+| 004/040 | #1047 | `189fc4f267796d250fb45eecaed6acf52234ae18` |
+| 006 | #1042 | `6ab4c1f0d13c19ee392234fb08a3412d9e44dcde` |
+| 045 | #1035 | `adbf18701e82fcdd202fce461946595cec45b814` |
+| 060 | #1010 | `489e83d639e10de3fbc9cf5b07ee60b8903110e7` |
+| 064 | #1015 | `61999167006062ea33595e5c43cd191a8e36514f` |
+| 073 | #1023 | `f6857ef918d22cba33de9c853d84e8298be8d48d` |
+| 076 | #1026 | `646181416f6908ae696804a9f6e426f702803590` |
+| 002/066 | #1018 | `c518b760028606002ebc2fe12346c97af546c3a8` |
+| 061 | #1011 | `ab0e9a43d38893f75bce38a44d2f9f71f1333af6` |
+| 065 | #1016 | `4f0bdceca0db7348e49cf8260c6292545727bed8` |
+
 
 ## Phase 9–10 — Stress and controlled migration
 
