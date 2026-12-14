@@ -175,21 +175,34 @@ def planner_decision_id(product: str, repo: str, head: str, task: dict) -> str:
 def persist_planner_decision(
     state_root: Path, product: str, candidates: list, selected: list,
     *, priorities: list[tuple[float, int, str]] | None = None,
+    excluded: list[dict] | None = None,
 ) -> None:
     rows = []
-    selected_ids = {(repo, task.get("slice_id")) for repo, _, task in selected}
+    selected_ids = {planner_decision_id(product, repo, head, task) for repo, head, task in selected}
     if priorities is None:
         priorities = [task_outcome_priority(state_root, task) for _, _, task in candidates]
     for (repo, head, task), priority in zip(candidates, priorities, strict=True):
+        decision_id = planner_decision_id(product, repo, head, task)
+        chosen = decision_id in selected_ids
+        conflicts = [
+            {"repository": r, "slice_id": other.get("slice_id")}
+            for r, _, other in selected
+            if not chosen and (shared_contracts_conflict(task, other)
+                               or (repo == r and slice_paths_conflict(task, other)))
+        ]
+        reason = ("SELECTED_FOR_DISPATCH_CHECKS" if chosen else
+                  "CONFLICT_WITH_SELECTED" if conflicts else "PLANNER_CAPACITY_OR_PRIORITY")
         rows.append({
-            "decision_id": planner_decision_id(product, repo, head, task),
+            "decision_id": decision_id,
             "repository": repo,
             "head_sha": head,
             "slice_id": task.get("slice_id"),
             "task_class": priority[2],
             "priority_score": priority[0],
             "samples": priority[1],
-            "selected": (repo, task.get("slice_id")) in selected_ids,
+            "selected": chosen,
+            "reason": reason,
+            "conflicts_with": conflicts,
         })
     atomic_json(
         state_root / "planner-decisions" / f"{product}.json",
@@ -200,6 +213,8 @@ def persist_planner_decision(
             "candidate_count": len(rows),
             "selected_count": len(selected),
             "candidates": rows,
+            "excluded_candidates": excluded or [],
+            "enumerated_count": len(rows) + len(excluded or []),
         },
     )
 
@@ -248,6 +263,14 @@ def ready_task_batch(
         repeated_noop_slice_evidence, record_exhausted_slice_direction,
     )
     candidates: list[tuple[str, str, dict]] = []
+    excluded: list[dict] = []
+
+    def reject(repo, head, task, reason):
+        excluded.append({
+            "repository": repo, "head_sha": head, "slice_id": task.get("slice_id"),
+            "capability_id": task.get("capability_id"), "selected": False,
+            "reason": reason,
+        })
     try:
         issue_frontier = json.loads((state_root / "issue-work-frontier.json").read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, TypeError):
@@ -307,13 +330,17 @@ def ready_task_batch(
         for task in derived.get("slices", []):
             blocker = candidate_blocker(task, payload, repo, head)
             if blocker is not None:
+                reject(repo, head, task, blocker)
                 continue
             exhaustion = repeated_noop_slice_evidence(state_root, repo, task)
             if exhaustion["exhausted"]:
                 record_exhausted_slice_direction(state_root, repo, head, task, exhaustion)
+                reject(repo, head, task, "REPEATED_NO_OP_BUDGET_EXHAUSTED")
                 continue
             if conflict_check_fn(state_root, repo, task) is None:
                 candidates.append((repo, head, task))
+            else:
+                reject(repo, head, task, "ACTIVE_OWNERSHIP_OR_CONFLICT")
     # An actionable issue is NOT automatically an authorized executable
     # capability slice. In particular TRIAGE issues from the GitHub frontier
     # lack repository/head, approved paths and testable acceptance. Passing
@@ -375,6 +402,8 @@ def ready_task_batch(
         }
         if conflict_check_fn(state_root, repo, task) is None:
             candidates.append((repo, head, task))
+        else:
+            reject(repo, head, task, "ACTIVE_OWNERSHIP_OR_CONFLICT")
     atomic_json(
         state_root / "issue-execution-deferrals" / f"{product}.json",
         {
@@ -399,7 +428,7 @@ def ready_task_batch(
     priorities = [priority for priority, _ in ranked]
     selected: list[tuple[str, str, dict]] = []
     if limit <= 0:
-        persist_planner_decision(state_root, product, candidates, selected, priorities=priorities)
+        persist_planner_decision(state_root, product, candidates, selected, priorities=priorities, excluded=excluded)
         return selected
 
     from itertools import groupby
@@ -419,7 +448,7 @@ def ready_task_batch(
         ))
         if len(selected) >= limit:
             break
-    persist_planner_decision(state_root, product, candidates, selected, priorities=priorities)
+    persist_planner_decision(state_root, product, candidates, selected, priorities=priorities, excluded=excluded)
     return selected
 
 
