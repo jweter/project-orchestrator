@@ -360,8 +360,17 @@ def derive(repository: str, head: str, payload: dict[str, Any], source: str, *, 
     node = next(n for n in graph.nodes if n.capability_id == capability_id)
     decomposition = decompose_capability(node)
     try:
-        resolutions = (resolve_dependencies(repo_root, capability_id, node.depends_on,
-                                            milestone_id_by_capability=milestones) if repo_root and milestones else ())
+        # Both omitted is the legacy graph-only planning path. Once the
+        # caller requests local dependency evidence, incomplete inputs must
+        # not silently fall back to graph assertions.
+        resolutions = ()
+        if node.depends_on and (repo_root is not None or milestones is not None):
+            if repo_root is None or milestones is None:
+                raise DependencyResolutionError("local dependency evidence inputs incomplete")
+            resolutions = resolve_dependencies(
+                repo_root, capability_id, node.depends_on,
+                milestone_id_by_capability=milestones,
+            )
     except DependencyResolutionError as exc:
         result["direction_required"].append({
             "capability": capability_id, "reason": "DEPENDENCY_UNMAPPED", "evidence": str(exc)[:400],
