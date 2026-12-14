@@ -61,6 +61,7 @@ MAX_FILES = 80
 MAX_ADDED_LINES = 3000
 PASS_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
 PREFLIGHT_CHECK = re.compile(r"(?i)canonical[ -]preflight|full-preflight")
+ORCHESTRATOR_REPO = "jweter/project-orchestrator"
 
 TAG = re.compile(r"^Iron God \[(RM-[A-Za-z0-9._-]+)\]")
 PULL_URL = re.compile(r"https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/pull/(\d+)")
@@ -356,6 +357,22 @@ def classify_checks(checks: list[dict[str, Any]]) -> dict[str, Any]:
     return {"pending": pending, "failed": failed, "preflight_success": preflight, "count": len(checks)}
 
 
+def _orchestrator_required_check(
+    checks: list[dict[str, Any]], *, name: str, workflow: str,
+) -> str:
+    """Require one named check from the canonical workflow, never a lookalike."""
+    matches = [row for row in checks
+               if row.get("name") == name or row.get("context") == name]
+    if len(matches) != 1 or matches[0].get("workflowName") != workflow:
+        return "MISSING_OR_AMBIGUOUS"
+    row = matches[0]
+    if str(row.get("status") or "").upper() != "COMPLETED":
+        return "PENDING"
+    if str(row.get("conclusion") or "").upper() != "SUCCESS":
+        return "NOT_GREEN"
+    return "GREEN"
+
+
 # ---- the policy ------------------------------------------------------------------------------------------------------
 
 
@@ -479,6 +496,20 @@ def evaluate(facts: dict[str, Any], *, now: datetime) -> Verdict:
         wait.append("CHECKS_PENDING")
     if not checks["preflight_success"] and not checks["pending"] and not checks["failed"] and checks["count"]:
         refuse.append("PREFLIGHT_EVIDENCE_MISSING")
+    if str(facts["repository"]).casefold() == ORCHESTRATOR_REPO:
+        # The generic product preflight heuristic is insufficient for the
+        # orchestrator's stricter release contract. GitHub CLEAN alone does
+        # not establish the separately dispatched FULL preflight.
+        for name, workflow, label in (
+            ("full-preflight", "Preflight", "FULL_PREFLIGHT"),
+            ("test", "CI", "CI_TEST"),
+        ):
+            status = _orchestrator_required_check(facts.get("checks") or [],
+                                                  name=name, workflow=workflow)
+            if status == "PENDING":
+                wait.append(label + "_CHECK_PENDING")
+            elif status != "GREEN":
+                refuse.append(label + "_CHECK_" + status)
     merge_state = str(facts.get("merge_state") or "UNKNOWN")
     if merge_state == "DIRTY":
         refuse.append("MERGE_CONFLICT")
@@ -549,6 +580,13 @@ class GhPort:
         raw = self._gh(["pr", "list", "--repo", repo, "--state", "open", "--limit", str(MAX_PULLS_PER_REPOSITORY),
                         "--json", self.FIELDS]) or "[]"
         return [row for row in json.loads(raw) if isinstance(row, dict)]
+
+    def exact_preflight_summary(self, repo: str, summary: dict[str, Any]) -> dict[str, Any]:
+        """Reuse canonical exact-head Actions evidence recovery for manual runs."""
+        from .iron_god_merge_readiness import load_merger
+
+        verifier = load_merger(Path(__file__).resolve().parents[2])
+        return verifier.with_exact_preflight_evidence(repo, summary)
 
     def files(self, repo: str, number: int) -> list[dict[str, Any]]:
         rows = self._paged(f"repos/{repo}/pulls/{number}/files?per_page=100")
@@ -680,6 +718,15 @@ def gather(port: Port, repo: str, summary: dict[str, Any], *, scope_only: bool =
             else:
                 facts["progress_evidence"][url] = "NOT_AN_AUTHORIZED_REPOSITORY"
     if not scope_only:
+        if repo.casefold() == ORCHESTRATOR_REPO:
+            recover = getattr(port, "exact_preflight_summary", None)
+            if callable(recover):
+                enriched = recover(ORCHESTRATOR_REPO, summary)
+                # A recovery helper may add check evidence, not change the
+                # identity whose diff and review are being authorized.
+                if enriched.get("headRefOid") != head or enriched.get("number") != number:
+                    raise RuntimeError("PREFLIGHT_SUMMARY_IDENTITY_CHANGED")
+                facts["checks"] = enriched.get("statusCheckRollup") or []
         facts["threads"] = port.threads(repo, number)
         facts["quiet_since"] = port.quiet_since(repo, number, head, str(facts["created_at"] or ""))
     return facts

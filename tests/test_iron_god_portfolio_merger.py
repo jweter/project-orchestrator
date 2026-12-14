@@ -805,3 +805,77 @@ def test_checkpoint_draft_waits_even_with_green_checks(tmp_path):
     (row,) = run(tmp_path, port)
     assert row["decision"] == pm.WAIT and "DRAFT_BRANCH_UNVERIFIED" in row["reasons"]
     assert not any(call[0] in {"ready", "merge"} for call in port.calls)
+
+
+def _native_checks():
+    return [
+        {"name": "test", "workflowName": "CI",
+         "status": "COMPLETED", "conclusion": "SUCCESS"},
+        {"name": "full-preflight", "workflowName": "Preflight",
+         "status": "COMPLETED", "conclusion": "SUCCESS"},
+    ]
+
+
+@pytest.mark.parametrize("scenario,reason", [
+    ("generic", "FULL_PREFLIGHT_CHECK_MISSING_OR_AMBIGUOUS"),
+    ("missing", "FULL_PREFLIGHT_CHECK_MISSING_OR_AMBIGUOUS"),
+    ("wrong-workflow", "FULL_PREFLIGHT_CHECK_MISSING_OR_AMBIGUOUS"),
+    ("duplicate", "FULL_PREFLIGHT_CHECK_MISSING_OR_AMBIGUOUS"),
+    ("pending", "FULL_PREFLIGHT_CHECK_PENDING"),
+    ("skipped", "FULL_PREFLIGHT_CHECK_NOT_GREEN"),
+    ("missing-ci", "CI_TEST_CHECK_MISSING_OR_AMBIGUOUS"),
+    ("skipped-ci", "CI_TEST_CHECK_NOT_GREEN"),
+])
+def test_orchestrator_portfolio_gate_requires_canonical_checks(monkeypatch, scenario, reason):
+    # Isolate the verification half; scope authorization has its own tests.
+    monkeypatch.setattr(pm, "authorize", lambda facts: (None, {}, [], []))
+    rows = _native_checks()
+    if scenario == "generic":
+        rows[1] = checks()[0]
+    elif scenario == "missing":
+        rows.pop()
+    elif scenario == "wrong-workflow":
+        rows[1]["workflowName"] = "Other"
+    elif scenario == "duplicate":
+        rows.append(dict(rows[1]))
+    elif scenario == "pending":
+        rows[1].update(status="IN_PROGRESS", conclusion=None)
+    elif scenario == "skipped":
+        rows[1]["conclusion"] = "SKIPPED"
+    elif scenario == "missing-ci":
+        rows.pop(0)
+    elif scenario == "skipped-ci":
+        rows[0]["conclusion"] = "SKIPPED"
+    result = verdict(repository=pm.ORCHESTRATOR_REPO, checks=rows)
+    assert result.action not in {pm.MERGE, pm.PROMOTE}
+    assert reason in result.reasons
+    assert verdict(repository=pm.ORCHESTRATOR_REPO, checks=_native_checks()).action == pm.MERGE
+
+
+def test_portfolio_gather_recovers_manual_exact_head_preflight(monkeypatch):
+    port = FakePort()
+    summary = FakePort.summary(statusCheckRollup=_native_checks()[:1])
+    calls = []
+
+    def recover(repo, pr):
+        calls.append((repo, pr["headRefOid"]))
+        return {**pr, "statusCheckRollup": _native_checks()}
+
+    monkeypatch.setattr(port, "exact_preflight_summary", recover, raising=False)
+    gathered = pm.gather(port, pm.ORCHESTRATOR_REPO, summary)
+    assert gathered["checks"] == _native_checks()
+    assert calls == [(pm.ORCHESTRATOR_REPO, HEAD)]
+    # The read-only scope workflow must not request check evidence.
+    pm.gather(port, pm.ORCHESTRATOR_REPO, summary, scope_only=True)
+    assert len(calls) == 1
+
+
+def test_portfolio_gather_refuses_changed_recovery_identity(monkeypatch):
+    port = FakePort()
+    monkeypatch.setattr(
+        port, "exact_preflight_summary",
+        lambda repo, pr: {**pr, "headRefOid": "c" * 40},
+        raising=False,
+    )
+    with pytest.raises(RuntimeError, match="PREFLIGHT_SUMMARY_IDENTITY_CHANGED"):
+        pm.gather(port, pm.ORCHESTRATOR_REPO, FakePort.summary())
