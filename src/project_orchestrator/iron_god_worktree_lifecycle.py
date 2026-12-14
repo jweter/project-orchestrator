@@ -119,16 +119,30 @@ def assess_worktree_removal_safety(
     else:
         reasons.append(f"candidate is resolved: {context.candidate_resolution}")
 
-    missing_refs = [
-        ref
-        for ref in context.required_protected_refs
-        if context.ref_exists is not None and not context.ref_exists(ref)
-    ]
-    if missing_refs:
-        safe = False
-        reasons.append(f"required protected refs are missing: {missing_refs}")
-    elif context.required_protected_refs:
-        reasons.append("all required protected refs exist")
+    if context.required_protected_refs:
+        missing_refs: list[str] = []
+        unverified_refs: list[str] = []
+        for ref in context.required_protected_refs:
+            if context.ref_exists is None:
+                unverified_refs.append(ref)
+                continue
+            try:
+                exists = context.ref_exists(ref)
+            except (OSError, RuntimeError, ValueError):
+                unverified_refs.append(ref)
+                continue
+            if exists is False:
+                missing_refs.append(ref)
+            elif exists is not True:
+                unverified_refs.append(ref)
+        if missing_refs:
+            safe = False
+            reasons.append(f"required protected refs are missing: {missing_refs}")
+        if unverified_refs:
+            safe = False
+            reasons.append(f"required protected refs are unverified: {unverified_refs}")
+        if not missing_refs and not unverified_refs:
+            reasons.append("all required protected refs exist")
 
     return WorktreeRemovalDecision(
         worktree_path=context.worktree_path,
