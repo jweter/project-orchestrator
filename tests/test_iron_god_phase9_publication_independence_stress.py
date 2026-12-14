@@ -167,14 +167,15 @@ def test_scenario_b_storage_red_protected_work_never_silently_reclaimed():
 
     correct_decision = decide_artifact_retention(entry, pressure=BLOCKED)
     assert correct_decision.eligible_for_reclamation is False
-    (correct_result,) = audit_protected_work(((entry, correct_decision),))
+    (correct_result,) = audit_protected_work(((entry, correct_decision),), pressure=BLOCKED)
     assert correct_result.status == SAFE
+    assert correct_result.safe_to_proceed is False
 
     buggy_decision = ArtifactRetentionDecision(
         artifact_id="milestone-artifact-1",
         eligible_for_reclamation=True,
         reason="hypothetical upstream regression incorrectly claiming eligibility",
     )
-    (buggy_result,) = audit_protected_work(((entry, buggy_decision),))
+    (buggy_result,) = audit_protected_work(((entry, buggy_decision),), pressure=BLOCKED)
     assert buggy_result.status == CONFLICT
     assert buggy_result.safe_to_proceed is False
