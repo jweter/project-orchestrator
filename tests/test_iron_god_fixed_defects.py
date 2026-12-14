@@ -320,3 +320,31 @@ def test_the_shipped_registry_parses_and_every_entry_names_its_owner_authorizati
     root = Path(__file__).resolve().parents[1]
     defects = fixed.load_registry(root / fixed.REGISTRY_PATH)
     assert defects and all(d.authorization and d.fixed_commit and d.allowed_new_failures for d in defects)
+
+def mixed_checks(*checks):
+    return json.dumps([{"baseline": {"verdict": "CHECK_FAILED", "checks": list(checks)}}])
+
+
+@pytest.mark.parametrize("verdict", ["PASSED", "PASSED_ON_RERUN", "MATCHES_BASE"])
+def test_explicitly_passed_checks_do_not_hide_subsequent_known_failure(verdict):
+    passed = {"baseline": verdict, "ok": True}
+    if verdict == "MATCHES_BASE":
+        passed["new_failures"] = []
+    failed = {"baseline": "NEW_FAILURES", "ok": False, "new_failures": [STRUCT],
+              "post_failures": 2, "base_failures": 1}
+    assert fixed.new_failures(mixed_checks(passed, failed)) == (STRUCT,)
+    assert covers(tests=mixed_checks(passed, failed))
+
+
+@pytest.mark.parametrize("bad", [
+    {"baseline": "PASSED", "ok": False},
+    {"baseline": "PASSED", "ok": True, "new_failures": [FLAKY]},
+    {"baseline": "FAILED", "ok": False},
+    {"baseline": "UNEXCUSABLE_FAILURE", "ok": False, "new_failures": [STRUCT]},
+    {"baseline": "NEW_FAILURES", "new_failures": [STRUCT], "post_failures": 26, "base_failures": 0},
+    {"baseline": "NEW_FAILURES", "new_failures": [STRUCT, STRUCT]},
+    {"baseline": "NEW_FAILURES", "new_failures": ["not a test"]},
+])
+def test_incomplete_or_contradictory_baseline_evidence_stays_held(bad):
+    known = {"baseline": "NEW_FAILURES", "ok": False, "new_failures": [STRUCT]}
+    assert not covers(tests=mixed_checks(bad, known))

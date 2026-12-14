@@ -150,8 +150,33 @@ def new_failures(tests: object) -> tuple[str, ...] | None:
         if not isinstance(checks, list):
             continue
         for check in checks:
-            listed = check.get("new_failures") if isinstance(check, dict) else None
-            if not isinstance(listed, list) or any(not isinstance(node, str) for node in listed):
+            if not isinstance(check, dict):
+                return None
+            verdict = check.get("baseline")
+            listed = check.get("new_failures")
+            if verdict in ("PASSED", "PASSED_ON_RERUN", "MATCHES_BASE"):
+                # Only explicitly successful checks can contribute no new
+                # failures. Contradictory success evidence is not trustworthy.
+                if check.get("ok") is not True or (
+                    "new_failures" in check and listed != []
+                ):
+                    return None
+                continue
+            if verdict != "NEW_FAILURES" or check.get("ok") is True:
+                return None
+            if not isinstance(listed, list) or not listed or any(
+                not isinstance(node, str) or not _NODE_ID.fullmatch(node)
+                for node in listed
+            ):
+                return None
+            # The native baseline producer caps this list at 25. If a count
+            # is supplied, prove that the entire new-failure set was recorded.
+            if "post_failures" in check or "base_failures" in check:
+                post, base = check.get("post_failures"), check.get("base_failures")
+                if (type(post) is not int or type(base) is not int
+                        or base < 0 or post - base != len(listed)):
+                    return None
+            if len(set(listed)) != len(listed):
                 return None
             seen_check = True
             found.extend(listed)
