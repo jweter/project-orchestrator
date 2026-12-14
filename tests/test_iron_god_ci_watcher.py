@@ -134,3 +134,33 @@ def test_transport_error_revokes_readiness_without_inventing_ci_failure(tmp_path
             raise OSError("fixture transport unavailable")
     assert observe_ci_and_persist(store,job,Unavailable()) == "error"
     assert store.snapshot()["publications"][0]["state"] == "CI_PENDING"
+
+@pytest.mark.parametrize("newer", ["pending", "error"])
+def test_newer_unchanged_observation_fences_older_success_even_at_same_time(tmp_path, monkeypatch, newer):
+    from project_orchestrator import local_first_state as local
+
+    monkeypatch.setattr(local, "_utc", lambda: "2026-01-01T00:00:00+00:00")
+    store, job = _durable_job(tmp_path)
+    before = store.snapshot()
+
+    class Older:
+        def get_ci_status(self, job):
+            assert observe_ci_and_persist(LocalFirstState(store.path), job, Observer(newer)) == newer
+            return "success"
+
+    with pytest.raises(LocalStateError, match="STATE_CHANGED"):
+        observe_ci_and_persist(store, job, Older())
+    after = store.snapshot()
+    assert after["publications"][0]["state"] == "CI_PENDING"
+    assert after["publications"][0]["changed_at"] == before["publications"][0]["changed_at"]
+    assert after["journal"][-1]["event_type"] == "PUBLICATION_CI_OBSERVED"
+    assert after["journal"][-1]["detail"] == f"CI_OBSERVATION:{newer}"
+    assert after["milestones"] == before["milestones"]
+    assert observe_ci_and_persist(store, job, Observer("success")) == "success"
+
+
+def test_ordinary_same_state_transition_still_rejected(tmp_path):
+    store, job = _durable_job(tmp_path)
+    with pytest.raises(LocalStateError, match="INVALID_PUBLICATION_TRANSITION"):
+        store.transition_publication(milestone_id=job.milestone_id,
+                                     expected_state="CI_PENDING", next_state="CI_PENDING")

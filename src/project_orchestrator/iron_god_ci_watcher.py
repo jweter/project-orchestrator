@@ -66,6 +66,11 @@ def observe_ci_and_persist(
             or milestone["accepted_sha"] != job.accepted_sha
             or row["state"] != job.current_state or job.current_state not in _WATCH_STATES):
         raise LocalStateError("PUBLICATION_IDENTITY_CHANGED")
+    revisions = [event["event_id"] for event in snapshot["journal"]
+                 if event["milestone_id"] == job.milestone_id]
+    if not revisions or any(type(value) is not int or value <= 0 for value in revisions):
+        raise LocalStateError("PUBLICATION_IDENTITY_UNAVAILABLE")
+    revision = max(revisions)
     try:
         observed = adapter.get_ci_status(job)
     except Exception:
@@ -79,16 +84,12 @@ def observe_ci_and_persist(
         target = "CI_FAILED"
     else:
         target = "CI_PENDING"
-    if target != current:
-        store.transition_publication(
-            milestone_id=job.milestone_id, expected_state=current, next_state=target,
-            detail=f"CI_OBSERVATION:{observed}", expected_changed_at=row["changed_at"],
-            expected_repository=job.repository, expected_accepted_sha=job.accepted_sha,
-        )
-    else:
-        # No-op observations must not be reported as current if a concurrent
-        # publication transition occurred during the network read.
-        latest = store.snapshot()
-        if row not in latest["publications"] or milestone not in latest["milestones"]:
-            raise LocalStateError("PUBLICATION_STATE_CHANGED")
+    # Journal identity is monotonic even when the clock repeats or rolls back.
+    # Every observation (including a no-op) must atomically consume its revision.
+    store.transition_publication(
+        milestone_id=job.milestone_id, expected_state=current, next_state=target,
+        detail=f"CI_OBSERVATION:{observed}", expected_changed_at=row["changed_at"],
+        expected_repository=job.repository, expected_accepted_sha=job.accepted_sha,
+        expected_event_id=revision, ci_observation=True,
+    )
     return observed
