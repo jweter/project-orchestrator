@@ -148,3 +148,18 @@ def test_zero_slice_requests_with_real_worktree_scan_is_not_clean(tmp_path):
     assert report.slice_states == ()
     assert report.has_coverage is False
     assert report.clean is False
+
+
+def test_known_dirty_worktree_prevents_clean_recovery_report(tmp_path):
+    repo = _init_repo(tmp_path / "repo")
+    _git(repo, "config", "core.autocrlf", "false")
+    wt = _add_worktree(repo, tmp_path / "wt-known", "known-branch")
+    (wt / "unresolved.py").write_text("unfinished = True\n", encoding="utf-8")
+    report = build_recovery_reconstruction_report(
+        repo, _authorized_state_root(tmp_path),
+        (SliceReconstructionRequest(slice_id="slice-x", milestone_id="M-x"),),
+        known_worktree_names=frozenset({repo.name, wt.name}),
+    )
+    assert report.has_quarantined_worktree is True
+    assert report.clean is False
+    assert (wt / "unresolved.py").exists()
