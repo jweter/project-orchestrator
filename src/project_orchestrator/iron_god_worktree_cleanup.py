@@ -376,9 +376,11 @@ def remove_one(state_root: Path, row: dict[str, Any]) -> dict[str, Any]:
     # using the existing archived-dirty removal path.
     try:
         current = classify(Path(state_root) / "iron-god-products", worktree)
-        if current != row:
+        if current.get("class") not in REMOVABLE or any(
+            row.get(key) != value for key, value in current.items()
+        ):
             return {**row, "result": "KEPT_WORKTREE_STATE_CHANGED", "archive": str(archive)}
-        if _evidence(worktree, current, clone) != evidence:
+        if _evidence(worktree, row, clone) != evidence:
             return {**row, "result": "KEPT_WORKTREE_EVIDENCE_CHANGED", "archive": str(archive)}
     except (CleanupEvidenceError, OSError, ValueError):
         return {**row, "result": "KEPT_GIT_EVIDENCE_UNAVAILABLE", "archive": str(archive)}
