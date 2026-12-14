@@ -47,6 +47,46 @@ class StateConflict(RuntimeError):
     """An idempotency key was reused for different immutable evidence."""
 
 
+# Each version is a tuple of individual statements, executed in the same
+# transaction as its ledger entry. Never use executescript (implicit commit).
+_MIGRATIONS: tuple[tuple[str, ...], ...] = (
+    (
+        """CREATE TABLE IF NOT EXISTS events (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                evidence_json TEXT NOT NULL,
+                recorded_at TEXT NOT NULL
+            )""",
+        """CREATE TABLE IF NOT EXISTS leases (
+                resource TEXT PRIMARY KEY,
+                lease_id TEXT NOT NULL UNIQUE,
+                owner_id TEXT NOT NULL,
+                owner_fingerprint TEXT NOT NULL,
+                claimed_at TEXT NOT NULL,
+                heartbeat_at TEXT NOT NULL
+            )""",
+        """CREATE TRIGGER IF NOT EXISTS events_immutable_update
+                BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'immutable event'); END""",
+        """CREATE TRIGGER IF NOT EXISTS events_immutable_delete
+                BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'immutable event'); END""",
+    ),
+)
+
+
+def schema_version(db: sqlite3.Connection) -> int:
+    """Validate the entire migration history, not just its highest version."""
+    versions = [row[0] for row in db.execute(
+        "SELECT version FROM schema_migrations ORDER BY version"
+    )]
+    if versions and versions[-1] > SCHEMA_VERSION:
+        raise StateConflict("future schema; downgrade refused")
+    if versions != list(range(1, len(versions) + 1)):
+        raise StateConflict("invalid schema migration history")
+    return len(versions)
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -86,12 +126,14 @@ class LocalStateStore:
         return db
 
     @contextmanager
-    def _write(self) -> Iterator[sqlite3.Connection]:
+    def _write(self, *, migrating: bool = False) -> Iterator[sqlite3.Connection]:
         self._require_owner_release()
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 self._require_owner_release()
+                if not migrating and schema_version(db) != SCHEMA_VERSION:
+                    raise StateConflict("schema migration required before writing")
                 yield db
                 self._require_owner_release()
                 db.execute("COMMIT")
@@ -101,42 +143,26 @@ class LocalStateStore:
                 raise
 
     def initialize(self) -> None:
-        """Install schema v1; deterministic, repeatable, without deleting prior data."""
+        """Apply ordered forward-only migrations atomically; preserve prior data."""
         self._require_owner_release()
+        if len(_MIGRATIONS) != SCHEMA_VERSION:
+            raise StateConflict("schema migration registry/version mismatch")
         with closing(self._connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")
-        with self._write() as db:
+        with self._write(migrating=True) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS schema_migrations (
                 version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL
             )""")
-            current = db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
-            if current is not None and int(current) > SCHEMA_VERSION:
-                raise StateConflict("future schema; downgrade refused")
-            if current is None:
-                db.execute("""CREATE TABLE IF NOT EXISTS events (
-                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-                    event_id TEXT NOT NULL UNIQUE,
-                    kind TEXT NOT NULL,
-                    subject TEXT NOT NULL,
-                    evidence_json TEXT NOT NULL,
-                    recorded_at TEXT NOT NULL
-                )""")
-                db.execute("""CREATE TABLE IF NOT EXISTS leases (
-                    resource TEXT PRIMARY KEY,
-                    lease_id TEXT NOT NULL UNIQUE,
-                    owner_id TEXT NOT NULL,
-                    owner_fingerprint TEXT NOT NULL,
-                    claimed_at TEXT NOT NULL,
-                    heartbeat_at TEXT NOT NULL
-                )""")
-                db.execute("""CREATE TRIGGER IF NOT EXISTS events_immutable_update
-                    BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'immutable event'); END""")
-                db.execute("""CREATE TRIGGER IF NOT EXISTS events_immutable_delete
-                    BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'immutable event'); END""")
+            current = schema_version(db)
+            if current == 0 and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name IN ('events', 'leases')"
+            ).fetchone():
+                raise StateConflict("unversioned existing state; migration refused")
+            for version in range(current + 1, SCHEMA_VERSION + 1):
+                for statement in _MIGRATIONS[version - 1]:
+                    db.execute(statement)
                 db.execute("INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
-                           (SCHEMA_VERSION, _now()))
-            elif int(current) != SCHEMA_VERSION:
-                raise StateConflict("unsupported schema migration")
+                           (version, _now()))
 
     @staticmethod
     def _event(db: sqlite3.Connection, event_id: str, kind: str,
@@ -235,7 +261,7 @@ class LocalStateStore:
         db = sqlite3.connect(f"{self.database.resolve().as_uri()}?mode=ro", uri=True)
         db.row_factory = sqlite3.Row
         try:
-            version = db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+            version = schema_version(db)
             if version != SCHEMA_VERSION:
                 raise StateConflict("unrecognized schema version")
             events = [dict(row) for row in db.execute(

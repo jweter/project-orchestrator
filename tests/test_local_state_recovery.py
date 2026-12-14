@@ -222,3 +222,15 @@ def test_export_and_backup_publication_is_no_overwrite_even_after_race(sample, t
     with pytest.raises(OSError):
         export_snapshot(store, target)
     assert target.read_bytes() == b"created by other worker"
+
+
+def test_invalid_schema_history_blocks_health_backup_and_export(sample, tmp_path):
+    store, _ = sample
+    with sqlite3.connect(store.database) as db:
+        db.execute("INSERT INTO schema_migrations VALUES (0, 'invalid')")
+    assert health_check(store)["status"] == "UNHEALTHY"
+    with pytest.raises(RuntimeError, match="not healthy"):
+        online_backup(store, tmp_path / "invalid.sqlite")
+    with pytest.raises(RuntimeError, match="not healthy"):
+        export_snapshot(store, tmp_path / "invalid.json")
+    assert not list(tmp_path.glob("invalid.*"))
