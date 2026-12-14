@@ -18,8 +18,15 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
     "BRANCH_PUBLISHED": frozenset({"PR_OPEN", "TRANSPORT_BLOCKED"}),
     "PR_OPEN": frozenset({"CI_PENDING"}),
     "CI_PENDING": frozenset({"REVIEW_PENDING", "CI_FAILED"}),
-    "REVIEW_PENDING": frozenset({"MERGE_READY", "REVIEW_CHANGES_REQUIRED"}),
-    "MERGE_READY": frozenset({"MERGED", "BASE_DIVERGED"}),
+    # A previous green result is not permanent authority. A CI rerun or
+    # changed review must invalidate readiness without fabricating a merge.
+    "REVIEW_PENDING": frozenset({
+        "MERGE_READY", "REVIEW_CHANGES_REQUIRED", "CI_PENDING", "CI_FAILED",
+    }),
+    "MERGE_READY": frozenset({
+        "MERGED", "BASE_DIVERGED", "CI_PENDING", "CI_FAILED",
+        "REVIEW_PENDING", "REVIEW_CHANGES_REQUIRED",
+    }),
     "MERGED": frozenset({"RELEASE_SYNCED"}),
     "RELEASE_SYNCED": frozenset(),
     "PUBLICATION_DEFERRED": frozenset({"READY_TO_PUBLISH"}),

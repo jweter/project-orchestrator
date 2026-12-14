@@ -57,36 +57,63 @@ def _trigger_valid(db: sqlite3.Connection, name: str, operation: str) -> bool:
 
 
 def _invalid_claims(db: sqlite3.Connection) -> int:
-    """Check the complete immutable claim receipt against every live lease."""
+    """Replay reserved lease transitions and compare the complete live projection."""
+    active: dict[str, tuple[str, str, str]] = {}
+    resources: set[str] = set()
+    seen: set[str] = set()
     invalid = 0
-    for lease in db.execute(
-        "SELECT resource,lease_id,owner_id,owner_fingerprint FROM leases"
+    for event in db.execute(
+        "SELECT event_id,kind,subject,evidence_json FROM events "
+        "WHERE event_id GLOB 'lease-claimed:*' OR event_id GLOB 'lease-released:*' "
+        "ORDER BY sequence"
     ):
-        event = db.execute(
-            "SELECT kind,subject,evidence_json FROM events WHERE event_id=?",
-            ("lease-claimed:" + lease["lease_id"],),
-        ).fetchone()
-        if event is None or event["kind"] != "WORKER_CLAIMED" or event["subject"] != lease["resource"]:
-            invalid += 1
-            continue
+        prefix, token = event["event_id"].split(":", 1)
+        resource = event["subject"]
         try:
             evidence = json.loads(event["evidence_json"])
         except (ValueError, TypeError):
             invalid += 1
             continue
-        if not isinstance(evidence, dict) or evidence != {
-            "lease_id": lease["lease_id"],
-            "owner_id": lease["owner_id"],
-            "owner_fingerprint": lease["owner_fingerprint"],
-        }:
+        if not token or not resource or not isinstance(evidence, dict):
             invalid += 1
-    return invalid
-
+            continue
+        owner = evidence.get("owner_id")
+        fingerprint = evidence.get("owner_fingerprint")
+        if prefix == "lease-claimed":
+            if (event["kind"] != "WORKER_CLAIMED" or token in seen
+                    or resource in resources or evidence.get("lease_id") != token
+                    or not isinstance(owner, str) or not owner
+                    or not isinstance(fingerprint, str) or not fingerprint
+                    or set(evidence) != {"lease_id", "owner_id", "owner_fingerprint"}):
+                invalid += 1
+                continue
+            seen.add(token)
+            resources.add(resource)
+            active[token] = (resource, owner, fingerprint)
+        else:
+            claim = active.get(token)
+            if (event["kind"] != "WORKER_RELEASED" or claim is None
+                    or resource != claim[0]
+                    or evidence != {"lease_id": token, "owner_id": claim[1]}):
+                invalid += 1
+                continue
+            del active[token]
+            resources.remove(resource)
+    actual = {
+        row["lease_id"]: (row["resource"], row["owner_id"], row["owner_fingerprint"])
+        for row in db.execute(
+            "SELECT resource,lease_id,owner_id,owner_fingerprint FROM leases"
+        )
+    }
+    return invalid + sum(active.get(token) != actual.get(token)
+                         for token in active.keys() | actual.keys())
 
 def health_check(store: LocalStateStore) -> dict[str, object]:
     """Non-mutating state inspection. Any ambiguous evidence is UNHEALTHY."""
     try:
         with closing(_readonly(store.database)) as db:
+            # All health observations must use one SQLite read snapshot.
+            db.execute("BEGIN")
             integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
             # SQLite immutable readers report journal_mode=off; derive WAL mode
             # from the durable database header without opening writable sidecars.
@@ -184,6 +211,15 @@ def online_backup(store: LocalStateStore, target: Path) -> dict[str, object]:
             version = schema_version(backup_db)
             if version != SCHEMA_VERSION:
                 raise RuntimeError("backup schema version mismatch")
+            # The source may change after its initial health check. Validate
+            # the sealed copy itself before publishing it as recovery evidence.
+            if not all((
+                _trigger_valid(backup_db, "events_immutable_update", "update"),
+                _trigger_valid(backup_db, "events_immutable_delete", "delete"),
+            )):
+                raise RuntimeError("backup event immutability verification failed")
+            if _invalid_claims(backup_db):
+                raise RuntimeError("backup lease journal verification failed")
             events = backup_db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
             leases = backup_db.execute("SELECT COUNT(*) FROM leases").fetchone()[0]
         store._require_owner_release()

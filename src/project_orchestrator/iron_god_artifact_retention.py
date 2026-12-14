@@ -56,6 +56,7 @@ class ArtifactEntry:
     artifact_id: str
     checkpoint_class: int
     in_active_use: bool
+    no_longer_relevant: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -74,9 +75,12 @@ def decide_artifact_retention(
 
     Only checkpoint Class 1 (Worker Commit) artifacts may ever be
     reclaimed. Even a Class 1 artifact is never eligible while HEALTHY
-    or while in active use.
+    or while in active use. Explicit proof that the worker artifact is no
+    longer relevant is also required.
     """
-    if entry.checkpoint_class not in KNOWN_CHECKPOINT_CLASSES:
+    if not isinstance(entry.artifact_id, str) or not entry.artifact_id.strip():
+        return ArtifactRetentionDecision(entry.artifact_id, False, "identity unverified")
+    if type(entry.checkpoint_class) is not int or entry.checkpoint_class not in KNOWN_CHECKPOINT_CLASSES:
         raise UnknownCheckpointClassError(
             f"unknown checkpoint class: {entry.checkpoint_class!r}"
         )
@@ -92,7 +96,7 @@ def decide_artifact_retention(
             reason=f"checkpoint class {entry.checkpoint_class} is protected; never eligible",
         )
 
-    if entry.in_active_use:
+    if entry.in_active_use is not False:
         return ArtifactRetentionDecision(
             artifact_id=entry.artifact_id,
             eligible_for_reclamation=False,
@@ -104,6 +108,13 @@ def decide_artifact_retention(
             artifact_id=entry.artifact_id,
             eligible_for_reclamation=False,
             reason="storage is HEALTHY; no reclamation pressure",
+        )
+
+    if entry.no_longer_relevant is not True:
+        return ArtifactRetentionDecision(
+            artifact_id=entry.artifact_id,
+            eligible_for_reclamation=False,
+            reason="worker artifact relevance unresolved; preserve local work",
         )
 
     return ArtifactRetentionDecision(

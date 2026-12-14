@@ -17,6 +17,7 @@ from project_orchestrator.local_storage_pressure import (
 
 def _entry(**overrides) -> CacheEntry:
     defaults = dict(cache_id="cache-001", kind="pytest_cache", in_active_use=False)
+    defaults["regenerable"] = True
     defaults.update(overrides)
     return CacheEntry(**defaults)
 
@@ -46,3 +47,25 @@ def test_idle_cache_eligible_under_pressure(pressure):
 def test_in_active_use_cache_never_eligible(pressure):
     decision = decide_cache_retention(_entry(in_active_use=True), pressure=pressure)
     assert decision.eligible_for_pruning is False
+
+
+@pytest.mark.parametrize("unknown", [None, False, 0, 1, "yes"])
+def test_reclamation_requires_explicit_positive_evidence(unknown):
+    result = decide_cache_retention(_entry(regenerable=unknown), pressure=BLOCKED)
+    assert result.eligible_for_pruning is False
+
+
+@pytest.mark.parametrize("unknown", [None, 0, "", "false"])
+def test_unknown_activity_is_not_idle(unknown):
+    result = decide_cache_retention(_entry(in_active_use=unknown), pressure=BLOCKED)
+    assert result.eligible_for_pruning is False
+
+
+def test_missing_identity_is_preserved():
+    result = decide_cache_retention(_entry(cache_id=" "), pressure=BLOCKED)
+    assert result.eligible_for_pruning is False
+
+
+def test_legacy_entry_without_reclamation_evidence_is_preserved():
+    entry = CacheEntry("legacy", "ollama_model_cache", False)
+    assert decide_cache_retention(entry, pressure=BLOCKED).eligible_for_pruning is False

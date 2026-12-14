@@ -292,3 +292,70 @@ def test_prepared_intent_replay_rejects_divergent_context(store: LocalFirstState
     with pytest.raises(LocalStateError, match="ACCEPTANCE_INTENT_IDENTITY_CONFLICT"):
         store.prepare_acceptance(**{**kwargs, "context_json": '{"different":true}'})
     assert store.snapshot() == before
+
+
+def test_repository_aliases_share_transactional_publication_lane(store):
+    from concurrent.futures import ThreadPoolExecutor
+
+    accept(store, "s1")
+    store.record_accepted_milestone(
+        repository=REPO.lower(), milestone_id="s2", accepted_sha="b" * 40,
+        verification_sha256=RECEIPT, product_reality="PASSED",
+    )
+
+    def claim(ident):
+        try:
+            store.transition_publication(
+                milestone_id=ident, expected_state="READY", next_state="PUSHING"
+            )
+            return "CLAIMED"
+        except LocalStateError as exc:
+            return str(exc)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(claim, ("s1", "s2")))
+    assert sorted(results) == ["CLAIMED", "REPOSITORY_PUBLICATION_LANE_OCCUPIED"]
+    reopened = LocalFirstState(store.path)
+    assert sum(p["state"] == "PUSHING" for p in reopened.snapshot()["publications"]) == 1
+
+
+@pytest.mark.parametrize("next_state", ["CI_PENDING", "MERGED"])
+def test_legacy_duplicate_active_lanes_cannot_advance(store, next_state):
+    accept(store, "s1")
+    store.record_accepted_milestone(
+        repository=REPO.lower(), milestone_id="s2", accepted_sha="b" * 40,
+        verification_sha256=RECEIPT, product_reality="PASSED",
+    )
+    # Model a legacy database containing conflicting active rows.
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE publications SET state='MERGE_READY' WHERE milestone_id='s1'")
+        db.execute("UPDATE publications SET state='PUSHING' WHERE milestone_id='s2'")
+    before = store.snapshot()
+    with pytest.raises(LocalStateError, match="LANE_OCCUPIED"):
+        store.transition_publication(milestone_id="s1", expected_state="MERGE_READY",
+                                     next_state=next_state)
+    assert store.snapshot() == before
+    store.transition_publication(milestone_id="s2", expected_state="PUSHING",
+                                 next_state="DEFERRED")
+    store.transition_publication(milestone_id="s1", expected_state="MERGE_READY",
+                                 next_state=next_state)
+
+
+@pytest.mark.parametrize("revoked", ["CI_PENDING", "CI_FAILED", "REVIEW_PENDING"])
+def test_revoked_merge_readiness_persists_across_restart(store, revoked):
+    accept(store)
+    for before, after in zip(
+        ("READY", "PUSHING", "PR_OPEN", "CI_PENDING", "REVIEW_PENDING"),
+        ("PUSHING", "PR_OPEN", "CI_PENDING", "REVIEW_PENDING", "MERGE_READY"),
+    ):
+        store.transition_publication(milestone_id="s1", expected_state=before,
+                                     next_state=after)
+    store.transition_publication(milestone_id="s1", expected_state="MERGE_READY",
+                                 next_state=revoked)
+    reopened = LocalFirstState(store.path)
+    assert reopened.snapshot()["publications"][0]["state"] == revoked
+    assert reopened.snapshot()["journal"][-1]["event_type"] == "PUBLICATION_" + revoked
+    with pytest.raises(LocalStateError, match="STATE_CHANGED"):
+        reopened.transition_publication(milestone_id="s1", expected_state="MERGE_READY",
+                                        next_state="MERGED")
+    assert reopened.snapshot()["milestones"][0]["accepted_sha"] == HEAD

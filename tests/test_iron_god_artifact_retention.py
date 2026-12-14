@@ -17,6 +17,7 @@ from project_orchestrator.local_storage_pressure import (
 
 def _entry(**overrides) -> ArtifactEntry:
     defaults = dict(artifact_id="artifact-001", checkpoint_class=1, in_active_use=False)
+    defaults["no_longer_relevant"] = True
     defaults.update(overrides)
     return ArtifactEntry(**defaults)
 
@@ -67,3 +68,31 @@ def test_class_one_idle_eligible_under_pressure(pressure):
         pressure=pressure,
     )
     assert decision.eligible_for_reclamation is True
+
+
+@pytest.mark.parametrize("unknown", [None, False, 0, 1, "yes"])
+def test_reclamation_requires_explicit_positive_evidence(unknown):
+    result = decide_artifact_retention(_entry(no_longer_relevant=unknown), pressure=BLOCKED)
+    assert result.eligible_for_reclamation is False
+
+
+@pytest.mark.parametrize("unknown", [None, 0, "", "false"])
+def test_unknown_activity_is_not_idle(unknown):
+    result = decide_artifact_retention(_entry(in_active_use=unknown), pressure=BLOCKED)
+    assert result.eligible_for_reclamation is False
+
+
+def test_missing_identity_is_preserved():
+    result = decide_artifact_retention(_entry(artifact_id=" "), pressure=BLOCKED)
+    assert result.eligible_for_reclamation is False
+
+
+def test_legacy_entry_without_reclamation_evidence_is_preserved():
+    entry = ArtifactEntry("legacy", 1, False)
+    assert decide_artifact_retention(entry, pressure=BLOCKED).eligible_for_reclamation is False
+
+
+@pytest.mark.parametrize("invalid", [True, False, 1.0, "1"])
+def test_invalid_checkpoint_class_not_coerced_to_worker_class(invalid):
+    with pytest.raises(UnknownCheckpointClassError):
+        decide_artifact_retention(_entry(checkpoint_class=invalid), pressure=BLOCKED)
