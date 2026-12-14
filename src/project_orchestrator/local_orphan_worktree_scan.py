@@ -240,11 +240,13 @@ def scan_worktrees(repo_root: Path, state_root: Path) -> list[WorktreeClassifica
             reconciled.append(classification)
     for path, entry in second.items():
         if path not in initial_paths:
+            classification = classify_worktree(entry)
             reconciled.append(
                 replace(
-                    classify_worktree(entry),
+                    classification,
                     ambiguous=True,
-                    notes=("worktree registered during scan; rescan required",),
+                    notes=classification.notes
+                    + ("worktree registered during scan; rescan required",),
                 )
             )
     # The second registry read (and any new-entry classification) can race
