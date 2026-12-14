@@ -70,16 +70,18 @@ def test_calling_when_not_in_review_pending_propagates_illegal_transition():
 
 def _durable(tmp_path, state):
     store = LocalFirstState(tmp_path / "review.sqlite")
-    job = replace(_job(state), repository="jweter/VoiceStudio")
+    job = replace(_job("READY_TO_PUBLISH"), repository="jweter/VoiceStudio",
+                  github_base_sha="b"*40, verification_receipt_ref="f"*64)
     store.record_accepted_milestone(repository=job.repository, milestone_id=job.milestone_id,
         accepted_sha=job.accepted_sha, verification_sha256="f"*64, product_reality="NOT_REQUIRED")
+    store.bind_publication_contract(job)
     states = ("READY", "PUSHING", "PR_OPEN", "CI_PENDING", "REVIEW_PENDING", "MERGE_READY")
     for previous, target in zip(states, states[1:]):
         store.transition_publication(milestone_id=job.milestone_id,
                                      expected_state=previous, next_state=target)
         if target == state:
             break
-    return store, job
+    return store, store.publication_job(job.milestone_id)
 
 
 class Observer:

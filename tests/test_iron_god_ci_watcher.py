@@ -67,15 +67,17 @@ def test_calling_when_not_in_ci_pending_propagates_illegal_transition():
 
 def _durable_job(tmp_path, state="CI_PENDING"):
     store = LocalFirstState(tmp_path / "queue.sqlite")
-    job = replace(_job(state), repository="jweter/VoiceStudio")
+    job = replace(_job("READY_TO_PUBLISH"), repository="jweter/VoiceStudio",
+                  github_base_sha="b"*40, verification_receipt_ref="f"*64)
     store.record_accepted_milestone(repository=job.repository, milestone_id=job.milestone_id,
         accepted_sha=job.accepted_sha, verification_sha256="f"*64, product_reality="NOT_REQUIRED")
+    store.bind_publication_contract(job)
     for current, target in zip(("READY","PUSHING","PR_OPEN","CI_PENDING","REVIEW_PENDING"),
                                ("PUSHING","PR_OPEN","CI_PENDING","REVIEW_PENDING","MERGE_READY")):
         store.transition_publication(milestone_id=job.milestone_id, expected_state=current,next_state=target)
         if target == state:
             break
-    return store, job
+    return store, store.publication_job(job.milestone_id)
 
 
 class Observer:
@@ -156,7 +158,7 @@ def test_newer_unchanged_observation_fences_older_success_even_at_same_time(tmp_
     assert after["journal"][-1]["event_type"] == "PUBLICATION_CI_OBSERVED"
     assert after["journal"][-1]["detail"] == f"CI_OBSERVATION:{newer}"
     assert after["milestones"] == before["milestones"]
-    assert observe_ci_and_persist(store, job, Observer("success")) == "success"
+    assert observe_ci_and_persist(store, store.publication_job(job.milestone_id), Observer("success")) == "success"
 
 
 def test_ordinary_same_state_transition_still_rejected(tmp_path):

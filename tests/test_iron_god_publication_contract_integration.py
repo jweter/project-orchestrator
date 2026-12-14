@@ -85,3 +85,41 @@ def test_stale_projected_identity_rejected_before_transport(tmp_path):
 
     with pytest.raises(LocalStateError, match="IDENTITY_CHANGED"):
         observe_ci_and_persist(store, replace(job, accepted_sha="f"*40), NoRead())
+
+@pytest.mark.parametrize("change", [
+    {"required_ci": ("lookalike",)}, {"required_review_policy": "none"},
+    {"publication_branch": "iron-god/publication/other"}, {"github_base_sha": "d"*40},
+    {"verification_receipt_ref": "d"*64},
+])
+@pytest.mark.parametrize("watch", ["ci", "review"])
+def test_same_sha_cannot_substitute_durable_policy(tmp_path, change, watch):
+    store, initial = _prepare(tmp_path)
+    if watch == "review":
+        observe_ci_and_persist(store, store.publication_job(initial.milestone_id), Observer())
+    job = store.publication_job(initial.milestone_id)
+
+    class NoRead:
+        def get_ci_status(self, job):
+            pytest.fail("forged policy must not query CI")
+
+        def get_review_status(self, job):
+            pytest.fail("forged policy must not query review")
+
+    operation = observe_ci_and_persist if watch == "ci" else observe_review_and_persist
+    with pytest.raises(LocalStateError, match="CONTRACT_IDENTITY_CHANGED"):
+        operation(store, replace(job, **change), NoRead())
+
+
+def test_unbound_job_cannot_query_remote(tmp_path):
+    store, initial = _prepare(tmp_path)
+    job = store.publication_job(initial.milestone_id)
+    import sqlite3
+    with sqlite3.connect(store.path) as db:
+        db.execute("DELETE FROM publication_contracts")
+
+    class NoRead:
+        def get_ci_status(self, job):
+            pytest.fail("unbound job must not query remote")
+
+    with pytest.raises(LocalStateError, match="UNBOUND"):
+        observe_ci_and_persist(store, job, NoRead())

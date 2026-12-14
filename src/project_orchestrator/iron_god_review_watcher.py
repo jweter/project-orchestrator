@@ -63,6 +63,12 @@ def observe_review_and_persist(
             or row["state"] != job.current_state
             or job.current_state not in {"REVIEW_PENDING", "MERGE_READY"}):
         raise LocalStateError("PUBLICATION_IDENTITY_CHANGED")
+    # A caller cannot replace required CI, review policy or branch metadata
+    # while preserving the same accepted SHA. Unbound legacy jobs must be
+    # reconciled before remote observation. The journal fence below still
+    # rejects a state change during either of these reads or remote I/O.
+    if store.publication_job(job.milestone_id) != job:
+        raise LocalStateError("PUBLICATION_CONTRACT_IDENTITY_CHANGED")
     revisions = [event["event_id"] for event in snapshot["journal"]
                  if event["milestone_id"] == job.milestone_id]
     if not revisions or any(type(value) is not int or value <= 0 for value in revisions):
