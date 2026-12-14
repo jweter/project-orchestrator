@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -467,6 +467,70 @@ class LocalFirstState:
                 return validate_publication_job(payload)
             except (ValueError, TypeError, KeyError, OverflowError, OSError, PublicationJobError) as exc:
                 raise LocalStateError("PUBLICATION_CONTRACT_UNVERIFIED") from exc
+
+    def record_release_observation(
+        self, job: PublicationJob, released_sha: str, *, expected_repository_event_id: int,
+    ) -> str:
+        """Persist caller-verified release evidence without rewriting accepted lineage.
+
+        This is a persistence primitive. The caller must authenticate the remote
+        merge, exact squash parent, tree and default tip. Outstanding jobs require
+        reconciliation; do not silently rebase or dispatch them.
+        """
+        if (job.current_state != "MERGED" or not isinstance(released_sha, str)
+                or not re.fullmatch(r"[0-9a-f]{40}", released_sha)
+                or released_sha in {"0"*40, job.github_base_sha}
+                or type(expected_repository_event_id) is not int
+                or expected_repository_event_id <= 0):
+            raise LocalStateError("INVALID_RELEASE_OBSERVATION")
+        payload = self._contract_payload(replace(
+            job, current_state="READY_TO_PUBLISH", last_error=None, retry_history=(),
+        ))
+        with closing(self._connect()) as db:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                state = self._check_contract_identity(db, job)
+                bound = db.execute("SELECT contract_json FROM publication_contracts "
+                                   "WHERE milestone_id=?", (job.milestone_id,)).fetchone()
+                revision = db.execute(
+                    "SELECT MAX(j.event_id) FROM journal j JOIN milestones m USING(milestone_id) "
+                    "WHERE m.repository=? COLLATE NOCASE", (job.repository,),
+                ).fetchone()[0]
+                if (state != "MERGED" or bound is None or bound["contract_json"] != payload
+                        or revision != expected_repository_event_id):
+                    raise LocalStateError("PUBLICATION_STATE_CHANGED")
+                successors = db.execute(
+                    "SELECT milestone_id FROM publications WHERE repository=? COLLATE NOCASE "
+                    "AND milestone_id<>? AND state NOT IN ('MERGED','RELEASE_SYNCED') "
+                    "ORDER BY milestone_id", (job.repository, job.milestone_id),
+                ).fetchall()
+                held = bool(successors)
+                detail = json.dumps({
+                    "released_sha": released_sha, "accepted_sha": job.accepted_sha,
+                    "publication_id": job.publication_id,
+                    "reconciliation_required_milestones": [row[0] for row in successors],
+                }, sort_keys=True, separators=(",", ":"))
+                kind = "PUBLICATION_RELEASE_OBSERVED" if held else "PUBLICATION_RELEASE_SYNCED"
+                previous = db.execute(
+                    "SELECT event_type,detail FROM journal WHERE milestone_id=? "
+                    "AND event_type IN ('PUBLICATION_RELEASE_OBSERVED','PUBLICATION_RELEASE_SYNCED') "
+                    "ORDER BY event_id DESC LIMIT 1", (job.milestone_id,),
+                ).fetchone()
+                if previous is not None:
+                    try:
+                        if json.loads(previous["detail"])["released_sha"] != released_sha:
+                            raise LocalStateError("RELEASE_IDENTITY_CONFLICT")
+                    except (ValueError, TypeError, KeyError) as exc:
+                        raise LocalStateError("RELEASE_EVIDENCE_INVALID") from exc
+                    if held and previous["event_type"] == kind and previous["detail"] == detail:
+                        return "RECONCILIATION_REQUIRED"
+                now = _utc()
+                if not held:
+                    db.execute("UPDATE publications SET state='RELEASE_SYNCED',last_error=NULL,"
+                               "changed_at=? WHERE milestone_id=?", (now, job.milestone_id))
+                db.execute("INSERT INTO journal(milestone_id,event_type,detail,occurred_at) "
+                           "VALUES (?,?,?,?)", (job.milestone_id, kind, detail, now))
+                return "RECONCILIATION_REQUIRED" if held else "RELEASE_SYNCED"
 
     def defer_transport_failure(self, *, milestone_id: str, detail: str) -> None:
         """Record a confirmed pre-PR transport failure and defer atomically.

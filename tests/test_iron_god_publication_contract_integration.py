@@ -123,3 +123,81 @@ def test_unbound_job_cannot_query_remote(tmp_path):
 
     with pytest.raises(LocalStateError, match="UNBOUND"):
         observe_ci_and_persist(store, job, NoRead())
+
+def _merged(tmp_path):
+    store, initial = _prepare(tmp_path)
+    observe_ci_and_persist(store, store.publication_job(initial.milestone_id), Observer())
+    observe_review_and_persist(store, store.publication_job(initial.milestone_id), Observer())
+    store.transition_publication(milestone_id=initial.milestone_id,
+                                 expected_state="MERGE_READY", next_state="MERGED")
+    return store, store.publication_job(initial.milestone_id)
+
+
+class ReleaseObservation:
+    def observe(self, clone, job, pr_number, queued):
+        from project_orchestrator.iron_god_post_merge_sync import PostMergeSyncResult
+        assert pr_number == 42 and not queued
+        return PostMergeSyncResult(job.repository, "e"*40, ())
+
+
+def test_release_observation_survives_reopen(tmp_path):
+    import json
+    from project_orchestrator.iron_god_post_merge_sync import observe_release_and_persist
+    store, job = _merged(tmp_path)
+    accepted = store.snapshot()["milestones"]
+    assert observe_release_and_persist(store, tmp_path, job, 42, ReleaseObservation()) == "RELEASE_SYNCED"
+    reopened = LocalFirstState(store.path)
+    assert reopened.publication_job(job.milestone_id).current_state == "RELEASE_SYNCED"
+    receipt = reopened.snapshot()["journal"][-1]
+    assert receipt["event_type"] == "PUBLICATION_RELEASE_SYNCED"
+    assert json.loads(receipt["detail"])["released_sha"] == "e"*40
+    assert reopened.snapshot()["milestones"] == accepted
+
+
+def _successor(store, job):
+    store.record_accepted_milestone(repository=job.repository, milestone_id="M2",
+        accepted_sha="d"*40, verification_sha256="f"*64, product_reality="NOT_REQUIRED")
+
+
+def test_release_observation_preserves_queued_successor(tmp_path):
+    import json
+    from project_orchestrator.iron_god_post_merge_sync import observe_release_and_persist
+    store, job = _merged(tmp_path)
+    _successor(store, job)
+    before = store.snapshot()
+    assert observe_release_and_persist(store, tmp_path, job, 42, ReleaseObservation()) == "RECONCILIATION_REQUIRED"
+    after = store.snapshot()
+    assert before["milestones"] == after["milestones"]
+    assert before["publications"] == after["publications"]
+    assert json.loads(after["journal"][-1]["detail"])["reconciliation_required_milestones"] == ["M2"]
+    assert observe_release_and_persist(store, tmp_path, job, 42, ReleaseObservation()) == "RECONCILIATION_REQUIRED"
+    assert store.snapshot() == after
+
+
+def test_concurrent_successor_fences_release_observation(tmp_path):
+    from project_orchestrator.iron_god_post_merge_sync import observe_release_and_persist
+    store, job = _merged(tmp_path)
+
+    class Racing(ReleaseObservation):
+        def observe(self, clone, job, pr_number, queued):
+            _successor(LocalFirstState(store.path), job)
+            return super().observe(clone, job, pr_number, queued)
+
+    with pytest.raises(LocalStateError, match="PUBLICATION_STATE_CHANGED"):
+        observe_release_and_persist(store, tmp_path, job, 42, Racing())
+    assert store.publication_job(job.milestone_id).current_state == "MERGED"
+    assert not any(row["event_type"] == "PUBLICATION_RELEASE_SYNCED" for row in store.snapshot()["journal"])
+
+
+def test_unverified_release_does_not_mutate_state(tmp_path):
+    from project_orchestrator.iron_god_post_merge_sync import observe_release_and_persist, PostMergeSyncError
+    store, job = _merged(tmp_path)
+    before = store.snapshot()
+
+    class Failing(ReleaseObservation):
+        def observe(self, *args):
+            raise PostMergeSyncError("REMOTE_MERGE_TREE_MISMATCH")
+
+    with pytest.raises(PostMergeSyncError):
+        observe_release_and_persist(store, tmp_path, job, 42, Failing())
+    assert store.snapshot() == before

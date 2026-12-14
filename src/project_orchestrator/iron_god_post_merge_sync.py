@@ -16,6 +16,7 @@ from .iron_god_publication_job import PublicationJob
 from .iron_god_publication_observer import GitHubPublicationObserver
 from .iron_god_portfolio_merger import PORTFOLIO_REPOS
 from .iron_god_state_reconstruction import _git_read
+from .local_first_state import LocalFirstState, LocalStateError
 
 
 class PostMergeSyncError(RuntimeError):
@@ -201,3 +202,27 @@ class ReleaseSyncObserver(GitHubPublicationObserver):
             raise
         except Exception as exc:
             raise PostMergeSyncError("RELEASE_OBSERVATION_UNAVAILABLE") from exc
+
+def observe_release_and_persist(
+    store: LocalFirstState, clone: Path, job: PublicationJob, pr_number: int,
+    observer: ReleaseSyncObserver,
+) -> str:
+    """Record an authenticated release observation using a repository revision fence.
+
+    No remote write or accepted-ref mutation. Outstanding queue entries are
+    preserved for explicit reconciliation, even if the release itself is proven.
+    """
+    snapshot = store.snapshot()
+    if job.current_state != "MERGED" or store.publication_job(job.milestone_id) != job:
+        raise LocalStateError("PUBLICATION_CONTRACT_IDENTITY_CHANGED")
+    ids = {row["milestone_id"] for row in snapshot["milestones"]
+           if row["repository"].casefold() == job.repository.casefold()}
+    revisions = [event["event_id"] for event in snapshot["journal"] if event["milestone_id"] in ids]
+    if not revisions or any(type(value) is not int or value <= 0 for value in revisions):
+        raise LocalStateError("PUBLICATION_IDENTITY_UNAVAILABLE")
+    result = observer.observe(clone, job, pr_number, ())
+    if result.repository != job.repository or result.rebased_queued_jobs:
+        raise PostMergeSyncError("RELEASE_IDENTITY_UNVERIFIED")
+    return store.record_release_observation(
+        job, result.new_released_sha, expected_repository_event_id=max(revisions),
+    )
