@@ -9,13 +9,14 @@ A later controller integration must atomically claim the event and slice.
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .human_ownership import AUTHORIZED, owner_control_status
-from .local_first_state import LocalFirstState
-from .local_git_refs import LocalGitRefs
+from .local_first_state import LocalFirstState, LocalStateError
+from .local_git_refs import LocalGitRefError, LocalGitRefs
 
 
 @dataclass(frozen=True)
@@ -58,7 +59,10 @@ def select_next_after_acceptance(
     ):
         return held("CANDIDATE_EXECUTION_NOT_AUTHORIZED")
 
-    snapshot = state.snapshot()
+    try:
+        snapshot = state.snapshot()
+    except (sqlite3.Error, LocalStateError, OSError):
+        return held("ACCEPTANCE_STATE_UNAVAILABLE")
     intents = [
         row
         for row in snapshot["acceptance_intents"]
@@ -88,12 +92,17 @@ def select_next_after_acceptance(
         return held("ACCEPTANCE_EVENT_UNVERIFIED")
 
     # An older milestone does not authorize scheduling from a stale baseline.
-    if refs.accepted() != sha or refs.get("milestone", milestone_id) != sha:
+    try:
+        refs_match = refs.accepted() == sha and refs.get("milestone", milestone_id) == sha
+    except (LocalGitRefError, OSError):
+        return held("PROTECTED_ACCEPTED_REFS_UNAVAILABLE")
+    if not refs_match:
         return held("PROTECTED_ACCEPTED_REFS_NOT_AT_TARGET")
-    if any(
-        item["repository"] == intent["repository"]
-        for item in state.pending_acceptances()
-    ):
+    try:
+        pending = state.pending_acceptances()
+    except (sqlite3.Error, LocalStateError, OSError):
+        return held("ACCEPTANCE_STATE_UNAVAILABLE")
+    if any(item["repository"] == intent["repository"] for item in pending):
         return held("REPOSITORY_ACCEPTANCE_STILL_PENDING")
 
     accepted_milestones = frozenset(
@@ -139,7 +148,19 @@ def select_next_after_acceptance(
         # Recheck the owner and protected refs just before publishing advice.
         if owner_control_status(owner_state_root) != AUTHORIZED:
             return held("OWNER_CONTROL_REVOKED")
-        if refs.accepted() != sha or refs.get("milestone", milestone_id) != sha:
+        try:
+            # A new unresolved intent or failed state read invalidates advice,
+            # even if the protected Git baseline has not moved yet.
+            pending = state.pending_acceptances()
+        except (sqlite3.Error, LocalStateError, OSError):
+            return held("ACCEPTANCE_STATE_UNAVAILABLE")
+        if any(item["repository"] == intent["repository"] for item in pending):
+            return held("REPOSITORY_ACCEPTANCE_STILL_PENDING")
+        try:
+            refs_match = refs.accepted() == sha and refs.get("milestone", milestone_id) == sha
+        except (LocalGitRefError, OSError):
+            return held("PROTECTED_ACCEPTED_REFS_UNAVAILABLE")
+        if not refs_match:
             return held("PROTECTED_ACCEPTED_REFS_CHANGED")
         return RefillDecision(
             status="READY_FOR_LEASED_DISPATCH",
