@@ -72,3 +72,20 @@ def test_custom_thresholds_cannot_reduce_hard_safety_floor(tmp_path):
     )
     assert result.status == ALLOCATION_BLOCKED
     assert result.pressure_report.classification == "BLOCKED"
+
+def test_mutable_probe_cannot_bypass_validated_free_space(tmp_path):
+    class Reading:
+        total = 100 * 1024**3
+        used = 0
+        reads = 0
+
+        @property
+        def free(self):
+            self.reads += 1
+            return 24 * 1024**3 if self.reads == 1 else 99 * 1024**3
+
+    reading = Reading()
+    result = decide_allocation(tmp_path, probe=lambda _: reading)
+    assert result.status == ALLOCATION_BLOCKED
+    assert result.pressure_report.free_bytes == 24 * 1024**3
+    assert reading.reads == 1

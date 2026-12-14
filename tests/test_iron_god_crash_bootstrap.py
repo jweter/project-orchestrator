@@ -130,3 +130,14 @@ def test_duplicate_names_do_not_establish_identity():
     two = replace(one, entry=replace(one.entry, path=Path("/other/known")))
     results = bootstrap_classify((one, two), frozenset({"known"}))
     assert all(row.classification == QUARANTINED for row in results)
+
+@pytest.mark.parametrize("fields", [
+    {"head": "bad"}, {"head": "0"*40}, {"detached": True, "branch": None},
+    {"branch": None}, {"branch": "refs/tags/release"},
+])
+def test_registered_name_cannot_clear_uncertain_commit_or_branch(fields):
+    row = _classification("known")
+    row = replace(row, entry=replace(row.entry, **fields))
+    result = bootstrap_classify((row,), frozenset({"known"}))[0]
+    assert result.classification == QUARANTINED
+    assert result.recovery_action == ANCHOR_AND_REVIEW

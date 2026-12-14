@@ -25,6 +25,8 @@ from .iron_god_artifact_retention import (
     ArtifactRetentionDecision,
 )
 
+from .local_storage_pressure import BLOCKED, STORAGE_PRESSURE
+
 SAFE = "SAFE"
 CONFLICT = "CONFLICT"
 
@@ -43,13 +45,18 @@ class ProtectedWorkAuditResult:
 
 def audit_protected_work(
     pairs: tuple[tuple[ArtifactEntry, ArtifactRetentionDecision], ...],
+    *,
+    pressure: str | None = None,
 ) -> tuple[ProtectedWorkAuditResult, ...]:
     """Independently re-verify each (entry, decision) pair before any
     reclamation acts on `decision`.
 
     Raises ArtifactIdMismatchError if `entry.artifact_id` and
     `decision.artifact_id` disagree, rather than auditing a
-    mismatched pair silently.
+    mismatched pair silently. SAFE describes a consistent audit, not
+    permission to delete: safe_to_proceed is true only for an eligible
+    decision with explicit pressure evidence. The caller must still
+    establish current authority and artifact identity before any mutation.
     """
     results: list[ProtectedWorkAuditResult] = []
     seen: set[str] = set()
@@ -69,13 +76,14 @@ def audit_protected_work(
                 ProtectedWorkAuditResult(
                     artifact_id=entry.artifact_id,
                     status=SAFE,
-                    safe_to_proceed=True,
-                    reason="decision is not eligible for reclamation; nothing to audit",
+                    safe_to_proceed=False,
+                    reason="decision is not eligible for reclamation; preserve artifact",
                 )
             )
             continue
 
         if (decision.eligible_for_reclamation is True
+                and isinstance(pressure, str) and pressure in {BLOCKED, STORAGE_PRESSURE}
                 and type(entry.checkpoint_class) is int
                 and entry.checkpoint_class in RECLAIMABLE_CHECKPOINT_CLASSES
                 and entry.in_active_use is False
@@ -100,7 +108,7 @@ def audit_protected_work(
                 safe_to_proceed=False,
                 reason=(
                     "reclamation eligibility lacks valid independent identity, class, "
-                    "inactivity or irrelevance evidence; preserve artifact"
+                    "inactivity, irrelevance or storage pressure evidence; preserve artifact"
                 ),
             )
         )

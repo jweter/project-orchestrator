@@ -20,6 +20,7 @@ evaluation, file, or network operation itself.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Protocol, runtime_checkable
 
 PASS = "PASS"
@@ -47,6 +48,28 @@ class ProductRealityEvidence:
     candidate_sha: str
     category_results: tuple[EvidenceCategoryResult, ...]
 
+    def validate(self) -> None:
+        """Reject ambiguous evidence before it can authorize acceptance."""
+        if (not isinstance(self.repository, str) or not self.repository.strip()
+                or self.repository != self.repository.strip()
+                or not isinstance(self.candidate_sha, str)
+                or not re.fullmatch(r"[0-9a-f]{40}", self.candidate_sha)
+                or self.candidate_sha == "0" * 40):
+            raise ValueError("invalid Product Reality evidence identity")
+        if not isinstance(self.category_results, tuple) or not self.category_results:
+            raise ValueError("Product Reality requires explicit category evidence")
+        names = set()
+        for row in self.category_results:
+            if (not isinstance(row, EvidenceCategoryResult)
+                    or not isinstance(row.category, str) or not row.category.strip()
+                    or row.category != row.category.strip()
+                    or row.category.casefold() in names
+                    or not isinstance(row.status, str)
+                    or row.status not in (PASS, FAIL, HUMAN_DEBT)
+                    or not isinstance(row.detail, str)):
+                raise ValueError("invalid or duplicate Product Reality category")
+            names.add(row.category.casefold())
+
     @property
     def overall_status(self) -> str:
         """FAIL if any category is FAIL. Otherwise HUMAN_DEBT if any
@@ -54,6 +77,10 @@ class ProductRealityEvidence:
         silently treated as passing. Otherwise PASS only when every
         category explicitly PASSed; empty or otherwise inconclusive
         evidence never defaults to PASS."""
+        try:
+            self.validate()
+        except ValueError:
+            return FAIL
         statuses = {result.status for result in self.category_results}
         if FAIL in statuses:
             return FAIL

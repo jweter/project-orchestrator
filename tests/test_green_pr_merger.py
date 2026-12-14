@@ -628,6 +628,23 @@ def test_authenticated_summary_requires_bot_edits_exact_sha_and_later_reaction(m
         monkeypatch.setattr(merger, "gh_json", lambda args: {"data": {"node": record}})
         return merger.independent_exact_head_review("o/r", 1, expected, "owner", [])
     assert check()
+    # Observed on a real exact-head review: REST and GraphQL updatedAt
+    # were one second later than the bot's final content edit.
+    metadata_updated = "2020-01-01T00:01:01Z"
+    lagged_comment = {**c, "updated_at": metadata_updated}
+    lagged_node = {**node, "updatedAt": metadata_updated}
+    assert check(comment=lagged_comment, record=lagged_node)
+    assert not check(comment=lagged_comment, record=node)
+    assert not check(comment=c, record=lagged_node)
+    assert not check(comment=lagged_comment, record=lagged_node,
+                     votes=[{**reactions[0], "created_at": metadata_updated}])
+    assert not check(comment=lagged_comment,
+                     record={**lagged_node, "lastEditedAt": metadata_updated})
+    assert not check(comment=lagged_comment,
+                     record={**lagged_node, "lastEditedAt": created})
+    foreign_edit = copy.deepcopy(lagged_node)
+    foreign_edit["userContentEdits"]["nodes"][0]["editor"] = {"id": "foreign"}
+    assert not check(comment=lagged_comment, record=foreign_edit)
     assert not check(expected="b" * 40)
     assert not check(votes=[])
     assert not check(votes=[{**reactions[0], "created_at": edited}])

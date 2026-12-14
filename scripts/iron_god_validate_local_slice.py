@@ -100,10 +100,13 @@ def check_slice(graph: dict[str, Any], slice_id: str, repository: str, *, profil
     # capability on its own: put first in the roadmap so the compiler examines it instead of whatever sits at the head of the
     # line. Authority errors are problems; waiting behind a dependency or an earlier slice is only a note.
     source = "engineering/capability-graph.json"
-    whole = refill.derive(repository, "0" * 40, graph, source, items=[], state={})
+    # This is a dry run against no checkout, so the baseline is a syntactically valid placeholder; the SliceSpec contract rejects
+    # the all-zero SHA, which would mark every slice SLICE_SPEC_INVALID.
+    dry_run_baseline = "1" * 40
+    whole = refill.derive(repository, dry_run_baseline, graph, source, items=[], state={})
     order = list(graph.get("roadmap") or [])
     focused_graph = {**graph, "roadmap": [capability_row["id"], *[c for c in order if c != capability_row["id"]]]}
-    focused = refill.derive(repository, "0" * 40, focused_graph, source, items=[], state={})
+    focused = refill.derive(repository, dry_run_baseline, focused_graph, source, items=[], state={})
     seen: set[str] = set()
     for derived_rows in (whole.get("direction_required", []), focused.get("direction_required", [])):
         for row in derived_rows:
