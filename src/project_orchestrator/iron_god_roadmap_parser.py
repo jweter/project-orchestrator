@@ -48,46 +48,59 @@ class ParsedRoadmap:
 
 
 def _find_phase_header(lines: list[str]) -> tuple[int, str] | None:
-    for line in lines:
-        match = _PHASE_HEADER_RE.match(line.strip())
-        if match:
-            return int(match.group(1)), match.group(2).strip()
-    return None
+    headers = [match for line in lines
+               if (match := _PHASE_HEADER_RE.fullmatch(line.strip()))]
+    if len(headers) > 1:
+        raise RoadmapParseError("multiple phase headers in one block; missing separator")
+    if not headers:
+        return None
+    match = headers[0]
+    return int(match.group(1)), match.group(2).strip()
 
 
 def _extract_deliverables(lines: list[str]) -> tuple[tuple[str, str], ...]:
-    try:
-        start = next(
-            i for i, line in enumerate(lines) if line.strip() == _DELIVERABLES_LABEL
-        )
-    except StopIteration:
+    starts = [i for i, line in enumerate(lines)
+              if line.strip() == _DELIVERABLES_LABEL]
+    if len(starts) > 1:
+        raise RoadmapParseError("duplicate Deliverables section")
+    if not starts:
+        if any(line.strip().startswith("IG-") for line in lines):
+            raise RoadmapParseError("deliverable outside declared section")
         return ()
 
     deliverables: list[tuple[str, str]] = []
-    for line in lines[start + 1 :]:
+    # These are the section boundaries in the authoritative roadmap.
+    # Blank lines are formatting, not the end of the milestone inventory.
+    boundaries = {_EXIT_CRITERIA_LABEL, "Required testing",
+                  "Critical acceptance test", "Initial target"}
+    end = next((i for i in range(starts[0] + 1, len(lines))
+                if lines[i].strip() in boundaries), len(lines))
+    for line in lines[starts[0] + 1:end]:
         stripped = line.strip()
         if not stripped:
-            if deliverables:
-                break
             continue
-        match = _DELIVERABLE_RE.match(stripped)
-        if match:
-            deliverables.append((match.group(1), match.group(2).strip()))
-        elif deliverables:
-            break
+        match = _DELIVERABLE_RE.fullmatch(stripped)
+        if not match or not match.group(2).strip():
+            raise RoadmapParseError(f"unrecognized deliverable line: {stripped!r}")
+        deliverables.append((match.group(1), match.group(2).strip()))
+    for line in lines[:starts[0]] + lines[end:]:
+        if _DELIVERABLE_RE.fullmatch(line.strip()):
+            raise RoadmapParseError("deliverable outside declared section")
     return tuple(deliverables)
 
 
 def _extract_exit_criteria(lines: list[str]) -> str | None:
-    try:
-        start = next(
-            i for i, line in enumerate(lines) if line.strip() == _EXIT_CRITERIA_LABEL
-        )
-    except StopIteration:
+    starts = [i for i, line in enumerate(lines) if line.strip() == _EXIT_CRITERIA_LABEL]
+    if len(starts) > 1:
+        raise RoadmapParseError("duplicate Exit criteria section")
+    if not starts:
         return None
+    start = starts[0]
 
     collected = [line.strip() for line in lines[start + 1 :] if line.strip()]
-    return " ".join(collected) if collected else None
+    if not collected:
+        raise RoadmapParseError("declared Exit criteria is empty")
+    return " ".join(collected)
 
 
 def parse_roadmap(text: str) -> ParsedRoadmap:
@@ -99,11 +112,16 @@ def parse_roadmap(text: str) -> ParsedRoadmap:
     * a deliverable id is seen in more than one phase block,
     * two blocks claim the same phase number.
 
+    Malformed declared rows, repeated labels and missing separators are also
+    rejected rather than dropping work from the inventory.
+
     A block with no "Deliverables" section parses with an empty
     deliverables tuple. A block with no "Exit criteria" section
     parses with exit_criteria=None. Neither is an error -- both occur
     in the real document (Phase 9 and Phase 10).
     """
+    if not isinstance(text, str):
+        raise RoadmapParseError("roadmap must be text")
     phases: list[RoadmapPhase] = []
     deliverable_owner: dict[str, int] = {}
     phase_number_owner: dict[int, str] = {}
@@ -112,6 +130,8 @@ def parse_roadmap(text: str) -> ParsedRoadmap:
         lines = block.splitlines()
         header = _find_phase_header(lines)
         if header is None:
+            if any(line.strip().startswith("Phase ") and re.match(r"^Phase\s+\d+", line.strip()) for line in lines):
+                raise RoadmapParseError("malformed phase header")
             continue
         phase_number, title = header
 

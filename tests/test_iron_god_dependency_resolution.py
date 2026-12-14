@@ -125,3 +125,24 @@ def test_multiple_dependencies_resolved_independently(tmp_path):
     by_id = {r.dependency_id: r for r in results}
     assert by_id["cap-ok"].status == RESOLVED
     assert by_id["cap-missing"].status == UNRESOLVED
+
+
+@pytest.mark.parametrize("deps,mapping", [
+    (("cap-a",), {"cap-a": "M-a"}),
+    (("cap-b", "cap-b"), {"cap-b": "M-b"}),
+    (("cap-b",), {}),
+    (("cap-b",), {"cap-b": " "}),
+    (("cap-b",), {"cap-b": "M-b", "cap-c": "M-b"}),
+    (("cap-b",), {"cap-b": "M-b", "": "M-c"}),
+    ((None,), {"cap-b": "M-b"}),
+    ((" cap-b",), {" cap-b": "M-b"}),
+])
+def test_invalid_dependency_identity_refused_before_git_observation(tmp_path, monkeypatch, deps, mapping):
+    from project_orchestrator import iron_god_dependency_resolution as resolution
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("invalid mapping must not reach Git observation")
+
+    monkeypatch.setattr(resolution, "reconstruct_slice_state", unexpected)
+    with pytest.raises(DependencyResolutionError):
+        resolve_dependencies(tmp_path, "cap-a", deps, milestone_id_by_capability=mapping)

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "defects": [
+    {
+      "id": "VS-STRUCTURE-SERVICE-COUNT-2026-12-12",
+      "repository": "jweter/VoiceStudio",
+      "failure_category": "NATIVE_PREFLIGHT_FAILED",
+      "allowed_new_failures": [
+        "tests/test_structure_doc.py::test_service_count_matches_the_tree"
+      ],
+      "fixed_by": {
+        "repository": "jweter/VoiceStudio",
+        "pull": 55,
+        "commit": "bd1b563d620bc2308b71031ee44069643e67039f"
+      },
+      "recorded_before_utc": "2026-12-12T02:04:04+00:00",
+      "owner_authorization": "Owner chat 2026-12-13 CST evening (2026-12-14 UTC): re-admit rows whose failures came from since-fixed defects. Defect: docs/STRUCTURE.md hand-kept service count failed test_service_count_matches_the_tree whenever a service module was added; VoiceStudio #55 stopped hand-maintaining the count."
+    }
+  ]
+}

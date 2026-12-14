@@ -22,6 +22,7 @@ module performs no file or state mutation.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 from .iron_god_ambiguity_detector import CLEAR, AmbiguityCheck
 from .iron_god_slice_decomposition import DECOMPOSED, SliceDecomposition
@@ -105,6 +106,48 @@ def generate_slice_spec(
             f"{ambiguity_check.status}, not CLEAR; refusing to generate a "
             "SliceSpec"
         )
+
+    def text(value: object) -> bool:
+        return isinstance(value, str) and bool(value.strip()) and value == value.strip()
+
+    def strings(value: object, *, required: bool = False) -> bool:
+        return (isinstance(value, tuple) and (bool(value) or not required)
+                and all(text(item) for item in value) and len(set(value)) == len(value))
+
+    def path_pattern(value: str) -> bool:
+        # Preserve repository-relative glob patterns; reject path aliases and
+        # traversal before a spec enters the existing scope authorization.
+        return ("\\" not in value and ":" not in value
+                and not any(ord(char) < 32 for char in value)
+                and all(part not in {"", ".", ".."} for part in value.removesuffix("/").split("/")))
+
+    if not all(text(value) for value in (
+        slice_id, decomposition.capability_id, decomposition.next_increment,
+        inputs.repository, inputs.risk_class, inputs.verification_policy,
+    )):
+        raise SliceSpecGenerationError("missing or malformed required text")
+    if (not isinstance(inputs.exact_baseline_sha, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", inputs.exact_baseline_sha)
+            or inputs.exact_baseline_sha == "0" * 40):
+        raise SliceSpecGenerationError("invalid exact baseline SHA")
+    if ambiguity_check.unresolved_dependencies != ():
+        raise SliceSpecGenerationError("CLEAR contradicts unresolved dependency evidence")
+    if (not strings(decomposition.depends_on)
+            or decomposition.capability_id in decomposition.depends_on
+            or not strings(decomposition.completion_evidence, required=True)):
+        raise SliceSpecGenerationError("invalid dependencies or acceptance criteria")
+    for name in ("allowed_paths", "forbidden_paths", "estimated_conflict_scope"):
+        values = getattr(inputs, name)
+        if not strings(values, required=name != "forbidden_paths") or not all(
+            path_pattern(value) for value in values
+        ):
+            raise SliceSpecGenerationError(f"invalid {name}")
+    if set(inputs.allowed_paths) <= set(inputs.forbidden_paths):
+        raise SliceSpecGenerationError("all allowed paths are explicitly forbidden")
+    for name in ("runner_requirements", "runtime_requirements", "resource_requirements",
+                 "product_reality_requirements", "expected_artifacts"):
+        if not strings(getattr(inputs, name)):
+            raise SliceSpecGenerationError(f"invalid {name}")
 
     return SliceSpec(
         slice_id=slice_id,
