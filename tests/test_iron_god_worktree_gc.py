@@ -76,3 +76,23 @@ def test_raises_when_underlying_remove_fails(tmp_path):
     with pytest.raises(WorktreeGCError):
         collect_worktree(repo, _context(not_a_worktree))
     assert not_a_worktree.exists()
+
+
+def test_preserves_changes_created_after_safety_assessment(tmp_path, monkeypatch):
+    from project_orchestrator import iron_god_worktree_gc as gc
+
+    repo = _init_repo(tmp_path / "repo")
+    wt = tmp_path / "wt-race"
+    _git(repo, "worktree", "add", "-b", "feature/race", str(wt))
+    assess = gc.assess_worktree_removal_safety
+
+    def assess_then_modify(context):
+        decision = assess(context)
+        assert decision.safe_to_remove is True
+        (wt / "a.txt").write_text("new owner work\n", encoding="utf-8")
+        return decision
+
+    monkeypatch.setattr(gc, "assess_worktree_removal_safety", assess_then_modify)
+    with pytest.raises(WorktreeGCError):
+        collect_worktree(repo, _context(wt))
+    assert (wt / "a.txt").read_text(encoding="utf-8") == "new owner work\n"
