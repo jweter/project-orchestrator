@@ -230,3 +230,35 @@ def test_missing_module_fails_cleanly_not_raises(tmp_path):
     adapter = KnowledgeEngineCoreHybridSearchAdapter(repo)
     evidence = adapter.evaluate(REPOSITORY, head)
     assert evidence.overall_status == FAIL
+
+def test_uncommitted_candidate_cannot_supply_passing_evidence(tmp_path):
+    repo, head = _build_fake_candidate_worktree(tmp_path, _BROKEN_HYBRID_SEARCH_SOURCE)
+    (repo / "knowledge_engine" / "hybrid_search.py").write_text(_CORRECT_HYBRID_SEARCH_SOURCE)
+    evidence = KnowledgeEngineCoreHybridSearchAdapter(repo).evaluate(REPOSITORY, head)
+    assert evidence.overall_status == FAIL
+    assert "uncommitted" in evidence.category_results[0].detail
+
+
+def test_untracked_package_source_invalidates_candidate(tmp_path):
+    repo, head = _build_fake_candidate_worktree(tmp_path, _CORRECT_HYBRID_SEARCH_SOURCE)
+    (repo / "knowledge_engine" / "unexpected.py").write_text("pass")
+    evidence = KnowledgeEngineCoreHybridSearchAdapter(repo).evaluate(REPOSITORY, head)
+    assert evidence.overall_status == FAIL
+    assert "untracked" in evidence.category_results[0].detail
+
+
+def test_duplicate_results_fail_even_when_ranking_is_correct(tmp_path):
+    source = _CORRECT_HYBRID_SEARCH_SOURCE.replace("return results", "return results + results[:1]")
+    repo, head = _build_fake_candidate_worktree(tmp_path, source)
+    evidence = KnowledgeEngineCoreHybridSearchAdapter(repo).evaluate(REPOSITORY, head)
+    assert evidence.overall_status == FAIL
+    assert "duplicate" in evidence.category_results[0].detail
+
+
+def test_nonfinite_ranking_fails(tmp_path):
+    source = _CORRECT_HYBRID_SEARCH_SOURCE.replace(
+        "combined = (l or 0.0) + (v or 0.0)", "combined = float('inf')")
+    repo, head = _build_fake_candidate_worktree(tmp_path, source)
+    evidence = KnowledgeEngineCoreHybridSearchAdapter(repo).evaluate(REPOSITORY, head)
+    assert evidence.overall_status == FAIL
+    assert "nonfinite" in evidence.category_results[0].detail
