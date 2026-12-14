@@ -119,7 +119,7 @@ def generate_slice_spec(
         # traversal before a spec enters the existing scope authorization.
         return ("\\" not in value and ":" not in value
                 and not any(ord(char) < 32 for char in value)
-                and all(part not in {"", ".", ".."} for part in value.split("/")))
+                and all(part not in {"", ".", ".."} for part in value.removesuffix("/").split("/")))
 
     if not all(text(value) for value in (
         slice_id, decomposition.capability_id, decomposition.next_increment,
