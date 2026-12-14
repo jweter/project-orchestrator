@@ -1,6 +1,7 @@
 """RDI-001 binding: no claim or worker until existing acceptance is verified."""
 
 import sys
+import sqlite3
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -165,4 +166,29 @@ def test_owner_takeover_before_reserved_worker_invocation_fails_closed(
     owner["released"] = False
     with pytest.raises(binding.ResidentDispatchBlocked, match="OWNER_CONTROL_VETO"):
         captured[0]["worker_executor"](object(), args["task"])
+    assert not args["claims_path"].exists()
+
+@pytest.mark.parametrize("defect", ["old_version", "future_version", "missing_contracts", "spoofed_contracts"])
+def test_schema_migration_boundary_never_migrates_during_dispatch(tmp_path, monkeypatch, defect):
+    args = arguments(tmp_path)
+    LocalFirstState(args["state_db"])
+    with sqlite3.connect(args["state_db"]) as db:
+        if defect == "old_version":
+            db.execute("DROP TABLE publication_contracts")
+            db.execute("PRAGMA user_version=2")
+        elif defect == "future_version":
+            db.execute("PRAGMA user_version=99")
+        elif defect == "missing_contracts":
+            db.execute("DROP TABLE publication_contracts")
+        else:
+            db.execute("DROP TABLE publication_contracts")
+            db.execute("CREATE TABLE publication_contracts (milestone_id TEXT PRIMARY KEY, "
+                       "publication_id TEXT NOT NULL, contract_json TEXT NOT NULL)")
+    monkeypatch.setattr(authority, "owner_control_status", lambda root: authority.AUTHORIZED)
+    monkeypatch.setattr(binding, "LocalFirstState",
+                        lambda path: pytest.fail("unverified schema must not open writable state"))
+    before = args["state_db"].read_bytes()
+    with pytest.raises(binding.ResidentDispatchBlocked, match="ACCEPTANCE_STATE_(SCHEMA|TABLES)_UNVERIFIED"):
+        binding.dispatch_existing_accepted_event(**args)
+    assert args["state_db"].read_bytes() == before
     assert not args["claims_path"].exists()
