@@ -166,3 +166,39 @@ def test_phase_transition_rejects_invalid_or_unaccounted_demand(current, request
             ResourceCapacity(19, 1, 1, 1), ResourceCapacity(1, 1, 0, 0),
             current, requested,
         )
+
+@pytest.mark.parametrize("invalid", [True, False, 1.5, "19", None, -1])
+def test_malformed_logical_limit_refused(invalid):
+    with pytest.raises(CapacityModelError):
+        compute_available_capacity(invalid, ())
+
+
+@pytest.mark.parametrize("snapshot", [
+    None, [], ({},), (WorkerOccupancy("", "development"),),
+    (WorkerOccupancy(" w1", "development"),),
+    (WorkerOccupancy(None, "publication"),),
+    (WorkerOccupancy("w1", []),),
+])
+def test_invalid_occupancy_never_reports_free_capacity(snapshot):
+    with pytest.raises(CapacityModelError):
+        compute_available_capacity(19, snapshot)
+
+
+@pytest.mark.parametrize("active", range(20))
+def test_nineteen_plus_one_publication_never_consumes_development_slot(active):
+    workers = tuple(WorkerOccupancy(f"dev-{i}", "development") for i in range(active))
+    without = compute_available_capacity(19, workers)
+    with_publication = compute_available_capacity(19, workers + (
+        WorkerOccupancy("publisher", "publication"),))
+    assert with_publication.available_development_slots == without.available_development_slots == 19 - active
+    assert with_publication.occupied_development_slots == active
+    assert with_publication.excluded_publication_lane_workers == ("publisher",)
+
+
+@pytest.mark.parametrize("invalid", [None, {}, (19, 1, 1, 1)])
+def test_unknown_resource_snapshot_is_not_treated_as_headroom(invalid):
+    valid = ResourceCapacity(19, 1, 1, 1)
+    with pytest.raises(CapacityModelError):
+        available_resources(valid, invalid)
+    with pytest.raises(CapacityModelError):
+        can_admit_resources(invalid, valid, ResourceCapacity(1, 0, 0, 0))
