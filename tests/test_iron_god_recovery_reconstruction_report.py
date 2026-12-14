@@ -35,6 +35,9 @@ def _init_repo(path: Path) -> Path:
     _git(path, "init", "-q")
     _git(path, "config", "user.email", "test@example.com")
     _git(path, "config", "user.name", "Test")
+    # Scanner intentionally ignores system Git configuration; pin the
+    # disposable repository line-ending policy for deterministic status.
+    _git(path, "config", "core.autocrlf", "false")
     (path / "README.md").write_text("root\n", encoding="utf-8")
     _git(path, "add", "README.md")
     _git(path, "commit", "-q", "-m", "init")
@@ -152,7 +155,6 @@ def test_zero_slice_requests_with_real_worktree_scan_is_not_clean(tmp_path):
 
 def test_known_dirty_worktree_prevents_clean_recovery_report(tmp_path):
     repo = _init_repo(tmp_path / "repo")
-    _git(repo, "config", "core.autocrlf", "false")
     wt = _add_worktree(repo, tmp_path / "wt-known", "known-branch")
     (wt / "unresolved.py").write_text("unfinished = True\n", encoding="utf-8")
     report = build_recovery_reconstruction_report(
