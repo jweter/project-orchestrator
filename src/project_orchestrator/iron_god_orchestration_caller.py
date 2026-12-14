@@ -533,6 +533,7 @@ def run_continuous_development_cycle(
             candidate_sha=candidate_sha,
             new_milestone_id=new_milestone_id,
             verification_sha256=receipt_sha256,
+            slice_ids=(slice_id,),
             product_reality_adapter=product_reality_adapter,
             product_reality_required=product_reality_required,
         )
