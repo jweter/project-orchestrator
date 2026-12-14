@@ -147,3 +147,30 @@ def test_decision_is_frozen_dataclass():
     )
     with pytest.raises(AttributeError):
         decision.status = "mutated"
+
+@pytest.mark.parametrize("repo,sha", [("other/repo", SHA), (REPO, "d"*40)])
+def test_unrelated_pass_evidence_cannot_authorize_candidate(repo, sha):
+    adapter = _FakeAdapter(ProductRealityEvidence(
+        repo, sha, (EvidenceCategoryResult("runtime", PASS, "ok"),)))
+    result = evaluate_product_reality_for_candidate(adapter, REPO, SHA, required=True)
+    assert result.blocks_acceptance and result.status == FAIL and result.receipt is None
+
+
+@pytest.mark.parametrize("rows", [
+    (),
+    (EvidenceCategoryResult("runtime", PASS, "ok"), EvidenceCategoryResult("Runtime", PASS, "ok")),
+    (EvidenceCategoryResult("runtime", "UNKNOWN", "unknown"),),
+    (EvidenceCategoryResult("runtime", PASS, None),),
+    (EvidenceCategoryResult(" ", PASS, "ok"),),
+    (EvidenceCategoryResult("runtime", PASS, "ok"), EvidenceCategoryResult("runtime", PASS, "ok")),
+])
+def test_malformed_evidence_blocks_acceptance_without_receipt(rows):
+    adapter = _FakeAdapter(ProductRealityEvidence(REPO, SHA, rows))
+    result = evaluate_product_reality_for_candidate(adapter, REPO, SHA, required=True)
+    assert result.blocks_acceptance and result.status == FAIL and result.receipt is None
+
+
+@pytest.mark.parametrize("required", [None, 0, "false", []])
+def test_invalid_requirement_never_skips_gate(required):
+    with pytest.raises(ValueError, match="explicit boolean"):
+        evaluate_product_reality_for_candidate(None, REPO, SHA, required=required)
