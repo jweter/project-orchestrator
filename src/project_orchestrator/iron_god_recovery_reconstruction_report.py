@@ -33,12 +33,15 @@ composition slice, not folded into this fix.
 
 from __future__ import annotations
 
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from .iron_god_crash_bootstrap import ORPHANED, BootstrapEntry, bootstrap_classify
+from .iron_god_crash_bootstrap import ORPHANED, QUARANTINED, BootstrapEntry, bootstrap_classify
 from .iron_god_state_reconstruction import (
     AMBIGUOUS,
+    ReconstructionEvidenceError,
+    _git_read,
     ReconstructedSliceState,
     reconstruct_slice_state,
 )
@@ -56,6 +59,7 @@ class RecoveryReconstructionReport:
     slice_states: tuple[ReconstructedSliceState, ...]
     worktree_bootstrap: tuple[BootstrapEntry, ...]
     worktree_classifications: tuple[WorktreeClassification, ...]
+    inventory_issues: tuple[str, ...] = ()
 
     @property
     def has_ambiguous_slice(self) -> bool:
@@ -66,6 +70,10 @@ class RecoveryReconstructionReport:
         return any(
             entry.classification == ORPHANED for entry in self.worktree_bootstrap
         )
+
+    @property
+    def has_quarantined_worktree(self) -> bool:
+        return any(entry.classification == QUARANTINED for entry in self.worktree_bootstrap)
 
     @property
     def has_coverage(self) -> bool:
@@ -86,7 +94,17 @@ class RecoveryReconstructionReport:
             self.has_coverage
             and not self.has_ambiguous_slice
             and not self.has_orphaned_worktree
+            and not self.has_quarantined_worktree
+            and not self.inventory_issues
         )
+
+
+def _inventory(repo: Path) -> tuple[str, ...]:
+    # Include the full candidate and milestone namespaces, not only the
+    # caller's selected requests. Preserve unclassified refs for review.
+    raw = _git_read(repo, "for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)",
+                    "refs/iron-god/candidate", "refs/iron-god/milestone")
+    return tuple(sorted(raw.splitlines()))
 
 
 def build_recovery_reconstruction_report(
@@ -106,6 +124,18 @@ def build_recovery_reconstruction_report(
     OwnerControlActive unchanged if owner control is active or
     unverified for `state_root`.
     """
+    issues: list[str] = []
+    expected = {f"refs/iron-god/candidate/{item.slice_id}" for item in slice_requests}
+    expected.update(f"refs/iron-god/milestone/{item.milestone_id}" for item in slice_requests)
+    if len({item.slice_id.casefold() for item in slice_requests}) != len(slice_requests):
+        issues.append("DUPLICATE_SLICE_REQUEST")
+    if len({item.milestone_id.casefold() for item in slice_requests}) != len(slice_requests):
+        issues.append("DUPLICATE_MILESTONE_REQUEST")
+    try:
+        before = _inventory(repo_root)
+    except (ReconstructionEvidenceError, OSError, subprocess.TimeoutExpired):
+        before = None
+        issues.append("REF_INVENTORY_UNAVAILABLE")
     slice_states = tuple(
         reconstruct_slice_state(repo_root, request.slice_id, request.milestone_id)
         for request in slice_requests
@@ -115,8 +145,22 @@ def build_recovery_reconstruction_report(
         worktree_classifications, known_worktree_names
     )
 
+    observed_names = {row.entry.path.name for row in worktree_classifications}
+    for name in sorted(known_worktree_names - observed_names):
+        issues.append(f"REGISTERED_WORKTREE_NOT_OBSERVED:{name}")
+    try:
+        after = _inventory(repo_root)
+        if before != after:
+            issues.append("REF_INVENTORY_CHANGED")
+        for row in after:
+            name = row.split("\t", 1)[0]
+            if name not in expected:
+                issues.append(f"UNCLASSIFIED_PROTECTED_REF:{name}")
+    except (ReconstructionEvidenceError, OSError, subprocess.TimeoutExpired):
+        issues.append("REF_INVENTORY_UNAVAILABLE")
     return RecoveryReconstructionReport(
         slice_states=slice_states,
         worktree_bootstrap=worktree_bootstrap,
         worktree_classifications=worktree_classifications,
+        inventory_issues=tuple(dict.fromkeys(issues)),
     )

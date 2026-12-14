@@ -44,17 +44,24 @@ def compute_available_capacity(
 ) -> CapacityDecision:
     """Decide how much development capacity is free right now.
 
-    Raises CapacityModelError if `total_worker_slots` is negative, if
+    Raises CapacityModelError if `total_worker_slots` is invalid, if
     any occupancy entry names an unrecognized lane, if two entries
     share a worker_id, or if the occupied development slot count
     exceeds `total_worker_slots`.
     """
-    if total_worker_slots < 0:
-        raise CapacityModelError("total_worker_slots must be >= 0")
+    if type(total_worker_slots) is not int or total_worker_slots < 0:
+        raise CapacityModelError("total_worker_slots must be a nonnegative integer")
+    if not isinstance(occupancy, tuple):
+        raise CapacityModelError("occupancy must be an immutable worker snapshot")
 
     seen_worker_ids: set[str] = set()
     for worker in occupancy:
-        if worker.lane not in KNOWN_LANES:
+        if (not isinstance(worker, WorkerOccupancy)
+                or not isinstance(worker.worker_id, str)
+                or not worker.worker_id.strip()
+                or worker.worker_id != worker.worker_id.strip()):
+            raise CapacityModelError("invalid worker identity")
+        if not isinstance(worker.lane, str) or worker.lane not in KNOWN_LANES:
             raise CapacityModelError(
                 f"unknown lane {worker.lane!r} for worker {worker.worker_id!r}"
             )
@@ -104,6 +111,8 @@ def available_resources(limits: ResourceCapacity, occupied: ResourceCapacity) ->
     """
     names = ("logical", "inference", "compile", "test")
     for snapshot in (limits, occupied):
+        if not isinstance(snapshot, ResourceCapacity):
+            raise CapacityModelError("resource capacity snapshot is missing or malformed")
         for name in names:
             value = getattr(snapshot, name)
             if type(value) is not int or value < 0:

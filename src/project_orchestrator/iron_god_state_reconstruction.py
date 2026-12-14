@@ -16,11 +16,14 @@ mutation -- it is read-only reconstruction.
 
 from __future__ import annotations
 
+import os
+import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from .iron_god_candidate_refs import get_candidate
-from .iron_god_milestone_refs import get_milestone
+from .iron_god_candidate_refs import candidate_ref_name, CandidateRefError
+from .iron_god_milestone_refs import milestone_ref_name, MilestoneRefError
 
 NO_CANDIDATE = "NO_CANDIDATE"
 CANDIDATE_UNACCEPTED = "CANDIDATE_UNACCEPTED"
@@ -35,6 +38,50 @@ class ReconstructedSliceState:
     candidate_sha: str | None
     milestone_sha: str | None
     reason: str
+
+
+class ReconstructionEvidenceError(RuntimeError):
+    """Git evidence could not establish the state of the requested refs."""
+
+
+def _git_read(repo: Path, *args: str) -> str:
+    env = dict(os.environ)
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES"):
+        env.pop(key, None)
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    result = subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True,
+        check=False, timeout=30, env=env,
+    )
+    if result.returncode or result.stderr.strip():
+        raise ReconstructionEvidenceError("GIT_REF_OBSERVATION_FAILED")
+    return result.stdout.strip()
+
+
+def _observe_refs(repo: Path, names: tuple[str, str]) -> tuple[str | None, str | None]:
+    top = _git_read(repo, "rev-parse", "--show-toplevel")
+    if not top or Path(top).resolve() != repo.resolve():
+        raise ReconstructionEvidenceError("REPOSITORY_IDENTITY_UNVERIFIED")
+    for name in names:
+        _git_read(repo, "check-ref-format", name)
+    raw = _git_read(repo, "for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)", *names)
+    found: dict[str, str] = {}
+    for line in raw.splitlines():
+        fields = line.split("\t")
+        if len(fields) not in (2, 3):
+            raise ReconstructionEvidenceError("REF_OBSERVATION_INVALID")
+        name, sha = fields[:2]
+        if name not in names:
+            continue
+        if (name in found or (len(fields) == 3 and fields[2])
+                or not re.fullmatch(r"[0-9a-f]{40}", sha)
+                or sha == "0" * 40 or _git_read(repo, "cat-file", "-t", sha) != "commit"):
+            raise ReconstructionEvidenceError("REF_OBJECT_UNVERIFIED")
+        found[name] = sha
+    return found.get(names[0]), found.get(names[1])
 
 
 def reconstruct_slice_state(
@@ -52,8 +99,18 @@ def reconstruct_slice_state(
     AMBIGUOUS: a milestone exists at a SHA different from the
     candidate's -- never silently resolved.
     """
-    candidate_sha = get_candidate(repo_root, slice_id)
-    milestone_sha = get_milestone(repo_root, milestone_id)
+    try:
+        names = (candidate_ref_name(slice_id), milestone_ref_name(milestone_id))
+        first = _observe_refs(Path(repo_root), names)
+        if _observe_refs(Path(repo_root), names) != first:
+            raise ReconstructionEvidenceError("REF_EVIDENCE_CHANGED")
+        candidate_sha, milestone_sha = first
+    except (ReconstructionEvidenceError, CandidateRefError, MilestoneRefError,
+            OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        return ReconstructedSliceState(
+            slice_id, AMBIGUOUS, None, None,
+            "ref evidence unavailable, invalid or changed; quarantine and review",
+        )
 
     if candidate_sha is None and milestone_sha is None:
         return ReconstructedSliceState(

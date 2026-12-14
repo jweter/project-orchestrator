@@ -1107,26 +1107,38 @@ def wait_for_completion_or_reclaim(
     """
     deadline = clock() + max(0.0, float(delay_seconds))
     while True:
+        # The Event is a hint, not the receipt. In particular, a worker may
+        # finish before the resident begins waiting, or its signal may have
+        # been coalesced. Check durable/observable readiness before sleeping.
+        if wake is not None:
+            if owner_status_fn(state_root) != AUTHORIZED:
+                return "OWNER_RECLAIMED"
+            if wake.is_set():
+                wake.clear()
+                if owner_status_fn(state_root) != AUTHORIZED:
+                    return "OWNER_RECLAIMED"
+                return ("COMPLETED" if worker_pool.wait_for_completion(0)
+                        else "RESIDENT_STATE_CHANGED")
+            if worker_pool.wait_for_completion(0):
+                return ("COMPLETED" if owner_status_fn(state_root) == AUTHORIZED
+                        else "OWNER_RECLAIMED")
+            if ready_hint is not None and ready_hint(state_root):
+                return ("RESIDENT_STATE_CHANGED" if owner_status_fn(state_root) == AUTHORIZED
+                        else "OWNER_RECLAIMED")
         remaining = deadline - clock()
         if remaining <= 0:
             return "TIMEOUT"
         interval = min(poll_seconds, remaining)
-        if wake is None:
-            completed = worker_pool.wait_for_completion(interval)
-        else:
-            signaled = wake.wait(interval)
-            if signaled:
-                wake.clear()
-            completed = worker_pool.wait_for_completion(0)
-            if owner_status_fn(state_root) != AUTHORIZED:
-                return "OWNER_RECLAIMED"
-            if signaled or completed or (ready_hint is not None and ready_hint(state_root)):
-                return "COMPLETED" if completed else "RESIDENT_STATE_CHANGED"
+        if wake is not None:
+            # Do not clear a signal here. Let the next iteration consume it
+            # and recheck authority even when the deadline has been reached.
+            wake.wait(interval)
             continue
-        if completed:
-            return "COMPLETED"
+        completed = worker_pool.wait_for_completion(interval)
         if owner_status_fn(state_root) != AUTHORIZED:
             return "OWNER_RECLAIMED"
+        if completed:
+            return "COMPLETED"
 
 
 def commissioning_products(

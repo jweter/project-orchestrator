@@ -55,6 +55,8 @@ class MigrationReadinessError(RuntimeError):
 class ControllerState:
     mode: str
     candidate_execution_authorized: bool
+    # Later stages share candidate mode; a mode flag alone cannot prove them.
+    observed_stage: str | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,8 @@ class ReadinessAssessment:
 def _assert_controller_state_matches_stage(
     current_stage: str, controller_state: ControllerState
 ) -> None:
+    if not isinstance(controller_state, ControllerState) or type(controller_state.candidate_execution_authorized) is not bool:
+        raise MigrationReadinessError("controller authority must be an explicit boolean")
     if current_stage == STAGE_A_SHADOW:
         if (
             controller_state.mode != "shadow_state_only"
@@ -114,13 +118,36 @@ def assess_migration_readiness(
 
     _assert_controller_state_matches_stage(current_stage, controller_state)
 
+    if controller_state.observed_stage is not None and controller_state.observed_stage != current_stage:
+        raise MigrationReadinessError("observed migration stage does not match claimed stage")
+    if current_stage not in (STAGE_A_SHADOW, STAGE_B_CANDIDATE) and controller_state.observed_stage is None:
+        raise MigrationReadinessError("later migration stages require explicit observed-stage evidence")
+    if not isinstance(evidence_capabilities, frozenset) or any(
+        not isinstance(item, str) or not item.strip() or item != item.strip()
+        for item in evidence_capabilities
+    ):
+        raise MigrationReadinessError("invalid capability evidence")
+    if not isinstance(required_capabilities_by_stage, dict) or any(
+        stage not in STAGE_ORDER[1:] or not isinstance(items, frozenset) or not items
+        or any(not isinstance(item, str) or not item.strip() or item != item.strip() for item in items)
+        for stage, items in required_capabilities_by_stage.items()
+    ):
+        raise MigrationReadinessError("invalid stage requirement policy")
     stage_index = STAGE_ORDER.index(current_stage)
     if stage_index == len(STAGE_ORDER) - 1:
+        required = required_capabilities_by_stage.get(current_stage)
+        if not required:
+            raise MigrationReadinessError("final stage requires explicit acceptance policy")
+        if required - evidence_capabilities:
+            return ReadinessAssessment(
+                current_stage=current_stage, next_stage=None, status=EVIDENCE_INSUFFICIENT,
+                reason="final stage evidence incomplete",
+            )
         return ReadinessAssessment(
             current_stage=current_stage,
             next_stage=None,
             status=AT_FINAL_STAGE,
-            reason="already at Stage G: Full Iron God Authority",
+            reason="claimed and observed Stage G with supplied capability evidence; not runtime authorization",
         )
 
     next_stage = STAGE_ORDER[stage_index + 1]

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .local_git_refs import LocalGitRefs
+
 CHECKPOINT_CLASS_WORKER_COMMIT = 1
 CHECKPOINT_CLASS_CANDIDATE_COMMIT = 2
 CHECKPOINT_CLASS_ACCEPTED_MILESTONE = 3
@@ -54,7 +56,7 @@ def classify_checkpoint_event(event_kind: str) -> CheckpointClassification:
     """Classify `event_kind` into its checkpoint class and protection
     requirements. Raises on an unrecognized event kind rather than
     guessing a class."""
-    if event_kind not in EVENT_KIND_TO_CLASS:
+    if not isinstance(event_kind, str) or event_kind not in EVENT_KIND_TO_CLASS:
         raise UnknownCheckpointEventError(
             f"unknown checkpoint event kind: {event_kind!r}"
         )
@@ -70,4 +72,41 @@ def classify_checkpoint_event(event_kind: str) -> CheckpointClassification:
         must_survive_worker_cleanup=must_survive_worker_cleanup,
         protected_indefinitely=protected_indefinitely,
         eventually_reclaimable=eventually_reclaimable,
+    )
+
+
+@dataclass(frozen=True)
+class LocalCheckpointReceipt:
+    event_kind: str
+    checkpoint_class: int
+    checkpoint_id: str
+    commit_sha: str
+    ref_kind: str
+    created: bool
+    offdevice_verified: bool = False
+
+
+def protect_local_checkpoint(
+    refs: LocalGitRefs, *, event_kind: str, checkpoint_id: str, commit_sha: str,
+) -> LocalCheckpointReceipt:
+    """Create or confirm an immutable local anchor using existing owner control.
+
+    Candidate anchors survive worker cleanup. Recovery anchors are local
+    preparation only: they never imply off-device protection. Accepted
+    milestone refs remain exclusively the acceptance controller's concern;
+    release refs require authenticated publication evidence.
+    """
+    classification = classify_checkpoint_event(event_kind)
+    kinds = {"candidate_commit": "candidate", "recovery_checkpoint": "recovery"}
+    if event_kind not in kinds:
+        raise UnknownCheckpointEventError("CHECKPOINT_REQUIRES_SEPARATE_AUTHORITY")
+    if not isinstance(refs, LocalGitRefs):
+        raise TypeError("existing LocalGitRefs required")
+    kind = kinds[event_kind]
+    created = refs.protect(kind, checkpoint_id, commit_sha)
+    if refs.get(kind, checkpoint_id) != commit_sha:
+        raise RuntimeError("CHECKPOINT_REF_NOT_VERIFIED")
+    return LocalCheckpointReceipt(
+        event_kind, classification.checkpoint_class, checkpoint_id,
+        commit_sha, kind, created,
     )
