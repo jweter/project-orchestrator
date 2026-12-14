@@ -15,6 +15,8 @@ only classifies already-observed worktree state.
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from dataclasses import dataclass
 
 from .local_orphan_worktree_scan import WorktreeClassification
@@ -49,14 +51,19 @@ def bootstrap_classify(
     produces a delete/discard recommendation.
     """
     entries: list[BootstrapEntry] = []
-    names = [item.entry.path.name.casefold() for item in worktree_classifications]
+    names = Counter(item.entry.path.name.casefold() for item in worktree_classifications)
     for classification in worktree_classifications:
         name = classification.entry.path.name
         if name in known_worktree_names and (
-            names.count(name.casefold()) != 1
+            names[name.casefold()] != 1
             or classification.missing or classification.dirty or classification.ambiguous
             or classification.entry.locked or classification.entry.prunable
-            or classification.entry.bare or not classification.entry.head
+            or classification.entry.bare or classification.entry.detached
+            or not isinstance(classification.entry.head, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", classification.entry.head)
+            or classification.entry.head == "0"*40
+            or not isinstance(classification.entry.branch, str)
+            or not classification.entry.branch.startswith("refs/heads/")
             or classification.ignored_untracked_paths
             or classification.assume_unchanged_paths or classification.skip_worktree_paths
         ):

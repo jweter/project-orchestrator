@@ -206,3 +206,63 @@ def test_parallel_refill_wake_only_after_confirmed_dispatch(tmp_path, monkeypatc
                 owner_status_fn=lambda _: "OWNER_CONTROL_ACTIVE") == "OWNER_RECLAIMED"
         finally:
             pool.shutdown()
+
+def test_already_completed_worker_does_not_enter_sleep(tmp_path):
+    class NoSleep(Event):
+        def wait(self, timeout=None):
+            pytest.fail("completion was already observable before sleeping")
+
+    pool = ParallelWorkerPool()
+    slot = WorkerSlot("iron-god", 1)
+    try:
+        pool.submit(slot, lambda: "done")
+        assert pool.wait_for_completion(5)
+        assert supervisor_runtime.wait_for_completion_or_reclaim(
+            pool, 300, tmp_path, wake=NoSleep(),
+            owner_status_fn=lambda _: "AUTHORIZED",
+        ) == "COMPLETED"
+        assert pool.harvest() == {slot.worker_id: "done"}
+    finally:
+        pool.shutdown()
+
+
+def test_persisted_ready_hint_is_checked_before_sleep(tmp_path):
+    class NoSleep(Event):
+        def wait(self, timeout=None):
+            pytest.fail("ready receipt should be observed without sleeping")
+
+    pool = ParallelWorkerPool()
+    try:
+        assert supervisor_runtime.wait_for_completion_or_reclaim(
+            pool, 300, tmp_path, wake=NoSleep(), ready_hint=lambda _: True,
+            owner_status_fn=lambda _: "AUTHORIZED",
+        ) == "RESIDENT_STATE_CHANGED"
+    finally:
+        pool.shutdown()
+
+
+def test_reclaim_precedes_completion_without_wake_event(tmp_path):
+    pool = ParallelWorkerPool()
+    try:
+        pool.submit(WorkerSlot("iron-god", 1), lambda: "done")
+        assert pool.wait_for_completion(5)
+        assert supervisor_runtime.wait_for_completion_or_reclaim(
+            pool, 300, tmp_path,
+            owner_status_fn=lambda _: "OWNER_CONTROL_ACTIVE",
+        ) == "OWNER_RECLAIMED"
+    finally:
+        pool.shutdown()
+
+
+def test_pending_wake_is_observed_even_at_zero_delay(tmp_path):
+    pool = ParallelWorkerPool()
+    wake = Event()
+    wake.set()
+    try:
+        assert supervisor_runtime.wait_for_completion_or_reclaim(
+            pool, 0, tmp_path, wake=wake,
+            owner_status_fn=lambda _: "AUTHORIZED",
+        ) == "RESIDENT_STATE_CHANGED"
+        assert not wake.is_set()
+    finally:
+        pool.shutdown()

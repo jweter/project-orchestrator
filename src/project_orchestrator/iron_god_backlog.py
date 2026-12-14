@@ -223,6 +223,33 @@ def load_state(lane_root: Path) -> dict[str, Any]:
     return state
 
 
+INVALIDATED_PACKETS = "invalidated_packets"
+
+
+def invalidated_packets(row: Any) -> set[str]:
+    """Packets released from counting by the owner-authorized fixed-defect registry (see iron_god_fixed_defects).
+
+    Append-only: the packet stays in ``packets``. Only a well-formed record naming its defect and evidence counts;
+    anything else is ignored, so a damaged record keeps the failure counted (fail closed).
+    """
+    records = row.get(INVALIDATED_PACKETS) if isinstance(row, dict) else None
+    packets = row.get("packets") if isinstance(row, dict) else None
+    if not isinstance(records, dict) or not isinstance(packets, list):
+        return set()
+    return {packet for packet, record in records.items()
+            if packet in packets and isinstance(record, dict)
+            and isinstance(record.get("defect_id"), str) and record["defect_id"].strip()
+            and isinstance(record.get("evidence_sha256"), str) and record["evidence_sha256"].strip()}
+
+
+def effective_attempts(row: dict[str, Any]) -> int:
+    """Attempts spent: every packet, less bounded environmental refunds and packets a fixed defect invalidated."""
+    environmental = row.get("environment_packets", [])
+    refunded = min(len(environmental), MAX_ENVIRONMENT_RETRIES)
+    released = invalidated_packets(row) - set(environmental)  # an environmental packet is already refunded
+    return max(0, len(row.get("packets", [])) - refunded - len(released))
+
+
 def _memory_wait(outcome: str) -> bool:
     from .iron_god_local_model import is_memory_wait
 
@@ -310,7 +337,7 @@ def _record_item_unlocked(lane_root: Path, item_id: str, *, packet_id: str, outc
     ):
         environmental.append(packet_id)
     row["environment_packets"] = environmental
-    row["attempts"] = len(row["packets"]) - min(len(environmental), MAX_ENVIRONMENT_RETRIES)
+    row["attempts"] = effective_attempts(row)
     if failed_source_fingerprint and outcome.startswith("FAIL"):
         # Packet identity matters: replaying the same failed packet is not a
         # second failure. This is passive evidence, never a retry-budget reset.
@@ -629,12 +656,39 @@ def engineering_failure_category(outcome: object) -> str | None:
     return None
 
 
+ENGINEERING_CATEGORIES = ("INVALID_ADMITTED_PLAN", "NATIVE_PREFLIGHT_FAILED")
+
+
+def counted_engineering_packets(row: dict[str, Any]) -> dict[str, str]:
+    """``packet -> category`` for every packet that currently holds this row; invalidated packets do not count.
+
+    Legacy rows prove only their latest recorded outcome, so only that packet is returned for them.
+    """
+    packets = row.get("packets") if isinstance(row, dict) else None
+    if not isinstance(packets, list):
+        return {}
+    known = {p for p in packets if isinstance(p, str) and p}
+    released = invalidated_packets(row)
+    counted: dict[str, str] = {}
+    records = row.get("engineering_failure_packets", {})
+    if isinstance(records, dict):
+        for packet, category in records.items():
+            if packet in known and packet not in released and category in ENGINEERING_CATEGORIES:
+                counted[packet] = category
+    if "engineering_failure_packets" not in row:
+        category = engineering_failure_category(row.get("outcome"))
+        if category and packets and isinstance(packets[-1], str) and packets[-1] and packets[-1] not in released:
+            counted[packets[-1]] = category
+    return counted
+
+
 def engineering_failure_evidence(state: dict[str, Any], item_id: str) -> dict[str, tuple[str, ...]]:
     """Bound repeated engineering failures across reauthorings, not just one item.
 
     Count unique packet identities. Legacy rows prove only their latest recorded
     outcome, not the outcomes of all earlier attempts. Do not infer that different
     preflight failures have identical causes; two failures require diagnosis.
+    A packet the fixed-defect registry has invalidated no longer counts (owner 2026-12-14).
     Never reset history, escalate to paid builders, or authorize recovery here.
     """
     categories: dict[str, set[str]] = {}
@@ -642,19 +696,8 @@ def engineering_failure_evidence(state: dict[str, Any], item_id: str) -> dict[st
     for key, row in state.get("items", {}).items():
         if not isinstance(key, str) or lineage_base(key) != base or not isinstance(row, dict):
             continue
-        packets = row.get("packets")
-        if not isinstance(packets, list):
-            continue
-        known = {p for p in packets if isinstance(p, str) and p}
-        records = row.get("engineering_failure_packets", {})
-        if isinstance(records, dict):
-            for packet, category in records.items():
-                if packet in known and category in ("INVALID_ADMITTED_PLAN", "NATIVE_PREFLIGHT_FAILED"):
-                    categories.setdefault(category, set()).add(packet)
-        category = (engineering_failure_category(row.get("outcome"))
-                    if "engineering_failure_packets" not in row else None)
-        if category and packets and isinstance(packets[-1], str) and packets[-1]:
-            categories.setdefault(category, set()).add(packets[-1])
+        for packet, category in counted_engineering_packets(row).items():
+            categories.setdefault(category, set()).add(packet)
     return {category: tuple(sorted(packets)) for category, packets in sorted(categories.items())}
 
 
@@ -669,10 +712,11 @@ def engineering_recovery_required(state: dict[str, Any], item_id: str) -> tuple[
 def repeated_failed_source(row: dict[str, Any]) -> bool:
     """Two distinct packets failed on byte-identical source. Derived from the packet evidence, never the cached flag."""
     packet_fingerprints = row.get("failed_source_by_packet", {})
+    released = invalidated_packets(row)
     # Empty/corrupt evidence is not proof of byte-identical failed source.
     # Two different, nonempty packet identities are required.
     fingerprints = ([fingerprint for packet, fingerprint in packet_fingerprints.items()
-                     if isinstance(packet, str) and packet
+                     if isinstance(packet, str) and packet and packet not in released
                      and isinstance(fingerprint, str) and fingerprint.strip()]
                     if isinstance(packet_fingerprints, dict) else [])
     return len(fingerprints) != len(set(fingerprints))
