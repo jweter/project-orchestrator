@@ -29,13 +29,24 @@ roadmap.
   `00e7dff4b47c01566a6b75396c17fc9d03dbe570`. Production schema remains v1.
 - [x] IG-012: transactional append-only journal for milestone/publication state
   in the candidate foundation.
-- [ ] IG-013–016: leases, health, backup, compatibility exports and crash suite.
+- [x] IG-013: transactional lease manager; real process-loss tests at claim/release
+  transaction boundaries and stale lease fencing (7/7 focused). PR #984,
+  CI 49189885141 and FULL preflight 49189902990 GREEN at
+  `f68803603383ad910c3e80f9c4aab3874779a043`; merged
+  `664503b5035eff7fea0ef0f09a1a9a95a4cc83ff`.
+- [ ] IG-014–016: health, backup, compatibility exports.
 
 ## Phase 2 — Local Git authority
 
 - [x] IG-020–024: candidate immutable refs, milestone/recovery refs, accepted
   baseline compare-and-swap and owner-control veto; verified locally.
-- [ ] IG-025–026: worktree lifecycle and orphan scanning.
+- [x] IG-025: worktree lifecycle manager; protected-ref proof, native removal
+  safeguards and exact checkout identity (20/20 focused). PR #982,
+  CI 49189318357 and FULL preflight 49189333333 GREEN at
+  `92cd7ddbd7b89efd89d1c0951bbf06f01b53dcf1`; merged
+  `d21f66ffefe8247a7d2f6ef5ddd2c8a652c80bc6`.
+- [ ] IG-026: orphan scanning; PR #981 merged before FULL preflight completed,
+  acceptance remains pending independent verification.
 
 ## Phase 3 — Verification and integration
 
