@@ -45,6 +45,7 @@ from .iron_god_product_reality_adapter import (
     HUMAN_DEBT,
     PASS,
     ProductRealityAdapter,
+    ProductRealityEvidence,
 )
 from .iron_god_product_reality_receipt import ProductRealityReceipt, build_receipt
 
@@ -89,6 +90,8 @@ def evaluate_product_reality_for_candidate(
     requires Product Reality but has no real adapter wired must never
     silently be treated as passing.
     """
+    if type(required) is not bool:
+        raise ValueError("Product Reality requirement must be an explicit boolean")
     if not required:
         return ProductRealityGateDecision(
             status=NOT_REQUIRED,
@@ -103,6 +106,19 @@ def evaluate_product_reality_for_candidate(
         )
 
     evidence = adapter.evaluate(repository, candidate_sha)
+    if (not isinstance(evidence, ProductRealityEvidence)
+            or evidence.repository != repository or evidence.candidate_sha != candidate_sha):
+        return ProductRealityGateDecision(
+            status=FAIL, blocks_acceptance=True, receipt=None,
+            reason="Product Reality evidence does not match the requested repository and candidate",
+        )
+    try:
+        evidence.validate()
+    except ValueError as exc:
+        return ProductRealityGateDecision(
+            status=FAIL, blocks_acceptance=True, receipt=None,
+            reason=str(exc),
+        )
     receipt = build_receipt(evidence)
     status = receipt.evidence.overall_status
 
