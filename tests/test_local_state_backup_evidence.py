@@ -5,6 +5,8 @@ import sqlite3
 
 import pytest
 
+from tests.owner_authority import grant_owner_authority
+
 from project_orchestrator import local_state_recovery as recovery
 from project_orchestrator.local_state import LocalStateStore
 
@@ -13,6 +15,7 @@ from project_orchestrator.local_state import LocalStateStore
 def test_backup_rejects_corruption_after_source_health_check(tmp_path, monkeypatch, corruption):
     owner = tmp_path / "owner.json"
     owner.write_text('{"enabled": false}', encoding="utf-8")
+    grant_owner_authority(owner.parent)
     store = LocalStateStore(tmp_path / "state.sqlite", owner_state_path=owner)
     store.initialize()
     store.claim_lease("voice", "worker", "fingerprint", lease_id="token")

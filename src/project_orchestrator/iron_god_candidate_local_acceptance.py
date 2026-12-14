@@ -39,6 +39,7 @@ from .iron_god_product_reality_verification import (
     ProductRealityGateDecision,
     evaluate_product_reality_for_candidate,
 )
+from .human_ownership import AUTHORIZED, owner_control_status
 from .local_first_state import LocalFirstState
 from .local_git_refs import LocalGitRefs
 
@@ -89,21 +90,13 @@ def accept_verified_candidate_as_next_milestone(
     Checks Product Reality FIRST. If it blocks acceptance (FAIL or an
     unresolved HUMAN_DEBT category), returns NOT_ACCEPTED and advances
     nothing -- no Git ref, no SQLite row, no partial state. Only on a
-    non-blocking result (PASS, or NOT_REQUIRED) does this advance
-    refs.accepted(), protect the new milestone ref, and durably commit
-    the acceptance_intents/milestones/journal rows via the real
-    two-phase LocalFirstState commit -- the identical sequence proven
-    against a disposable repo in test_iron_god_complete_loop_proof.py.
-
-    If refs.advance_accepted/protect succeeds but the subsequent
-    LocalFirstState commit then raises, the accepted Git ref has moved
-    but no matching SQLite milestone/intent row exists yet -- the same
-    partial-failure shape iron_god_acceptance.accept_candidate's own
-    docstring already documents for its own (different) ref system.
-    This function does not invent new rollback machinery for that case;
-    it propagates the exception, and a caller must re-inspect
-    refs.accepted()/state.snapshot() before retrying rather than assume
-    nothing happened.
+    non-blocking result (PASS, or NOT_REQUIRED) does this protect
+    the milestone ref, durably prepare the acceptance intent, then
+    advance the accepted baseline via Git CAS and finalize SQLite.
+    An interrupted CAS or finalization leaves the prepared intent
+    available for the existing independently verified recovery path.
+    A failed prepare may leave a protected anchor, but cannot advance
+    the accepted baseline. Never roll back or infer acceptance.
     """
     decision = evaluate_product_reality_for_candidate(
         product_reality_adapter,
@@ -126,8 +119,15 @@ def accept_verified_candidate_as_next_milestone(
             f"unexpected non-blocking Product Reality status: {decision.status!r}"
         )
 
-    refs.advance_accepted(expected_sha=base_sha, new_sha=candidate_sha)
+    def require_owner() -> None:
+        if owner_control_status(refs.owner_state_root) != AUTHORIZED:
+            raise CandidateAcceptanceError("OWNER_CONTROL_VETO")
+
+    require_owner()
+    if base_sha == candidate_sha or refs.accepted() != base_sha:
+        raise CandidateAcceptanceError("ACCEPTED_BASE_CHANGED")
     refs.protect("milestone", new_milestone_id, candidate_sha)
+    require_owner()
     state.prepare_acceptance(
         repository=repository,
         milestone_id=new_milestone_id,
@@ -137,6 +137,14 @@ def accept_verified_candidate_as_next_milestone(
         product_reality=product_reality_field,
         context_json=context_json,
     )
+    require_owner()
+    if refs.get("milestone", new_milestone_id) != candidate_sha:
+        raise CandidateAcceptanceError("MILESTONE_REF_CHANGED")
+    refs.advance_accepted(expected_sha=base_sha, new_sha=candidate_sha)
+    require_owner()
+    if (refs.accepted() != candidate_sha
+            or refs.get("milestone", new_milestone_id) != candidate_sha):
+        raise CandidateAcceptanceError("ACCEPTANCE_REF_CHANGED")
     state.finish_prepared_acceptance(
         milestone_id=new_milestone_id,
         expected_sha=candidate_sha,
