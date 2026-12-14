@@ -160,11 +160,11 @@ Checked entries are tracked candidate engineering qualification, not live produc
 | IG-083 | [x] qualified engineering candidate; live operation not established | #1031 | 49355006194 | 49365923643 |
 | IG-084 | [x] qualified engineering candidate; live operation not established | #1032 | 49361118281 | 49365905780 |
 | IG-085 | [x] qualified engineering candidate; live operation not established | #1033 | 49375809196 | 49377048590 |
-| IG-086 | [ ] pending: Product Reality implementation and acceptance | #1034 | - | - |
+| IG-086 | [x] qualified evidence receipt candidate; live operation not established | #1034 | 49372130042 | 49372161815 |
 
 ## Reconciled engineering count
 
-58/72 tracked numbered milestones (80.6%): phases 0-8 respectively 5/9, 7/7, 7/7, 7/7, 8/10, 9/9, 3/8, 6/8, 6/7. The earlier count of 34 omitted five previously qualified publication/recovery entries. This is not a claim that all historical merges satisfied current review policy or that production is ready. Native Product Reality probes cover only subsets of required evidence. Phase 9-10 and major demonstrations remain separate exit gates.
+59/72 tracked numbered milestones (81.9%): phases 0-8 respectively 5/9, 7/7, 7/7, 7/7, 8/10, 9/9, 3/8, 6/8, 7/7. The earlier count of 34 omitted five previously qualified publication/recovery entries. This is not a claim that all historical merges satisfied current review policy or that production is ready. Native Product Reality probes cover only subsets of required evidence. Phase 9-10 and major demonstrations remain separate exit gates.
 
 ## Phase 9–10 — Stress and controlled migration
 
