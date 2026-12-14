@@ -515,25 +515,71 @@ class LocalFirstState:
     def transition_publication(
         self, *, milestone_id: str, expected_state: str, next_state: str,
         detail: str = "", transport_failure: bool = False,
+        expected_changed_at: str | None = None,
+        expected_repository: str | None = None,
+        expected_accepted_sha: str | None = None,
+        expected_event_id: int | None = None,
+        ci_observation: bool = False,
     ) -> None:
-        """Optimistic, atomic publication transition; never changes acceptance."""
+        """Optimistic, atomic publication transition; never changes acceptance.
+
+        Observers supply the exact revision and immutable milestone identity
+        captured before external I/O, preventing a stale observation from
+        advancing a newer publication generation.
+        """
         if not isinstance(detail, str) or len(detail) > 2000:
             raise LocalStateError("INVALID_DETAIL")
         if type(transport_failure) is not bool or (transport_failure and (
             expected_state != "PUSHING" or next_state != "DEFERRED" or not detail.strip()
         )):
             raise LocalStateError("INVALID_TRANSPORT_DEFERRAL")
-        if next_state not in TRANSITIONS.get(expected_state, frozenset()):
+        if type(ci_observation) is not bool:
+            raise LocalStateError("INVALID_CI_OBSERVATION")
+        if ci_observation and (
+            expected_state not in {"CI_PENDING", "REVIEW_PENDING", "MERGE_READY"}
+            or type(expected_event_id) is not int or expected_event_id <= 0
+            or not expected_changed_at or not expected_repository or not expected_accepted_sha
+            or detail not in {"CI_OBSERVATION:pending", "CI_OBSERVATION:success",
+                              "CI_OBSERVATION:failure", "CI_OBSERVATION:error",
+                              "CI_OBSERVATION:cancelled"}
+            or transport_failure
+        ):
+            raise LocalStateError("INVALID_CI_OBSERVATION")
+        if ci_observation:
+            observed = detail.split(":", 1)[1]
+            target = (
+                ("REVIEW_PENDING" if expected_state == "CI_PENDING" else expected_state)
+                if observed == "success" else "CI_FAILED"
+                if observed in {"failure", "cancelled"} else "CI_PENDING"
+            )
+            if target != next_state:
+                raise LocalStateError("INVALID_CI_OBSERVATION")
+        if next_state not in TRANSITIONS.get(expected_state, frozenset()) and not (
+            ci_observation and expected_state == next_state
+        ):
             raise LocalStateError("INVALID_PUBLICATION_TRANSITION")
         with closing(self._connect()) as db:
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 row = db.execute(
-                    "SELECT repository,state,changed_at FROM publications WHERE milestone_id=?",
+                    "SELECT p.repository,p.state,p.changed_at,m.accepted_sha,m.repository AS milestone_repo "
+                    "FROM publications p JOIN milestones m ON p.milestone_id=m.milestone_id "
+                    "WHERE p.milestone_id=?",
                     (milestone_id,),
                 ).fetchone()
-                if row is None or row["state"] != expected_state:
+                if (row is None or row["state"] != expected_state
+                        or (expected_changed_at is not None and row["changed_at"] != expected_changed_at)
+                        or (expected_repository is not None and (
+                            row["repository"] != expected_repository or row["milestone_repo"] != expected_repository))
+                        or (expected_accepted_sha is not None and row["accepted_sha"] != expected_accepted_sha)):
                     raise LocalStateError("PUBLICATION_STATE_CHANGED")
+                if expected_event_id is not None:
+                    revision = db.execute(
+                        "SELECT MAX(event_id) FROM journal WHERE milestone_id=?",
+                        (milestone_id,),
+                    ).fetchone()[0]
+                    if revision != expected_event_id:
+                        raise LocalStateError("PUBLICATION_STATE_CHANGED")
                 # Repository aliases share the same GitHub lane. Check even
                 # when advancing an active job: legacy duplicate claims must
                 # not proceed to publication while ambiguity remains.
@@ -557,7 +603,8 @@ class LocalFirstState:
                 db.execute(
                     "INSERT INTO journal(milestone_id,event_type,detail,occurred_at) "
                     "VALUES (?,?,?,?)",
-                    (milestone_id, "PUBLICATION_" + next_state, detail, now),
+                    (milestone_id, "PUBLICATION_CI_OBSERVED" if ci_observation and next_state == expected_state
+                     else "PUBLICATION_" + next_state, detail, now),
                 )
                 if transport_failure:
                     db.execute(
