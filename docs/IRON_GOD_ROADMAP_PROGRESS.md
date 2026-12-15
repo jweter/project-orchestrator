@@ -5,6 +5,23 @@ IG-001 through IG-086; three major milestone demonstrations). This ledger
 records verified engineering outputs; it does not replace or redefine that
 roadmap.
 
+## Q7a qualification and Q9a local continuation candidate (2026-12-15)
+
+Q7a #1088 exact head 296a986733624af411b08f12c22fba674e7b2417:
+aggregate CI 49627543551 and full preflight 49627538921 passed before
+squash 480c25fd386823214de19b52612f4ad976438823 at 20:00:56 UTC.
+Current-main compatibility: 68 passed; merged tree
+4980a45c2daf8db279ba4efc2244b318262a8706 matched the tested tree.
+Q7 remains partial; the two actual graph slices lack measured levels.
+
+Q9a extends the existing hermetic orchestration-caller proof from two
+to three consecutive local acceptances and exercises owner takeover and
+native verification failure before the third acceptance. It retains the
+two-slice case and uses disposable Git, SQLite and fixture-only owner
+state. This does not establish three PR publications or safe merges:
+Q1.1 production composition and Q8 successor reconciliation remain open.
+No numbered tick, live activation or authority change.
+
 ## Q7a - real-baseline local slice validation (candidate, 2026-12-15)
 
 The local-slice validator now optionally accepts a caller-verified commit
@@ -568,6 +585,41 @@ Q1-TRACE-001 remains strict on the unbound path.
 - Q4a PR #1071 exact head `fd5196858752e2fce978b0f76f620cb41573f053`: aggregate CI `49535440237` passed 12:14:12 UTC; external squash `f312d0e697f9a4fa9644c226072f91c4ded3f4fd` at 12:14:19 UTC, tree `b6afbd07bf8a7ed5d520f0bb533710a6d28d26b5`. Full-preflight `49535437455` attempt 1 timed out; attempt 2 passed 13:27:22 UTC on the same head, **after** merge, without changing the timeout or test gates. Q4 legacy binding remains open.
 
 Both historical heads now have exact-head qualification; neither merge satisfied the preflight-before-merge rule at the time. No numbered milestone or major demonstration is newly completed.
+
+## Q7b - remaining numbered inventory (2026-12-15, candidate)
+
+Read-only assessment at main 3b02c716fe2603cb07b2b0977ce32a8506cb685c.
+The numbered ledger has four unticked rows; these are already merged
+engineering changes awaiting historical qualification, not four unbuilt
+implementation tasks. The exact historical head run listings contained
+successful CI only; no exact-head full preflight was found. Historical
+ref creation/dispatch is reserved for the owner (Q0/Q7). No ref or
+dispatch was created for these historical heads.
+
+| Remaining IG | Existing PR / exact head | CI | Specific slicing blocker |
+|---|---|---|---|
+| IG-002 | #1018 / c518b760028606002ebc2fe12346c97af546c3a8 | 49356047193 | Owner-gated historical preflight absent; separate IG-002 contract evidence required despite shared PR with IG-066. |
+| IG-061 | #1011 / ab0e9a43d38893f75bce38a44d2f9f71f1333af6 | 49317230093 | Roadmap parser/inventory change already merged; historical preflight absent and owner-gated. |
+| IG-065 | #1016 / 4f0bdceca0db7348e49cf8260c6292545727bed8 | 49350261514 | Dependency-evidence quarantine change already merged; historical preflight absent and owner-gated. |
+| IG-066 | #1018 / c518b760028606002ebc2fe12346c97af546c3a8 | 49356047193 | SliceSpec baseline/evidence/scope change already merged; historical preflight absent and owner-gated. |
+
+Q7a #1088 supplies explicit baseline validation but is still a candidate.
+The existing engine capability graph contains two slices; the Q7a real-main
+validation reported missing capability_level for both and an unsatisfied
+cutover dependency for Fix-It. Production activation is owner-only; no
+measured capability level or execution grant may be invented. The four
+historical items above remain unqualified, with no numbered count change.
+This inventory covers all currently unticked numbered rows, not all
+remaining queue/Phase 9-10/major demonstration exit gates. Q7 remains open.
+
+### Protected recovery follow-up qualification (2026-12-15)
+
+PR #1086 exact head 166f16df6ca52b22c1ee191417f457951dff0268:
+CI 49625319832 and full preflight 49625309602 succeeded before squash
+3b02c716fe2603cb07b2b0977ce32a8506cb685c at 19:51:42 UTC.
+Current-main compatibility a2606d7c: 65 passed; merged tree
+0ecface8db864f889edb1e88ffef23aedc9e7012 matched the tested tree.
+Seven additional protected-recovery regression cases; no numbered tick.
 
 ## Safe operating facts
 
