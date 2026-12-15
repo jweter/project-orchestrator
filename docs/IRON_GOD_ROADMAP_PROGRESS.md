@@ -14,6 +14,30 @@ roadmap.
   intentionally disabled for cleanup and controlled transition.
 - Major milestones 1/2/3: **NOT DEMONSTRATED**.
 
+## Queue qualification receipts (2026-12-15)
+
+The following merged engineering slices have independently checked, exact-head
+successful aggregate CI and full-preflight runs, both completed before their
+recorded merges. These qualify the specific slices, not the entire queue items.
+
+| Slice / PR | Exact PR head | CI | Full preflight | Merge commit |
+|---|---|---:|---:|---|
+| Q1.1e #1074 | d428b08e80519a187f41c86cd41eed466eb01a9c | 49551384376 | 49551381954 | c5c6e7ce0ceffad663764595c9c6c3259870144d |
+| Q5a #1075 | 74659ec866add367e87802bfabee38aa7cb1ce01 | 49535131558 | 49535132553 | 58b156cbe401fcd4da12b627e50fb2d2a13bb1f1 |
+| Q4 crosswalk #1078 | 61662f709e2d13698d2e8724ced0e05de990f2c5 | 49541376130 | 49541371450 | 80f80afdcc017ceca817683c36b7bf6e55b9d7f5 |
+
+Q1.1 still requires production composition and the strict trace closure;
+Q5 still requires alternate-work integration; Q4 still requires exact
+legacy identity binding and measured child qualification. The Q4 crosswalk
+is evidence only. No numbered milestone changes or live readiness claims.
+
+At this observation, Q1.1f #1077 (head 5ecc3ec68382bf665ef610ac10808325cd1ebc36)
+has CI 49570868891 success but no exact-head full-preflight located.
+Q1.1g #1079 (head 25282fed3484b5fed990d7d2eea09618c24f5fd2)
+has CI 49608228534 success; full-preflight 49610692077 was in progress
+at its 18:15:05 UTC merge and remains unqualified at this observation.
+Historical owner-gated IG-002/061/065/066 remain unticked.
+
 ## Phase 0 — Authority and safety specification
 
 | ID | Status | PR | CI | Full preflight |
@@ -630,6 +654,16 @@ CI 49541376130 module timings report 360.61 seconds across 85 product-slot cases
 
 Prior exact candidate 4fb839262ae798120ceb72a1a65b8c0fb600c550 passed aggregate CI 49552504911 and full preflight 49552497112. Fresh qualification required for the integration head. No numbered milestone newly qualified.
 
+## Q4b - persisted decomposition qualification (candidate)
+
+Replayed child requests and the sibling DAG now enforce the stored explicit
+qualified-local-level ceiling. Six regression cases reproduced unauthorized
+child request generation from a narrowed or malformed ceiling; all six pass
+after the fix. The projection exposes CHILD_LEVEL_NOT_QUALIFIED without
+mutating the plan or claiming completion. Legacy plans without the field
+retain their prior behavior; current runtime routing remains independent.
+Exact-head CI, preflight and importer evidence pending.
+
 ## Q5b - recovery identity boundary (candidate)
 
 A padded or revision-only ID could bypass the Q5a independent-lineage
@@ -639,16 +673,15 @@ lineage. Nine regression cases reproduced the defect on Q5a; the focused
 recovery suites passed 58 tests after the fix. Importer and exact-head
 remote qualification are pending; Q5 category-specific recovery remains open.
 
-
-## Q5a merged-head qualification (2026-12-15)
-
-PR #1075 exact head 74659ec866add367e87802bfabee38aa7cb1ce01 had aggregate test CI 49535131558 and full-preflight 49535132553 green before pinned squash at 12:46:09 UTC. Main 58b156cbe401fcd4da12b627e50fb2d2a13bb1f1 matches tested integration tree e8a382ba87525df746c00a41c5ae870903f81606 (50 focused passes, 890 importer passes on the earlier source-identical candidate). This is partial Q5a qualification only, not closure of Q5 or a numbered milestone.
-
-
-## Q4 crosswalk exact-head receipt (2026-12-15)
-
-PR #1078 head 61662f709e2d13698d2e8724ced0e05de990f2c5 passed aggregate CI 49541376130 and full-preflight 49541371450 before pinned squash 80f80afdcc017ceca817683c36b7bf6e55b9d7f5 at 13:11:42 UTC. Merged tree c0394abcaad8cfa334fd8a532a03258868f3e474 matches the tested integration; ledger regression passed. Evidence-only crosswalk, not Q4 closure or a new numbered milestone.
-
 ## Preflight throughput exact-head qualification (2026-12-15)
 
-PR #1083 head fcf2023107337376d636a871e4b74da21b163205 passed CI 49610016021 and full-preflight 49610114219 before pinned squash 000ce8ee4edd0fae929b507a545a0dfb81f68c97 at 18:39:43 UTC. Current-main integration 966c08bffb473355d537491d57dc3cdad4cc608a passed 87 tests; merged tree 3cff423dab4c4a6be80c557a38c9a27273674305 matches tested tree. Q5b must qualify on a fresh head incorporating the fixture improvement; its prior timeout is not waived. No numbered milestone added.
+PR #1083 head fcf2023107337376d636a871e4b74da21b163205 passed CI 49610016021 and full-preflight 49610114219 before pinned squash 000ce8ee4edd0fae929b507a545a0dfb81f68c97 at 18:39:43 UTC. Current-main integration 966c08bffb473355d537491d57dc3cdad4cc608a passed 87 tests; merged tree 3cff423dab4c4a6be80c557a38c9a27273674305 matches tested tree. Q5b exact head 26a7dab886abbaac51a4777b171d5555155e9ddf subsequently passed CI 49620054232 and full preflight 49620202329; new integration is required after Q4b merged. No numbered milestone added.
+
+## Q4b exact-head qualification (2026-12-15)
+
+PR #1082 head a58e2c314717f5ab21b8a34544228a5b12566d11 passed CI
+49620971139 and full preflight 49621053028 before pinned squash
+146aaf352690a043d0a3f57590887a2a2a0ebb67 at 19:30:37 UTC.
+Current-main compatibility: 359 passed, 1 strict xfail; merged tree
+fa8dc73dba6366ddf54fda2b536b474112a58d03 matched the tested tree.
+Q4 remains partial; no numbered milestone increment.
