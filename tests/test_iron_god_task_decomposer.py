@@ -1829,3 +1829,23 @@ def test_q4_salvage_keeps_parent_coverage_and_qualified_child_identity(tmp_path)
 def test_q4_explicit_unqualified_or_invalid_levels_never_admit_plan(levels):
     plan, problems = check(GOOD, {**PARENT, "qualified_local_levels": levels})
     assert plan is None and problems
+
+
+@pytest.mark.parametrize("levels", [[1], [], [True], [2], "1", None])
+def test_q4_persisted_qualification_vetoes_unqualified_child_replay(tmp_path, levels):
+    from project_orchestrator.state_io import atomic_json
+
+    request = {**PARENT, "qualified_local_levels": [1, 2]}
+    plan, problems = td.validate_plan(EDIT_PLAN, request, exists=file_exists, read=file_read)
+    assert plan is not None and not problems
+    record = td.write_plan(tmp_path, request, plan, planner="fixture")
+    assert _assert_parity(tmp_path, [], {}) == {"t1"}
+    record["qualified_local_levels"] = levels
+    atomic_json(td.plan_path(tmp_path, request["id"]), record)
+    before = _tree(tmp_path)
+    assert td.child_requests(tmp_path, REPO, "b" * 40, [], {}) == []
+    assert _assert_parity(tmp_path, [], {}) == set()
+    nodes = _dag_nodes(tmp_path, [], {})
+    assert nodes["t1"]["wait_reason"] == "CHILD_LEVEL_NOT_QUALIFIED"
+    assert td.active_parent_ids(tmp_path) == {request["id"]}
+    assert _tree(tmp_path) == before

@@ -653,3 +653,13 @@ dispatch or owner controls are made by this evidence-only slice.
 CI 49541376130 module timings report 360.61 seconds across 85 product-slot cases. The slot fixture rebuilt three seed/bare repositories per case; the product-lane fixture already uses private physical copies of immutable module-scoped seeds. Reuse that isolation pattern for slots, preserving all existing cases and real Git operations; add an independent remote/branch/config regression. On the four sampled cases, baseline setup 2.73–2.82 seconds each versus 0.72–0.85 seconds each after template creation (observational, overlapping local workloads). Baseline 4 passed in 23.56 seconds; candidate 5 passed including new regression in 19.84 seconds. Full module and exact-head CI/preflight qualification pending. No timeout, gate, or numbered milestone changed; not a proof that this alone resolves remote preflight timeouts.
 
 Prior exact candidate 4fb839262ae798120ceb72a1a65b8c0fb600c550 passed aggregate CI 49552504911 and full preflight 49552497112. Fresh qualification required for the integration head. No numbered milestone newly qualified.
+
+## Q4b - persisted decomposition qualification (candidate)
+
+Replayed child requests and the sibling DAG now enforce the stored explicit
+qualified-local-level ceiling. Six regression cases reproduced unauthorized
+child request generation from a narrowed or malformed ceiling; all six pass
+after the fix. The projection exposes CHILD_LEVEL_NOT_QUALIFIED without
+mutating the plan or claiming completion. Legacy plans without the field
+retain their prior behavior; current runtime routing remains independent.
+Exact-head CI, preflight and importer evidence pending.
