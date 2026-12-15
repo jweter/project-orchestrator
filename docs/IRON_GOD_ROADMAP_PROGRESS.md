@@ -5,6 +5,27 @@ IG-001 through IG-086; three major milestone demonstrations). This ledger
 records verified engineering outputs; it does not replace or redefine that
 roadmap.
 
+## Q6a qualification and Q10a process-loss extension (2026-12-15)
+
+Q6a #1087 exact head c65fd8e7629cac1e0db1b9e6591e3e8a23353251:
+CI 49629052414 and preflight 49629092474 passed before pinned squash
+5327e0b267d380cab43da9b6ae076dd3faa9be59 at 20:17:36 UTC.
+Current-main integration 4996253d: 109 passed; merged tree
+719cbd985774f60edecc41c447ecb32c42a02b0a matched the tested tree.
+Static proposed work-type metadata is on main; dynamic tags and fair
+rotation remain unfinished. No numbered tick.
+
+Q10a extends the existing abrupt subprocess-loss acceptance harness to
+the protected milestone ref boundary before SQLite prepare. A surviving
+ref alone does not establish acceptance or dispatch eligibility.
+Recovery requires explicit receipt and owner revalidation. At each
+uncommitted tested boundary, changed receipt bytes and owner takeover
+fail closed; the original accepted/protected commits are preserved.
+The fixture restores the exact receipt and finishes once, with duplicate
+dispatch rejected. Four process-loss boundaries are now covered in the
+candidate. Storage, transport and the full cross-boundary stress matrix
+remain open. No real reboot, live activation or authority modification.
+
 ## Q7a - real-baseline local slice validation (candidate, 2026-12-15)
 
 The local-slice validator now optionally accepts a caller-verified commit
