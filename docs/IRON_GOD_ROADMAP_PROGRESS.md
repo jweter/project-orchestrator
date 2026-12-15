@@ -459,3 +459,32 @@ Q1-TRACE-001 remains strict on the unbound path.
 - Prevent duplicate \`.venv\` builds and stop heavy work below 25 GiB free.
 - Every hourly run should update this ledger with exact commits/evidence and
   identify the next unblocked IG ID. Never cross out unverified claims.
+
+
+## Q8a ? two-milestone outage and post-squash boundary (candidate)
+
+Baseline: Q3 #1065 is verified merged on main as
+`22a55c4900b6cd67034a21fd4895e7244fef162e`. Exact PR head
+`0bcf6b124ed1cd57f3443f028b0e008995f04495` passed aggregate test
+49443829310 and full-preflight 49443827973; no extra numbered ID.
+
+
+A hermetic real-Git/SQLite test extends the Phase 9 outage evidence:
+A is verified and durably accepted, a confirmed pre-PR transport failure
+is deferred, and the existing local acceptance refill selects B without
+remote publication. B is then verified and accepted locally. After a
+restart and retry deadline, the existing publication transport creates
+one branch and one draft for A despite replay, observes exact-head CI
+and review through a fake GitHub service, and the release observer
+verifies A's simulated squash parent and tree. The original A and B
+protected refs and durable acceptance rows remain unchanged.
+
+The test deliberately proves the remaining safe hold: B cannot publish
+against either its obsolete remote base or a merely rewritten base after
+A's squash. The existing observer reports B as requiring reconciliation.
+Q8 is NOT complete: a verified successor reconciliation and subsequent
+ordered B publication are still required. The fixture simulates external
+GitHub responses and does not authorize a live merge, run or migration.
+No extra numbered milestone is ticked. Q1.1 and Q4 remain ahead of Q8
+for implementation and merge order; this independent test avoids
+invalidating their in-progress importer runs.
