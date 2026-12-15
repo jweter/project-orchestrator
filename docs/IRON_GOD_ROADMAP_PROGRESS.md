@@ -475,3 +475,48 @@ Exact head `dc0b284347aef1ab3a30b256e6a6b5c0a5c1b476` passed aggregate
 workflow_dispatch, push or pull_request run listings. Full qualification
 is not established; historical dispatch is deferred for owner decision.
 Neither receipt adds a numbered milestone. Q8 remains unfinished.
+
+## Q4 legacy-row reconciliation baseline (2026-12-15, candidate)
+
+The 12:30:18 UTC read-only eligibility projection still reports sixteen
+LEVEL_ABOVE_MEASURED_CAPABILITY rows, all at levels 3–5 with zero recorded
+attempts in that projection. The orchestrator backlog at
+`93e313e424c1824b5fd4b64cb330349b87276ffe` contains all sixteen as
+legacy proposed rows without an origin field. The existing
+`verified_owner_roadmaps` and `promote_by_roadmap` paths explain how
+verified standing roadmap authority can approve them in memory; the
+projection alone is not a fresh execution authorization.
+
+All six product main control planes declare
+`engineering/capability-graph.json` as authoritative. The following
+crosswalk is an investigation aid, NOT an identity or completion mapping.
+No graph contains any of the sixteen exact legacy IDs as a quoted string.
+Graph declarations of VERIFIED_COMPLETE are not independent verification
+of the legacy acceptance criteria.
+
+| Legacy ID(s) | Product graph blob | Related declared capability/slices |
+|---|---|---|
+| RS-1 | b56d46fbbe3719be991f478d619de35642c47d1e | rs-audit-import-to-export-chain (VERIFIED_COMPLETE; real song unexercised per graph) |
+| KEC-1, KEC-3, KEC-5 | f327d2fa26a71e7555acb6086eae99a2e2780d3b | ke-core-online-evidence-adapter and core-corpus-free-provenance-proof; remaining corpus-free capability is PLANNED |
+| KEA-1, KEA-4, KEA-5 | 71ad5a61b0ed922a40f94b5cea222922d948f2e6 | ai-audit-corpus-ollama-dependencies, ai-online-evidence-orchestration, ai-single-request-report-e2e (all VERIFIED_COMPLETE) |
+| KEW-2, KEW-3, KEW-4 | f8eb1453bbbae77920535a6bbaa342c2eeceeb59 | web-audit-local-corpus-dependencies, web-one-request-report-orchestration, web-online-report-acceptance (all VERIFIED_COMPLETE) |
+| VS-3, VS-4, VS-5 | 2b9b1ccfab78ba1873444d894658c6016fa7d806 | singing-s2-project-model, singing-s3-pitch-analysis, s5-singing-workspace-ui and s5-export-ui; human listening remains pending |
+| EW-1, EW-3, EW-5 | 82ad6e14e9074391c994238e111df588629cbac8 | inventory-playable-mechanics, first-loop-integration-slice, first-loop-verification (VERIFIED_COMPLETE; native proof may remain pending) |
+
+A legacy ID is not the digest-bearing identity produced by
+`roadmap_refill.item_id`. Further, `derive` skips already pending
+canonical identities, and `backlog.exclusion` checks the capability
+ceiling before attempts, active packets and dependencies. Do not route
+an above-level row as if these later gates had passed. Do not match on
+title similarity, synthesize approval, retire a row, or mark it done
+based on this crosswalk.
+
+Next Q4 implementation boundary: bind an exact legacy requirement to
+current graph authority and independently verified completion evidence,
+or preserve it as an explicit residual. For an unfinished requirement,
+reuse the existing qualified decomposition route with parent traceability,
+dependency and failure history, scope and current authority checks.
+Tests should cover an unambiguous binding, a missing/ambiguous binding,
+in-flight or spent work, partial acceptance, and replay without duplicate
+children. No changes to product graphs, legacy backlog, runtime state,
+dispatch or owner controls are made by this evidence-only slice.
