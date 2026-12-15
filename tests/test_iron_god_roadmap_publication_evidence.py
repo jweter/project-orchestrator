@@ -1,0 +1,174 @@
+"""Q1.1: real durable state and protected Git refs, synthetic GitHub reads."""
+from __future__ import annotations
+
+import sqlite3
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from project_orchestrator import iron_god_roadmap_refill as refill
+from project_orchestrator.iron_god_post_merge_sync import ReleaseSyncObserver
+from project_orchestrator.iron_god_publication_job import PublicationJob
+from project_orchestrator.iron_god_roadmap_publication_evidence import (
+    confirmed_roadmap_publications,
+)
+from project_orchestrator.local_first_state import LocalFirstState
+
+REPO = "jweter/knowledge-engine-core"
+IDENT = refill.item_id(REPO, "cap-cache", "s1")
+RECEIPT = "c" * 64
+
+
+def git(path: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(path), *args], check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def world(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "fixture@example.com")
+    git(repo, "remote", "add", "origin", f"https://github.com/{REPO}.git")
+    (repo / "code.txt").write_text("old", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "base")
+    base = git(repo, "rev-parse", "HEAD")
+    (repo / "code.txt").write_text("new", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "accepted candidate")
+    accepted = git(repo, "rev-parse", "HEAD")
+    tree = git(repo, "rev-parse", accepted + "^{tree}")
+    released = git(repo, "commit-tree", tree, "-p", base, "-m", "squash")
+    assert released != accepted
+    git(repo, "update-ref", f"refs/iron-god/milestone/{IDENT}", accepted)
+    state = LocalFirstState(tmp_path / "fixture.sqlite")
+    state.prepare_acceptance(repository=REPO, milestone_id=IDENT,
+        accepted_base_sha=base, accepted_sha=accepted,
+        verification_sha256=RECEIPT, product_reality="NOT_REQUIRED", context_json="{}")
+    state.finish_prepared_acceptance(milestone_id=IDENT, expected_sha=accepted,
+                                    expected_verification_sha256=RECEIPT)
+    state.bind_publication_contract(PublicationJob(
+        publication_id=IDENT, repository=REPO, milestone_id=IDENT,
+        accepted_sha=accepted, parent_accepted_sha=base, github_base_sha=base,
+        verification_receipt_ref=RECEIPT, product_reality_receipt_ref=None,
+        required_ci=("test",), required_review_policy="one-approval",
+        publication_branch=f"iron-god/publication/{IDENT}", current_state="READY_TO_PUBLISH",
+    ))
+    stages = ("READY", "PUSHING", "PR_OPEN", "CI_PENDING", "REVIEW_PENDING", "MERGE_READY", "MERGED")
+    for previous, target in zip(stages, stages[1:]):
+        state.transition_publication(milestone_id=IDENT, expected_state=previous, next_state=target)
+    remote = {"tip": released, "tree": tree, "merged": True, "head": accepted}
+    calls = []
+
+    def api(args):
+        assert args[:3] == ["api", "--method", "GET"]
+        endpoint = args[-1]
+        calls.append(endpoint)
+        root = f"repos/{REPO}"
+        if endpoint == root:
+            return {"full_name": REPO, "id": 42, "default_branch": "main"}
+        if endpoint == f"{root}/pulls/12":
+            return {"number": 12, "merged": remote["merged"], "state": "closed",
+                    "draft": False, "merge_commit_sha": released,
+                    "head": {"repo": {"id": 42}, "ref": f"iron-god/publication/{IDENT}",
+                             "sha": remote["head"]},
+                    "base": {"repo": {"id": 42}, "ref": "main"}}
+        if endpoint == f"{root}/commits/{released}":
+            return {"sha": released, "parents": [{"sha": base}],
+                    "commit": {"tree": {"sha": remote["tree"]}}}
+        if endpoint == f"{root}/git/ref/heads/main":
+            return {"ref": "refs/heads/main", "object": {"type": "commit", "sha": remote["tip"]}}
+        raise AssertionError(endpoint)
+
+    args = dict(state=LocalFirstState(state.path), observer=ReleaseSyncObserver(api),
+                repository=REPO, clone=repo, released_head=released,
+                roadmap_ids=frozenset({IDENT}), pr_numbers={IDENT: 12})
+    return args, remote, calls
+
+
+def test_exact_squash_evidence_projects_without_state_mutation(world):
+    args, _, calls = world
+    before = args["state"].snapshot()
+    assert confirmed_roadmap_publications(**args) == frozenset({IDENT})
+    assert confirmed_roadmap_publications(**args) == frozenset({IDENT})
+    assert args["state"].snapshot() == before
+    assert calls.count(f"repos/{REPO}/pulls/12") == 4
+
+
+@pytest.mark.parametrize("field,value", [
+    ("tip", "f" * 40), ("tree", "f" * 40), ("head", "f" * 40), ("merged", False),
+])
+def test_remote_disagreement_never_advances_roadmap(world, field, value):
+    args, remote, _ = world
+    remote[field] = value
+    assert not confirmed_roadmap_publications(**args)
+
+
+@pytest.mark.parametrize("overrides", [
+    {"repository": "jweter/VoiceStudio"},
+    {"roadmap_ids": frozenset({"unrelated"})},
+    {"pr_numbers": {}},
+    {"pr_numbers": {IDENT: True}},
+])
+def test_unbound_identity_does_not_query_remote(world, overrides):
+    args, _, calls = world
+    assert not confirmed_roadmap_publications(**(args | overrides))
+    assert not calls
+
+
+def test_stale_planning_head_is_not_completion(world):
+    args, _, _ = world
+    assert not confirmed_roadmap_publications(**(args | {"released_head": "e" * 40}))
+
+
+def test_missing_protected_ref_never_completes(world):
+    args, _, _ = world
+    git(args["clone"], "update-ref", "-d", f"refs/iron-god/milestone/{IDENT}")
+    assert not confirmed_roadmap_publications(**args)
+
+
+@pytest.mark.parametrize("sql", [
+    "DELETE FROM publication_contracts",
+    "DELETE FROM acceptance_intents",
+    "UPDATE publications SET state='CI_FAILED'",
+])
+def test_incomplete_durable_evidence_never_queries_remote(world, sql):
+    args, _, calls = world
+    with sqlite3.connect(args["state"].path) as db:
+        db.execute(sql)
+    assert not confirmed_roadmap_publications(**args)
+    assert not calls
+
+def test_observed_evidence_unlocks_only_the_dependent_slice(world):
+    args, _, _ = world
+    payload = {
+        "schema_version": 1, "repository": REPO, "roadmap": ["cap-cache"],
+        "capabilities": [{
+            "id": "cap-cache", "capability": "Bound cache", "state": "PLANNED",
+            "depends_on": [], "completion_evidence": ["cache regression passes"],
+            "slices": [
+                {"id": "s1", "state": "PLANNED", "capability_level": 2,
+                 "objective": "Bound cache", "acceptance": ["limit enforced"],
+                 "allowed_paths": ["pkg/**"]},
+                {"id": "s2", "state": "PLANNED", "capability_level": 2,
+                 "objective": "Report evictions", "acceptance": ["count reported"],
+                 "depends_on": ["s1"], "allowed_paths": ["pkg/**"]},
+            ],
+        }],
+    }
+    result = refill.derive(REPO, args["released_head"], payload,
+                           "engineering/capability-graph.json", items=[], state={},
+                           external_done=confirmed_roadmap_publications(**args))
+    assert [row["slice"] for row in result["requests"]] == ["s2"]
+
+
+@pytest.mark.parametrize("head", [None, "", "z" * 40, "0" * 40])
+def test_invalid_planning_head_is_not_completion(world, head):
+    args, _, calls = world
+    assert not confirmed_roadmap_publications(**(args | {"released_head": head}))
+    assert not calls

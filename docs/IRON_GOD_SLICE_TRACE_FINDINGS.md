@@ -49,3 +49,23 @@ The reproduction therefore identifies missing reconciliation in the legacy
 roadmap path, not failure of every continuation path. Do not introduce a
 publication dependency into local-first acceptance or relax its authority,
 exact-base or lease checks when implementing the bridge.
+
+### Q1.1a — authenticated publication evidence boundary (candidate)
+
+The new `confirmed_roadmap_publications` adapter takes an explicitly supplied
+existing durable store, an admitted roadmap-ID set, PR-number lookup hints and
+the exact released head. It does not discover or initialize a database. A
+bare MERGED row is insufficient: it requires a bound publication contract,
+committed matching acceptance intent, protected local milestone ref and the
+existing authenticated release observer's exact squash-parent, head, tree
+and stable default-branch proof. It re-reads durable identity after I/O.
+The result is read-only completion evidence for the existing compiler,
+not permission to dispatch or a dependency for local-first acceptance.
+
+This is a deliberately bounded first slice, not closure of Q1-TRACE-001.
+The legacy product-lane caller still has no canonical durable-store binding
+or verified PR-number source. Later heads and RELEASE_SYNCED jobs require
+historical release reconciliation, rather than guessing from the latest
+tree. The original strict xfail remains. A regression uses real SQLite and
+Git objects with synthetic authenticated GitHub reads, including a distinct
+squash SHA, wrong remote identities and missing durable/ref evidence.

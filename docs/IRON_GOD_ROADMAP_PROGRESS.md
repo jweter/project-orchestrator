@@ -329,6 +329,29 @@ roadmap-refill bridge and prove Q1-TRACE-001 without the strict xfail.
 Historical exact-head preflight authorization for IG-002/061/065/066
 remains owner-only; no historical verification refs or dispatches created.
 
+## Q1.1a — durable publication evidence boundary (candidate)
+
+An explicit read-only adapter requires matching durable acceptance and
+publication identities plus authenticated current-release observation
+before projecting an admitted roadmap ID as done. This does not wire the
+legacy caller or retire Q1-TRACE-001; see IRON_GOD_SLICE_TRACE_FINDINGS.md.
+Exact-head CI/preflight and independent review pending; no additional
+numbered milestone is ticked.
+
+## Q3 exact-head qualification
+
+PR #1065 squash-merged as
+`22a55c4900b6cd67034a21fd4895e7244fef162e`.
+Exact head `0bcf6b124ed1cd57f3443f028b0e008995f04495` passed
+aggregate test CI 49443829310 and full-preflight 49443827973 before
+merge. Independent review found no code findings; its 101-file local
+run reported 2591 passed, one strict xfail and seven failures reproduced
+on the then-current main in that environment. No unresolved review
+threads. Main parent e633fc98 and the identical qualified and merged
+tree `1598d260aaf29774a4f5154d717f0ee81346a8e4` were verified.
+Q3 is merged engineering evidence, not proof of all live scheduling
+paths. No additional numbered milestone is ticked.
+
 ## Safe operating facts
 
 - Main implementation worktree:
