@@ -157,11 +157,13 @@ class DurablePublicationRefillGap(AssertionError):
     """Only the observed missing durable-to-backlog bridge."""
 
 
-@pytest.mark.xfail(
-    strict=True, raises=DurablePublicationRefillGap,
-    reason="Q1-TRACE-001: durable MERGED publication is not consumed by roadmap refill",
-)
-def test_durable_publication_reaches_roadmap_refill(tmp_path: Path) -> None:
+@pytest.mark.parametrize("binding", [
+    pytest.param("unbound", marks=pytest.mark.xfail(
+        strict=True, raises=DurablePublicationRefillGap,
+        reason="Q1-TRACE-001: production caller does not bind durable store")),
+    "verified", "wrong_tree", "wrong_head", "unadmitted", "missing_authorization",
+])
+def test_durable_publication_reaches_roadmap_refill(tmp_path: Path, binding: str) -> None:
     """Probe the durable publication-to-legacy-refill boundary, not a fake done set."""
     import json
 
@@ -178,6 +180,7 @@ def test_durable_publication_reaches_roadmap_refill(tmp_path: Path) -> None:
     payload = graph()
     clone, base = product(tmp_path, REPOSITORY, payload)
     git(clone, "config", "core.autocrlf", "false")
+    git(clone, "remote", "add", "origin", f"https://github.com/{REPOSITORY}.git")
     lane = tmp_path / "lane"
     (ident,) = run_refill(tmp_path, REPOSITORY, clone, base)["requests"]
     request = json.loads((lane / refill.REQUESTS / f"{ident}.json").read_text("utf-8"))
@@ -225,9 +228,68 @@ def test_durable_publication_reaches_roadmap_refill(tmp_path: Path) -> None:
     for previous, target in zip(stages, stages[1:]):
         store.transition_publication(milestone_id=ident, expected_state=previous, next_state=target)
     assert LocalFirstState(store.path).publication_job(ident).current_state == "MERGED"
-    # Deliberately do not manufacture a backlog MERGED record or external_done.
-    result = run_refill(tmp_path, REPOSITORY, clone, head, items=[item], state=backlog.load_state(lane))
+    # Synthetic authenticated remote reads, real squash object and protected ref.
+    from project_orchestrator.iron_god_roadmap_publication_evidence import RoadmapReleaseObserver
+
+    tree = git(clone, "rev-parse", head + "^{tree}")
+    released = git(clone, "commit-tree", tree, "-p", base, "-m", "squash")
+    assert released != head
+    root = f"repos/{REPOSITORY}"
+    row = {"number": 12, "state": "closed", "draft": False, "merged": True,
+           "merged_at": "2026-12-14T00:00:00Z", "merge_commit_sha": released,
+           "head": {"repo": {"id": 42}, "ref": job.publication_branch, "sha": head},
+           "base": {"repo": {"id": 42}, "ref": "main"}}
+    calls = []
+
+    def api(argv):
+        assert argv[:3] == ["api", "--method", "GET"]
+        endpoint = argv[-1]
+        calls.append(endpoint)
+        if endpoint == root:
+            return {"full_name": REPOSITORY, "id": 42, "default_branch": "main"}
+        if endpoint.startswith(root + "/pulls?"):
+            assert argv[3:5] == ["--paginate", "--slurp"]
+            return [[row]]
+        if endpoint == root + "/pulls/12":
+            return row
+        if endpoint == root + "/commits/" + released:
+            return {"sha": released, "parents": [{"sha": base}],
+                    "commit": {"tree": {"sha": "f" * 40 if binding == "wrong_tree" else tree}}}
+        if endpoint == root + "/git/ref/heads/main":
+            return {"ref": "refs/heads/main", "object": {"type": "commit",
+                    "sha": base if binding == "wrong_head" else released}}
+        raise AssertionError(endpoint)
+
+    before = store.snapshot()
+    kw = {} if binding == "unbound" else {
+        "publication_state": LocalFirstState(store.path),
+        "publication_observer": RoadmapReleaseObserver(api),
+    }
+    # No fabricated backlog MERGED record or external_done.
+    if binding == "missing_authorization":
+        # The existing backlog validator accepts a missing optional provenance
+        # field; it must not turn into publication completion or crash refill.
+        saved = refill.load_store(lane)
+        del saved["items"][0]["authorization"]["capability"]
+        refill.store_path(lane).write_text(json.dumps(saved), encoding="utf-8")
+        item = saved["items"][0]
+    result = run_refill(tmp_path, REPOSITORY, clone, released,
+                        items=[] if binding == "unadmitted" else [item],
+                        state=backlog.load_state(lane), **kw)
+    assert store.snapshot() == before
     expected = refill.item_id(REPOSITORY, "cap-cache", "s2")
+    if binding in {"wrong_tree", "wrong_head"}:
+        assert calls and result["durable_publication_done"] == []
+        assert expected not in result["requests"]
+        return
+    if binding in {"unadmitted", "missing_authorization"}:
+        assert not calls and result["durable_publication_done"] == []
+        assert expected not in result["requests"]
+        return
+    if binding == "verified":
+        assert calls and result["durable_publication_done"] == [ident]
+        assert result["requests"] == [expected]
+        return
     if not result["requests"] and any(
         row.get("id") == ident and row.get("reason") == "PENDING"
         for row in result["skipped"]

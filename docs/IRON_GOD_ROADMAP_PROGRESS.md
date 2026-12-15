@@ -371,6 +371,19 @@ The queue synchronization observer retains its exact-current-tip MERGED
 contract. Historical delivery is not proof that subsequent changes retain
 the feature. No extra numbered qualification; CI and preflight pending.
 
+## Q1.1c ? explicitly bound roadmap refill (candidate)
+
+The existing refill function now consumes authenticated durable publication
+evidence when the caller supplies its existing state instance. Only matching
+runtime-admitted items with roadmap provenance are eligible. Primary
+derivation and local lookahead use the same evidence set; a verified squash
+at the released tip unlocks the next dependent slice without manufacturing a
+backlog MERGED record. Wrong tree/tip and absent admission/provenance fail
+closed. The unbound production-caller trace remains a strict xfail, and
+the production caller and cross-pass redispatch remain unfinished. Historical
+recognition is supplied by Q1.1d above. No numbered milestone is ticked;
+exact-head qualification pending.
+
 ## Safe operating facts
 
 - Main implementation worktree:
