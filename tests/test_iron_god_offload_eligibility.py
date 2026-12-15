@@ -100,17 +100,33 @@ def test_live_sha_drift_and_active_worker_do_not_yield_candidate(source):
     assert inspect(source, observed_remote_head="not-a-sha")["reason"] == "EXACT_LIVE_GIT_HEAD_REQUIRED"
 
 
+@pytest.mark.parametrize("path", ["src/Unit.py", "src", "src./other.py"])
+def test_advisory_offload_refuses_overlapping_or_unknown_open_scope(source, path):
+    result = inspect(source, open_pr_paths=[path])
+    assert result["status"] == "NO_VERIFIED_OFFLOAD_CANDIDATE"
+    assert not result["execution_authorized"]
+    assert not result["can_claim_worker"]
+
+
+def test_advisory_offload_keeps_disjoint_open_scope_eligible(source):
+    result = inspect(source, open_pr_paths=["src/other.py"])
+    assert result["status"] == "CANDIDATE_UNVERIFIED"
+    assert not result["execution_authorized"]
+    assert not result["can_claim_worker"]
+
+
+@pytest.mark.parametrize("reserved", ["src/unit.py", "src/Unit.py", "src"])
 @pytest.mark.parametrize("in_flight", sorted(backlog.IN_FLIGHT))
-def test_canonical_same_agent_file_reservation_blocks_offload(source, in_flight):
+def test_canonical_same_agent_file_reservation_blocks_offload(source, in_flight, reserved):
     release, lane, item, _ = source
     other = json.loads(json.dumps(item))
     other["id"] = "VS-ACTIVE-2"
     other["build"]["module_path"] = "src/second.py"
     other["build"]["test_path"] = "tests/test_second.py"
     other["tests"] = ["tests/test_second.py"]
-    # Different build paths, but an existing interface reserves the exact
+    # Different build paths, but an existing interface overlaps the
     # candidate module. The caller falsely reports no active packet.
-    other["interfaces"] = ["src/unit.py"]
+    other["interfaces"] = [reserved]
     assert backlog.item_problems(other) == []
     (release / backlog.BACKLOG_PATH).write_text(
         json.dumps({"items": [item, other]}), encoding="utf-8",

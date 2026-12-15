@@ -288,8 +288,46 @@ Existing focused baseline suites passed 31, 43 and 58 tests respectively;
 the direct scope probes reproduced case-alias and ancestor comparison
 divergences in legacy eligibility. No production logic has changed.
 Q3 consolidation and its regression evidence are still required.
-Exact-head CI and full preflight for the Q2 documentation PR remain
-pending; this entry qualifies no additional numbered IG milestones.
+Q2 documentation PR #1064 squash merged at 01:57:49 UTC on 2026-12-15
+as `e633fc98fb16ab4a09547293c278e90874a25258`.
+Exact head `bb1183481f1bac5caaf9b61e87136c9bde824001` passed aggregate
+CI 49438434794 and full preflight 49438432914 before merge. Current-main
+integration and independent Codex review passed with zero unresolved
+threads; merged tree matched the qualified head. The separate local full
+suite was interrupted for storage pressure and is not a qualifying receipt.
+This entry qualifies no additional numbered IG milestones.
+
+## Q3 canonical eligibility (candidate evidence)
+
+The local candidate reuses the existing conservative mutation-scope
+comparison in backlog, draft admission, advisory offload, capable builder,
+resident selection, conflict-aware scheduling and late dispatch. It preserves
+known-empty reservation inventories, concrete-path validation and existing
+owner, lease, base and resource fences. Malformed stale-dispatch inventories
+cannot release a repository merely by coercing strings or mappings to lists.
+
+At local code head `745577885d4b0fae1e4ae58dec0e0121a9993066`, importer
+batches A-D passed 2,213 tests across 101 of 104 manifest files, with one
+strict expected failure (Q1-TRACE-001). Batch E on that historical head
+was interrupted for storage pressure (IMPORT_EXIT=-1); final-head importer
+and full-suite qualification remain outstanding. Integrated code head
+`b24b04b8788df973dfea1b5b6cccfe6e0599704b` on Q2's candidate preserves
+all executable/test inputs; Ruff and 27 focused tests passed. These are local
+candidate receipts, not exact-head remote qualification. No numbered
+milestone is newly accepted and no live cutover is claimed.
+
+Follow-up `69a8a7423ebd6c3bfa6ad9c89222091aac41bbed` rejected malformed
+resident reservation inventories before normalization: two regressions
+failed before the fix, then 35 focused tests passed. The candidate was
+rebased onto the actual Q2 merge as
+`6e147d5edbec18693939be86e8fd74b398a48b2f` with an identical tree.
+Earlier test receipts do not constitute final-head qualification.
+Local heavy testing remains held below 25 GiB free.
+
+Q1.1 remains queued after Q2/Q3: repair the durable-publication to legacy
+roadmap-refill bridge and prove Q1-TRACE-001 without the strict xfail.
+Historical exact-head preflight authorization for IG-002/061/065/066
+remains owner-only; no historical verification refs or dispatches created.
 
 ## Q1.1a — durable publication evidence boundary (candidate)
 
@@ -299,6 +337,20 @@ before projecting an admitted roadmap ID as done. This does not wire the
 legacy caller or retire Q1-TRACE-001; see IRON_GOD_SLICE_TRACE_FINDINGS.md.
 Exact-head CI/preflight and independent review pending; no additional
 numbered milestone is ticked.
+
+## Q3 exact-head qualification
+
+PR #1065 squash-merged as
+`22a55c4900b6cd67034a21fd4895e7244fef162e`.
+Exact head `0bcf6b124ed1cd57f3443f028b0e008995f04495` passed
+aggregate test CI 49443829310 and full-preflight 49443827973 before
+merge. Independent review found no code findings; its 101-file local
+run reported 2591 passed, one strict xfail and seven failures reproduced
+on the then-current main in that environment. No unresolved review
+threads. Main parent e633fc98 and the identical qualified and merged
+tree `1598d260aaf29774a4f5154d717f0ee81346a8e4` were verified.
+Q3 is merged engineering evidence, not proof of all live scheduling
+paths. No additional numbered milestone is ticked.
 
 ## Safe operating facts
 

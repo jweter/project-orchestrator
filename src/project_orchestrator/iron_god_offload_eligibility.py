@@ -18,6 +18,7 @@ from . import iron_god_backlog as backlog
 from . import iron_god_development_memory as memory
 from . import iron_god_offload as offload
 from . import iron_god_roadmap_refill as roadmap_refill
+from .iron_god_conflict_detector import mutation_scopes_conflict
 
 _CAPABILITY_BLOCKERS = frozenset({
     "ATTEMPTS_EXHAUSTED",
@@ -194,10 +195,11 @@ def inspect_difficult_slice(
         # Caller-supplied active_packet_id and GitHub occupancy can be stale.
         # Consult every other canonical in-flight reservation before offering
         # any overlapping files, including reservations owned by this agent.
-        if any(set(allowed).intersection(paths) for owner, paths in in_flight_paths.items()
-               if owner != item["id"]):
+        scope = {"allowed_paths": allowed}
+        if any(mutation_scopes_conflict(scope, {"allowed_paths": sorted(paths)})
+               for owner, paths in in_flight_paths.items() if owner != item["id"]):
             continue
-        if set(allowed).intersection(open_pr_paths):
+        if open_pr_paths and mutation_scopes_conflict(scope, {"allowed_paths": open_pr_paths}):
             continue
         packet_path = Path(lane_root) / "packets" / f"{failed_packet_id}.json"
         if not packet_path.is_file() or packet_path.is_symlink():
