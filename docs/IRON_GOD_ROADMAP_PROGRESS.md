@@ -504,3 +504,8 @@ aliases as ambiguous, without granting approval or reopening a spent
 lineage. Nine regression cases reproduced the defect on Q5a; the focused
 recovery suites passed 58 tests after the fix. Importer and exact-head
 remote qualification are pending; Q5 category-specific recovery remains open.
+
+
+## Q5a merged-head qualification (2026-12-15)
+
+PR #1075 exact head 74659ec866add367e87802bfabee38aa7cb1ce01 had aggregate test CI 49535131558 and full-preflight 49535132553 green before pinned squash at 12:46:09 UTC. Main 58b156cbe401fcd4da12b627e50fb2d2a13bb1f1 matches tested integration tree e8a382ba87525df746c00a41c5ae870903f81606 (50 focused passes, 890 importer passes on the earlier source-identical candidate). This is partial Q5a qualification only, not closure of Q5 or a numbered milestone.
