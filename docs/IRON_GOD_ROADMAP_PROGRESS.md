@@ -620,7 +620,7 @@ dispatch was created for these historical heads.
 | IG-065 | #1016 / 4f0bdceca0db7348e49cf8260c6292545727bed8 | 49350261514 | Dependency-evidence quarantine change already merged; historical preflight absent and owner-gated. |
 | IG-066 | #1018 / c518b760028606002ebc2fe12346c97af546c3a8 | 49356047193 | SliceSpec baseline/evidence/scope change already merged; historical preflight absent and owner-gated. |
 
-Q7a #1088 supplies explicit baseline validation but is still a candidate.
+Q7a #1088 explicit baseline validation is merged and qualified (receipt above).
 The existing engine capability graph contains two slices; the Q7a real-main
 validation reported missing capability_level for both and an unsatisfied
 cutover dependency for Fix-It. Production activation is owner-only; no
@@ -678,6 +678,27 @@ This is only the measured-bound planning slice: routing the 16 existing
 backlog exclusions into verified graph-bound decomposition candidates
 and demonstrating their completed children remain Q4 work. No numbered
 milestone is ticked, no production run or owner-control change performed.
+## Q6a qualification and Q10a process-loss extension (2026-12-15)
+
+Q6a #1087 exact head c65fd8e7629cac1e0db1b9e6591e3e8a23353251:
+CI 49629052414 and preflight 49629092474 passed before pinned squash
+5327e0b267d380cab43da9b6ae076dd3faa9be59 at 20:17:36 UTC.
+Current-main integration 4996253d: 109 passed; merged tree
+719cbd985774f60edecc41c447ecb32c42a02b0a matched the tested tree.
+Static proposed work-type metadata is on main; dynamic tags and fair
+rotation remain unfinished. No numbered tick.
+
+Q10a extends the existing abrupt subprocess-loss acceptance harness to
+the protected milestone ref boundary before SQLite prepare. A surviving
+ref alone does not establish acceptance or dispatch eligibility.
+Recovery requires explicit receipt and owner revalidation. At each
+uncommitted tested boundary, changed receipt bytes and owner takeover
+fail closed; the original accepted/protected commits are preserved.
+The fixture restores the exact receipt and finishes once, with duplicate
+dispatch rejected. Four process-loss boundaries are now covered in the
+candidate. Storage, transport and the full cross-boundary stress matrix
+remain open. No real reboot, live activation or authority modification.
+
 ## Q8a ? two-milestone outage and post-squash boundary (candidate)
 
 Baseline: Q3 #1065 is verified merged on main as
