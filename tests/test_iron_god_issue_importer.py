@@ -154,3 +154,32 @@ def test_issue_body_is_preserved_as_untrusted_planning_text():
     task = import_github_issues(REPO, [_github_issue(body=text)]).tasks[0]
     assert task.body == text
     assert task.task_id == "42"
+
+@pytest.mark.parametrize("repository", [
+    "", "owner", "owner/", "/name", "a/b/c", " a/b", "a/b\n", None, 5,
+])
+def test_invalid_github_repository_argument_is_rejected(repository):
+    with pytest.raises(IssueImportError, match="invalid GitHub repository identity"):
+        import_github_issues(repository, [])
+
+
+def test_github_page_with_only_pull_requests_is_empty():
+    rows = [
+        _github_issue(number=42, pull_request={"url": "https://api.github.com/pulls/42"}),
+        _github_issue(number=43, pull_request={"url": "https://api.github.com/pulls/43"}),
+    ]
+    assert import_github_issues(REPO, rows).tasks == ()
+
+
+def test_github_repository_url_case_does_not_change_task_identity():
+    row = _github_issue(repository_url=f"https://api.github.com/repos/{REPO.upper()}")
+    (task,) = import_github_issues(REPO, [row]).tasks
+    assert task.repository == REPO
+    assert task.task_id == "42"
+
+
+def test_github_duplicate_label_names_preserve_input_order():
+    row = _github_issue(labels=[{"name": "bug"}, {"name": "p1"}, {"name": "bug"}])
+    (task,) = import_github_issues(REPO, [row]).tasks
+    assert task.labels == ("bug", "p1", "bug")
+    assert task.task_id == "42"
