@@ -124,3 +124,11 @@ def test_only_explicit_pressure_permits_eligible_worker_artifact(pressure):
     (result,) = audit_protected_work((pair,), pressure=pressure)
     assert result.status == SAFE
     assert result.safe_to_proceed is True
+
+@pytest.mark.parametrize("artifact_id", ["", "  ", None, 5])
+def test_matching_invalid_artifact_identity_cannot_authorize_reclamation(artifact_id):
+    entry, decision = _pair("valid", 1, True)
+    entry = replace(entry, artifact_id=artifact_id)
+    decision = replace(decision, artifact_id=artifact_id)
+    with pytest.raises(ArtifactIdMismatchError, match="invalid or duplicate artifact identity"):
+        audit_protected_work(((entry, decision),), pressure=BLOCKED)

@@ -5,6 +5,27 @@ IG-001 through IG-086; three major milestone demonstrations). This ledger
 records verified engineering outputs; it does not replace or redefine that
 roadmap.
 
+## Q7a - real-baseline local slice validation (candidate, 2026-12-15)
+
+The local-slice validator now optionally accepts a caller-verified commit
+SHA and passes it to both compiler calls. Explicit placeholder SHAs are
+rejected; legacy dry runs are labelled non-evidence. A supplied SHA alone
+does not prove repository identity, capability, or authority.
+
+Read-only validation of the unchanged main capability graph at verified
+checkout 1c0bc521b783841b669b0bc3fb1306b0348da7c9:
+- iron-god-exclusive-activation-proof: rejected for missing capability_level;
+  production activation remains owner-only.
+- fix-it-ci-profile-candidate: rejected for missing capability_level; it
+  also waits on the cutover dependency. Do not invent a measured level.
+
+Both CLI runs used --baseline-sha with that actual main commit, not a
+placeholder. Routing was explicitly skipped because no measured profile
+was supplied. Neither graph row qualifies for local execution. Q7 remains
+open: the full numbered roadmap inventory, valid SliceSpecs and measured
+routing evidence have not been established. Q6 metadata is qualifying in
+#1087; Q1.1/Q4/Q5 remain blocked or in qualification. No numbered tick.
+
 ## Status legend
 
 - \`[x]\`: implementation exists in local candidate, full orchestrator preflight
@@ -35,7 +56,7 @@ At this observation, Q1.1f #1077 (head 5ecc3ec68382bf665ef610ac10808325cd1ebc36)
 has CI 49570868891 success but no exact-head full-preflight located.
 Q1.1g #1079 (head 25282fed3484b5fed990d7d2eea09618c24f5fd2)
 has CI 49608228534 success; full-preflight 49610692077 was in progress
-at its 18:15:05 UTC merge and remains unqualified at this observation.
+at its 18:15:05 UTC merge. The run subsequently failed (2400.047s test timeout, no failed test nodes); this head remains unqualified.
 Historical owner-gated IG-002/061/065/066 remain unticked.
 
 ## Phase 0 — Authority and safety specification
@@ -277,6 +298,24 @@ No continuous production metrics, physical reboot/state-loss demonstration,
 live publication outage recovery or native end-to-end portfolio qualification
 has been established by these tests. No activation or migration claimed.
 
+### Qualified follow-up receipts (2026-12-15, 19:43 UTC)
+
+- Q4b #1082: exact head a58e2c314717f5ab21b8a34544228a5b12566d11,
+  aggregate CI 49620971139 and full preflight 49621053028 passed before
+  squash 146aaf352690a043d0a3f57590887a2a2a0ebb67. Current-main
+  compatibility: 359 passed, 1 existing strict xfail; merged tree
+  fa8dc73dba6366ddf54fda2b536b474112a58d03 matched the tested tree.
+  Q4 remains partial.
+- IG-062 follow-up #1085: exact head 61409375fbcfc58847c8b994378760de514dedbf,
+  aggregate CI 49622269958 and full preflight 49622261498 passed before
+  squash c673b4d680d2c2705caa0eaaed0fdf2af272ab98. Current-main
+  compatibility: 43 passed; merged tree 29be2037c0196b7be8c7ca25bc0889e6fa037842
+  matched the tested tree. Twelve additional issue-importer regression cases.
+  This is follow-up coverage for an already counted milestone.
+
+Neither receipt adds a numbered milestone. The four historical rows remain
+unticked; Q1-TRACE-001 and production exit gates remain open.
+
 ## Major demonstrations
 
 - [ ] Milestone 1: GitHub outage cannot stop development and two milestones
@@ -391,6 +430,15 @@ from its immutable contract and rechecks discovery after authenticated
 release observation. No legacy caller binding or historical-release proof
 yet. Exact-head CI/preflight and independent review pending; no additional
 numbered milestone is ticked.
+
+## Q5b - recovery identity boundary (candidate)
+
+A padded or revision-only ID could bypass the Q5a independent-lineage
+check. Reject malformed request/alternative identities and count padded
+aliases as ambiguous, without granting approval or reopening a spent
+lineage. Nine regression cases reproduced the defect on Q5a; the focused
+recovery suites passed 58 tests after the fix. Importer and exact-head
+remote qualification are pending; Q5 category-specific recovery remains open.
 
 ## Q5a ? bounded alternate-work advice (candidate)
 
@@ -648,6 +696,10 @@ in-flight or spent work, partial acceptance, and replay without duplicate
 children. No changes to product graphs, legacy backlog, runtime state,
 dispatch or owner controls are made by this evidence-only slice.
 
+## Preflight throughput exact-head qualification (2026-12-15)
+
+PR #1083 head fcf2023107337376d636a871e4b74da21b163205 passed CI 49610016021 and full-preflight 49610114219 before pinned squash 000ce8ee4edd0fae929b507a545a0dfb81f68c97 at 18:39:43 UTC. Current-main integration 966c08bffb473355d537491d57dc3cdad4cc608a passed 87 tests; merged tree 3cff423dab4c4a6be80c557a38c9a27273674305 matches tested tree. Q5b exact head 26a7dab886abbaac51a4777b171d5555155e9ddf subsequently passed CI 49620054232 and full preflight 49620202329; new integration is required after Q4b merged. No numbered milestone added.
+
 ## Preflight throughput — slot fixture reuse (candidate)
 
 CI 49541376130 module timings report 360.61 seconds across 85 product-slot cases. The slot fixture rebuilt three seed/bare repositories per case; the product-lane fixture already uses private physical copies of immutable module-scoped seeds. Reuse that isolation pattern for slots, preserving all existing cases and real Git operations; add an independent remote/branch/config regression. On the four sampled cases, baseline setup 2.73–2.82 seconds each versus 0.72–0.85 seconds each after template creation (observational, overlapping local workloads). Baseline 4 passed in 23.56 seconds; candidate 5 passed including new regression in 19.84 seconds. Full module and exact-head CI/preflight qualification pending. No timeout, gate, or numbered milestone changed; not a proof that this alone resolves remote preflight timeouts.
@@ -664,24 +716,34 @@ mutating the plan or claiming completion. Legacy plans without the field
 retain their prior behavior; current runtime routing remains independent.
 Exact-head CI, preflight and importer evidence pending.
 
-## Q5b - recovery identity boundary (candidate)
+## Preflight fixture improvement qualification and Q6a metadata (2026-12-15)
 
-A padded or revision-only ID could bypass the Q5a independent-lineage
-check. Reject malformed request/alternative identities and count padded
-aliases as ambiguous, without granting approval or reopening a spent
-lineage. Nine regression cases reproduced the defect on Q5a; the focused
-recovery suites passed 58 tests after the fix. Importer and exact-head
-remote qualification are pending; Q5 category-specific recovery remains open.
+PR #1083 exact head fcf2023107337376d636a871e4b74da21b163205:
+aggregate CI 49610016021 and full preflight 49610114219 passed before
+squash 000ce8ee4edd0fae929b507a545a0dfb81f68c97 at 18:39:43 UTC.
+Current-main integration tests: 87 passed; merged tree
+3cff423dab4c4a6be80c557a38c9a27273674305 matches the tested tree.
+No test coverage or timeout was removed.
 
-## Preflight throughput exact-head qualification (2026-12-15)
+Q1.1 is blocked on production authoritative-store composition (the
+supervisor's commissioning_products caller does not bind the existing
+durable store); #1081 is published and qualifying. Q4b #1082 is merged and qualified (Q4 remains partial); Q5b #1080 has passed exact-head CI/preflight but needs conflict resolution against current main. Q6a can proceed
+independently without changing those paths.
 
-PR #1083 head fcf2023107337376d636a871e4b74da21b163205 passed CI 49610016021 and full-preflight 49610114219 before pinned squash 000ce8ee4edd0fae929b507a545a0dfb81f68c97 at 18:39:43 UTC. Current-main integration 966c08bffb473355d537491d57dc3cdad4cc608a passed 87 tests; merged tree 3cff423dab4c4a6be80c557a38c9a27273674305 matches tested tree. Q5b exact head 26a7dab886abbaac51a4777b171d5555155e9ddf subsequently passed CI 49620054232 and full preflight 49620202329; new integration is required after Q4b merged. No numbered milestone added.
+Q6a adds advisory work_type tags to the 29 proposed static backlog
+items, based on their existing objectives. All other fields and all
+non-proposed entries remain unchanged; no approval or scheduling
+behavior changes. Existing recovery proofs bind full admitted items,
+so this slice deliberately avoids retagging previously approved,
+done, or retired records. Untagged old items remain valid. Dynamic
+item tagging and fair repository/type rotation are still unfinished.
+This is candidate evidence, not a numbered milestone tick.
 
 ## Q4b exact-head qualification (2026-12-15)
 
 PR #1082 head a58e2c314717f5ab21b8a34544228a5b12566d11 passed CI
 49620971139 and full preflight 49621053028 before pinned squash
 146aaf352690a043d0a3f57590887a2a2a0ebb67 at 19:30:37 UTC.
-Current-main compatibility: 359 passed, 1 strict xfail; merged tree
-fa8dc73dba6366ddf54fda2b536b474112a58d03 matched the tested tree.
+Current-main compatibility: 359 passed, 1 strict xfail on e9a1570b;
+merged tree fa8dc73dba6366ddf54fda2b536b474112a58d03 matched.
 Q4 remains partial; no numbered milestone increment.

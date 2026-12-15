@@ -141,3 +141,17 @@ def test_registered_name_cannot_clear_uncertain_commit_or_branch(fields):
     result = bootstrap_classify((row,), frozenset({"known"}))[0]
     assert result.classification == QUARANTINED
     assert result.recovery_action == ANCHOR_AND_REVIEW
+
+def test_case_aliases_of_registered_names_are_quarantined():
+    rows = (_classification("Known"), _classification("known"))
+    results = bootstrap_classify(rows, frozenset({"Known", "known"}))
+    assert len(results) == 2
+    assert all(row.classification == QUARANTINED for row in results)
+    assert all(row.recovery_action == ANCHOR_AND_REVIEW for row in results)
+
+
+def test_known_case_alias_cannot_be_cleared_by_unregistered_peer():
+    rows = (_classification("Known"), _classification("known"))
+    results = bootstrap_classify(rows, frozenset({"Known"}))
+    assert [row.classification for row in results] == [QUARANTINED, ORPHANED]
+    assert all(row.recovery_action == ANCHOR_AND_REVIEW for row in results)

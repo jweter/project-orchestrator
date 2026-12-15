@@ -163,3 +163,52 @@ def test_a_level_1_objective_longer_than_the_builder_is_shown_is_rejected() -> N
         graph_with({"objective": fits}))["problems"])
     assert any("shown only the first" in p and "state the rule first" in p for p in check(
         graph_with({"objective": cut}))["problems"])
+
+def test_supplied_baseline_reaches_both_compiler_checks(monkeypatch):
+    baseline = "1c0bc521b783841b669b0bc3fb1306b0348da7c9"
+    actual = refill.derive
+    observed = []
+
+    def record(repository, head, *args, **kwargs):
+        observed.append(head)
+        return actual(repository, head, *args, **kwargs)
+
+    monkeypatch.setattr(refill, "derive", record)
+    result = validator.check_slice(
+        graph_with(), "local-seconds-to-ms", "jweter/example",
+        profile={}, baseline_sha=baseline,
+    )
+    assert result["problems"] == []
+    assert observed == [baseline, baseline]
+    assert any(baseline in note and "caller-supplied" in note for note in result["notes"])
+
+
+@pytest.mark.parametrize("baseline", ["", "0" * 40, "1" * 40, "f" * 40, "not-a-sha", 123])
+def test_explicit_placeholder_or_invalid_baseline_is_rejected(monkeypatch, baseline):
+    def never_compile(*args, **kwargs):
+        pytest.fail("invalid baseline reached compiler")
+
+    monkeypatch.setattr(refill, "derive", never_compile)
+    result = validator.check_slice(
+        graph_with(), "local-seconds-to-ms", "jweter/example",
+        profile={}, baseline_sha=baseline,
+    )
+    assert result["problems"] == ["baseline_sha must be a non-placeholder lowercase 40-character commit SHA"]
+    assert not result["executable_now"]
+
+
+def test_legacy_dry_run_is_explicitly_not_exact_baseline_evidence():
+    result = check(graph_with())
+    assert result["problems"] == []
+    assert any("dry-run placeholder" in note and "not exact-head evidence" in note for note in result["notes"])
+
+
+def test_cli_forwards_explicit_baseline(tmp_path, capsys):
+    graph = tmp_path / "graph.json"
+    graph.write_text(json.dumps(graph_with()), encoding="utf-8")
+    baseline = "1c0bc521b783841b669b0bc3fb1306b0348da7c9"
+    args = ["--graph", str(graph), "--repository", "jweter/example", "--slice", "local-seconds-to-ms"]
+    assert validator.main([*args, "--baseline-sha", baseline]) == 0
+    assert baseline in capsys.readouterr().out
+    assert validator.main([*args, "--baseline-sha", "0" * 40]) == 1
+    assert "non-placeholder" in capsys.readouterr().out
