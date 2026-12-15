@@ -280,6 +280,14 @@ has been established by these tests. No activation or migration claimed.
   durable-publication/refill gap. No additional numbered milestone or live
   autonomous operation is claimed.
 
+- Development loop and ordered build queue: #1066 squash-merged as
+  `06d4505474cd7d10c268bfb871127837bbc92f12` at 03:18:48 UTC on
+  2026-12-15. Exact head `1ba62904212b1099d5bfac403ca34f6a3dfee725`
+  passed aggregate test 49450523415 and full preflight 49450515776.
+  The preflight completed after the merge; this is retrospective
+  qualification, not compliance with the required merge order.
+  No additional numbered milestone is accepted.
+
 ## Q2 eligibility baseline (candidate evidence)
 
 The source-only call graph and five findings are recorded in
@@ -360,6 +368,21 @@ release observation. No legacy caller binding or historical-release proof
 yet. Exact-head CI/preflight and independent review pending; no additional
 numbered milestone is ticked.
 
+## Q1.1a and Q1.1b qualification receipts
+
+- Q1.1a #1067: exact head `c34e096463061084b80d300ee1c5dffa8391838e`,
+  aggregate test 49453997693 and full preflight 49454715275 succeeded.
+  Squash `ab77c63772cbf55071a5e627b6c69c5a691d0955` preceded preflight
+  completion; retrospective qualification only.
+- Q1.1b #1068: exact head `ba857c353559586911de65d6fce07b39a7111908`,
+  aggregate test 49456188982 and full preflight 49456183482 succeeded
+  before squash `2aaede6248f6de8df626717f6b1a8f63c1a0dd05`.
+  The merged and tested trees match. Current-main focused tests:
+  229 passed, one strict xfail. Independent review covered identical
+  executable inputs, with only two rule documents changed afterward.
+  No unresolved review threads.
+
+Q1.1 is not yet complete; these receipts do not tick a numbered ID.
 ## Q1.1d ? historical release evidence (candidate)
 
 The roadmap-specific observer recognizes an exact previously delivered
