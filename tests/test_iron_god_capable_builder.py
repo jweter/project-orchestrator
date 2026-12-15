@@ -625,6 +625,33 @@ def test_path_overlap_is_conservative() -> None:
     assert not cb.paths_overlap(["src\\a/**"], ["tests/**"])
 
 
+@pytest.mark.parametrize(("left", "right"), [
+    (["pkg/Core.py"], ["pkg/core.py"]),
+    (["pkg./core.py"], ["pkg/other.py"]),
+    ([], ["pkg/core.py"]),
+])
+def test_capable_scope_overlap_matches_shared_conservative_rule(left, right):
+    assert cb.paths_overlap(left, right)
+
+
+@pytest.mark.parametrize(("held", "wanted"), [
+    ("abc", ["pkg/core.py"]),
+    ({"abc": True}, ["pkg/core.py"]),
+    (["pkg/core.py"], "abc"),
+    (["pkg/core.py"], {"abc": True}),
+])
+def test_suspected_stale_cannot_release_malformed_scope_inventory(held, wanted):
+    row = {"suspicion": cb.SUSPECTED_STALE, "task_key": "RM-held#a1", "allowed_paths": held}
+    request = {"id": "RM-new", "allowed_paths": wanted, "graph_path": "docs/graph.json"}
+    assert not cb.releases_repository_for(row, request)
+
+
+def test_suspected_stale_allows_proven_disjoint_scope_inventory():
+    row = {"suspicion": cb.SUSPECTED_STALE, "task_key": "RM-held#a1", "allowed_paths": ["pkg/core.py"]}
+    request = {"id": "RM-new", "allowed_paths": ["pkg/other.py"], "graph_path": "docs/graph.json"}
+    assert cb.releases_repository_for(row, request)
+
+
 def test_session_activity_probe_reads_session_branches_and_fails_open(monkeypatch: pytest.MonkeyPatch) -> None:
     since = 1_800_000_000.0
     stamp = lambda delta: __import__("datetime").datetime.fromtimestamp(since + delta, tz=__import__("datetime").timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
