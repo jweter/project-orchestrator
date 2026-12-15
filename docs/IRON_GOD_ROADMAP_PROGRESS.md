@@ -280,6 +280,14 @@ has been established by these tests. No activation or migration claimed.
   durable-publication/refill gap. No additional numbered milestone or live
   autonomous operation is claimed.
 
+- Development loop and ordered build queue: #1066 squash-merged as
+  `06d4505474cd7d10c268bfb871127837bbc92f12` at 03:18:48 UTC on
+  2026-12-15. Exact head `1ba62904212b1099d5bfac403ca34f6a3dfee725`
+  passed aggregate test 49450523415 and full preflight 49450515776.
+  The preflight completed after the merge; this is retrospective
+  qualification, not compliance with the required merge order.
+  No additional numbered milestone is accepted.
+
 ## Q2 eligibility baseline (candidate evidence)
 
 The source-only call graph and five findings are recorded in
@@ -360,6 +368,41 @@ release observation. No legacy caller binding or historical-release proof
 yet. Exact-head CI/preflight and independent review pending; no additional
 numbered milestone is ticked.
 
+## Q5a ? bounded alternate-work advice (candidate)
+
+While Q1.1 and Q4 importer/merge qualification is in progress, the
+existing recovery selector is hardened independently. A generic recovery
+counter cannot reopen a canonical exclusion (including NOT_APPROVED,
+ATTEMPTS_EXHAUSTED, REPEATED_FAILED_SOURCE, DIRECTED_ATTEMPT_SPENT
+and environmental exhaustion) merely because the old request can be
+decomposed. Alternative selection retains the blocked request identity,
+rejects revisions of the same lineage and ambiguous duplicate candidate
+IDs, and may continue an independently approved/eligible different task.
+Ten red-first fixture failures demonstrate the prior false-positive
+advice; the existing size-recovery path is preserved.
+
+This is advisory selection only, not evidence of a new worker launch.
+Existing dispatch, attempt, owner, lease and resource checks remain.
+Category-specific investigation and verified changed-method/decomposition
+for the excluded parent still need Q5 follow-up; no numbered milestone
+or live throughput is newly qualified.
+
+## Q1.1a and Q1.1b qualification receipts
+
+- Q1.1a #1067: exact head `c34e096463061084b80d300ee1c5dffa8391838e`,
+  aggregate test 49453997693 and full preflight 49454715275 succeeded.
+  Squash `ab77c63772cbf55071a5e627b6c69c5a691d0955` preceded preflight
+  completion; retrospective qualification only.
+- Q1.1b #1068: exact head `ba857c353559586911de65d6fce07b39a7111908`,
+  aggregate test 49456188982 and full preflight 49456183482 succeeded
+  before squash `2aaede6248f6de8df626717f6b1a8f63c1a0dd05`.
+  The merged and tested trees match. Current-main focused tests:
+  229 passed, one strict xfail. Independent review covered identical
+  executable inputs, with only two rule documents changed afterward.
+  No unresolved review threads.
+
+Q1.1 is not yet complete; these receipts do not tick a numbered ID.
+
 ## Q1.1d ? historical release evidence (candidate)
 
 The roadmap-specific observer recognizes an exact previously delivered
@@ -429,6 +472,13 @@ remain excluded. This recognizes already authenticated delivery, not
 new admission, authority or a production caller binding. No numbered
 milestone is newly qualified.
 
+## Q1.1c and Q4a post-merge exact-head qualification (2026-12-15)
+
+- Q1.1c PR #1073 exact head `8fadc3499955ef393d97cc5dba2eda5f0415cb2f`: aggregate CI `49544131845` passed 13:04:03 UTC; external squash `212486964f96e05c5f9b74026d98fcf2373d15df` at 13:04:10 UTC, tree `319717fb76f8a07e78b1e3c869b9a901291c69e9` matches the tested 473-pass/1 strict-xfail integration. Exact-head full-preflight `49544448300` passed 13:27:50 UTC, **after** merge. Q1-TRACE-001 remains open.
+- Q4a PR #1071 exact head `fd5196858752e2fce978b0f76f620cb41573f053`: aggregate CI `49535440237` passed 12:14:12 UTC; external squash `f312d0e697f9a4fa9644c226072f91c4ded3f4fd` at 12:14:19 UTC, tree `b6afbd07bf8a7ed5d520f0bb533710a6d28d26b5`. Full-preflight `49535437455` attempt 1 timed out; attempt 2 passed 13:27:22 UTC on the same head, **after** merge, without changing the timeout or test gates. Q4 legacy binding remains open.
+
+Both historical heads now have exact-head qualification; neither merge satisfied the preflight-before-merge rule at the time. No numbered milestone or major demonstration is newly completed.
+
 ## Safe operating facts
 
 - Main implementation worktree:
@@ -443,6 +493,32 @@ milestone is newly qualified.
   identify the next unblocked IG ID. Never cross out unverified claims.
 
 
+## Q4 measured decomposition ? first candidate
+
+Refreshed S3.1 eligibility baseline from the existing read-only product
+eligibility projection observed 2026-12-15 03:02:28.973904 UTC.
+The 16 LEVEL_ABOVE_MEASURED_CAPABILITY rows remain (same count as
+2026-11-24); the projection also reports 4 ATTEMPTS_EXHAUSTED,
+30 NEEDS_DIFFERENT_CAPABILITY, 3 DIRECTED_ATTEMPT_SPENT,
+25 NOT_APPROVED, 11 ALREADY_COMPLETE, 20 IMPLEMENTATION_ALREADY_ON_MAIN,
+32 ENGINEERING_RECOVERY_REQUIRED, 4 IN_FLIGHT and
+1 ENVIRONMENT_ATTEMPTS_EXHAUSTED. These are observed row classifications,
+not distinct root causes or a live execution/throughput demonstration.
+
+Q4a supplies the existing decomposer with Level 1/2 qualifications from
+the canonical measured route and declared lane limit. A Level 2 parent
+above a Level 1 qualification can propose smaller work. New plans reject
+unqualified children, preserve omitted criteria as explicit residuals via
+the existing salvage path, and retain parent IDs/dependency and attempt
+bounds. An uncalibrated, unsupported, forced, native or nested request
+does not gain a decomposition grant. Historic persisted requests without
+the new field retain the existing compatibility path; child dispatch still
+uses the existing fresh gates. No new dispatcher or authority.
+
+This is only the measured-bound planning slice: routing the 16 existing
+backlog exclusions into verified graph-bound decomposition candidates
+and demonstrating their completed children remain Q4 work. No numbered
+milestone is ticked, no production run or owner-control change performed.
 ## Q8a ? two-milestone outage and post-squash boundary (candidate)
 
 Baseline: Q3 #1065 is verified merged on main as
@@ -470,3 +546,62 @@ GitHub responses and does not authorize a live merge, run or migration.
 No extra numbered milestone is ticked. Q1.1 and Q4 remain ahead of Q8
 for implementation and merge order; this independent test avoids
 invalidating their in-progress importer runs.
+
+## Q1.1d and Q8a merged-head evidence (2026-12-15)
+
+Q1.1d (#1069) merged as `2794fdb227ceb450faa764d735ac8fcfd0ab7120`.
+Exact head `2359fcbbdaed94c854622d79d153815448524ab1` passed aggregate
+`test` 49461254808 and `full-preflight` 49461244995. This qualifies the
+historical-release observer only, not the complete Q1.1 production binding.
+
+Q8a (#1070) merged as `483b7d80fbd55e8cd1e8581a5073c2e5110d42f9`.
+Exact head `dc0b284347aef1ab3a30b256e6a6b5c0a5c1b476` passed aggregate
+`test` 49519380656. No exact-head full-preflight run was found in the
+workflow_dispatch, push or pull_request run listings. Full qualification
+is not established; historical dispatch is deferred for owner decision.
+Neither receipt adds a numbered milestone. Q8 remains unfinished.
+
+## Q4 legacy-row reconciliation baseline (2026-12-15, candidate)
+
+The 12:30:18 UTC read-only eligibility projection still reports sixteen
+LEVEL_ABOVE_MEASURED_CAPABILITY rows, all at levels 3–5 with zero recorded
+attempts in that projection. The orchestrator backlog at
+`93e313e424c1824b5fd4b64cb330349b87276ffe` contains all sixteen as
+legacy proposed rows without an origin field. The existing
+`verified_owner_roadmaps` and `promote_by_roadmap` paths explain how
+verified standing roadmap authority can approve them in memory; the
+projection alone is not a fresh execution authorization.
+
+All six product main control planes declare
+`engineering/capability-graph.json` as authoritative. The following
+crosswalk is an investigation aid, NOT an identity or completion mapping.
+No graph contains any of the sixteen exact legacy IDs as a quoted string.
+Graph declarations of VERIFIED_COMPLETE are not independent verification
+of the legacy acceptance criteria.
+
+| Legacy ID(s) | Product graph blob | Related declared capability/slices |
+|---|---|---|
+| RS-1 | b56d46fbbe3719be991f478d619de35642c47d1e | rs-audit-import-to-export-chain (VERIFIED_COMPLETE; real song unexercised per graph) |
+| KEC-1, KEC-3, KEC-5 | f327d2fa26a71e7555acb6086eae99a2e2780d3b | ke-core-online-evidence-adapter and core-corpus-free-provenance-proof; remaining corpus-free capability is PLANNED |
+| KEA-1, KEA-4, KEA-5 | 71ad5a61b0ed922a40f94b5cea222922d948f2e6 | ai-audit-corpus-ollama-dependencies, ai-online-evidence-orchestration, ai-single-request-report-e2e (all VERIFIED_COMPLETE) |
+| KEW-2, KEW-3, KEW-4 | f8eb1453bbbae77920535a6bbaa342c2eeceeb59 | web-audit-local-corpus-dependencies, web-one-request-report-orchestration, web-online-report-acceptance (all VERIFIED_COMPLETE) |
+| VS-3, VS-4, VS-5 | 2b9b1ccfab78ba1873444d894658c6016fa7d806 | singing-s2-project-model, singing-s3-pitch-analysis, s5-singing-workspace-ui and s5-export-ui; human listening remains pending |
+| EW-1, EW-3, EW-5 | 82ad6e14e9074391c994238e111df588629cbac8 | inventory-playable-mechanics, first-loop-integration-slice, first-loop-verification (VERIFIED_COMPLETE; native proof may remain pending) |
+
+A legacy ID is not the digest-bearing identity produced by
+`roadmap_refill.item_id`. Further, `derive` skips already pending
+canonical identities, and `backlog.exclusion` checks the capability
+ceiling before attempts, active packets and dependencies. Do not route
+an above-level row as if these later gates had passed. Do not match on
+title similarity, synthesize approval, retire a row, or mark it done
+based on this crosswalk.
+
+Next Q4 implementation boundary: bind an exact legacy requirement to
+current graph authority and independently verified completion evidence,
+or preserve it as an explicit residual. For an unfinished requirement,
+reuse the existing qualified decomposition route with parent traceability,
+dependency and failure history, scope and current authority checks.
+Tests should cover an unambiguous binding, a missing/ambiguous binding,
+in-flight or spent work, partial acceptance, and replay without duplicate
+children. No changes to product graphs, legacy backlog, runtime state,
+dispatch or owner controls are made by this evidence-only slice.
