@@ -448,6 +448,15 @@ release observation. No legacy caller binding or historical-release proof
 yet. Exact-head CI/preflight and independent review pending; no additional
 numbered milestone is ticked.
 
+## Q5b - recovery identity boundary (candidate)
+
+A padded or revision-only ID could bypass the Q5a independent-lineage
+check. Reject malformed request/alternative identities and count padded
+aliases as ambiguous, without granting approval or reopening a spent
+lineage. Nine regression cases reproduced the defect on Q5a; the focused
+recovery suites passed 58 tests after the fix. Importer and exact-head
+remote qualification are pending; Q5 category-specific recovery remains open.
+
 ## Q5a ? bounded alternate-work advice (candidate)
 
 While Q1.1 and Q4 importer/merge qualification is in progress, the
@@ -738,6 +747,10 @@ Tests should cover an unambiguous binding, a missing/ambiguous binding,
 in-flight or spent work, partial acceptance, and replay without duplicate
 children. No changes to product graphs, legacy backlog, runtime state,
 dispatch or owner controls are made by this evidence-only slice.
+
+## Preflight throughput exact-head qualification (2026-12-15)
+
+PR #1083 head fcf2023107337376d636a871e4b74da21b163205 passed CI 49610016021 and full-preflight 49610114219 before pinned squash 000ce8ee4edd0fae929b507a545a0dfb81f68c97 at 18:39:43 UTC. Current-main integration 966c08bffb473355d537491d57dc3cdad4cc608a passed 87 tests; merged tree 3cff423dab4c4a6be80c557a38c9a27273674305 matches tested tree. Q5b exact head 26a7dab886abbaac51a4777b171d5555155e9ddf subsequently passed CI 49620054232 and full preflight 49620202329; new integration is required after Q4b merged. No numbered milestone added.
 
 ## Preflight throughput — slot fixture reuse (candidate)
 
