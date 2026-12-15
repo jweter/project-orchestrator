@@ -300,6 +300,14 @@ legacy caller or retire Q1-TRACE-001; see IRON_GOD_SLICE_TRACE_FINDINGS.md.
 Exact-head CI/preflight and independent review pending; no additional
 numbered milestone is ticked.
 
+## Q1.1b — closed publication PR discovery (candidate)
+
+The evidence adapter can discover a unique matching closed publication PR
+from its immutable contract and rechecks discovery after authenticated
+release observation. No legacy caller binding or historical-release proof
+yet. Exact-head CI/preflight and independent review pending; no additional
+numbered milestone is ticked.
+
 ## Safe operating facts
 
 - Main implementation worktree:

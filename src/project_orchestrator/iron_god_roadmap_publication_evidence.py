@@ -11,12 +11,66 @@ import re
 import sqlite3
 from pathlib import Path
 from typing import Mapping
+from urllib.parse import urlencode
 
 from .iron_god_post_merge_sync import PostMergeSyncError, ReleaseSyncObserver
+from .iron_god_portfolio_merger import PORTFOLIO_REPOS
+from .iron_god_publication_job import PublicationJob
 from .local_first_state import LocalFirstState, LocalStateError
 
 _SHA = re.compile(r"[0-9a-f]{40}")
 
+
+class RoadmapReleaseObserver(ReleaseSyncObserver):
+    """Resolve a unique closed PR from an existing immutable publication contract."""
+
+    def find_merged_pr(self, job: PublicationJob) -> int:
+        """Return a lookup hint, not proof of a release.
+
+        The inherited exact release observer must still verify the selected PR,
+        its squash parent and tree, and the current authenticated remote tip.
+        """
+        try:
+            if (job.repository not in PORTFOLIO_REPOS or job.current_state != "MERGED"
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", job.publication_id)
+                    or job.publication_branch != "iron-god/publication/" + job.publication_id
+                    or not _SHA.fullmatch(job.accepted_sha)
+                    or job.accepted_sha == "0" * 40):
+                raise PostMergeSyncError("PUBLICATION_LOOKUP_IDENTITY_UNVERIFIED")
+            root = f"repos/{job.repository}"
+            meta = self._get(root)
+            if (meta["full_name"] != job.repository or type(meta["id"]) is not int
+                    or meta["id"] <= 0 or meta["default_branch"] != "main"):
+                raise PostMergeSyncError("PUBLICATION_LOOKUP_REPOSITORY_UNVERIFIED")
+            query = urlencode({"state": "closed",
+                               "head": f"{job.repository.split('/')[0]}:{job.publication_branch}",
+                               "per_page": 100})
+            pages = self._pages(f"{root}/pulls?{query}")
+            if any(not isinstance(page, list) for page in pages):
+                raise PostMergeSyncError("PUBLICATION_LOOKUP_MALFORMED")
+            matches: list[int] = []
+            seen: set[int] = set()
+            for row in (row for page in pages for row in page):
+                number = row["number"]
+                if type(number) is not int or number <= 0 or number in seen:
+                    raise PostMergeSyncError("PUBLICATION_LOOKUP_AMBIGUOUS")
+                seen.add(number)
+                if (row["state"] != "closed" or row["draft"] is not False
+                        or not isinstance(row["merged_at"], str) or not row["merged_at"]
+                        or row["head"]["repo"]["id"] != meta["id"]
+                        or row["base"]["repo"]["id"] != meta["id"]
+                        or row["head"]["ref"] != job.publication_branch
+                        or row["head"]["sha"] != job.accepted_sha
+                        or row["base"]["ref"] != "main"):
+                    continue
+                matches.append(number)
+            if len(matches) != 1:
+                raise PostMergeSyncError("PUBLICATION_LOOKUP_NOT_UNIQUE")
+            return matches[0]
+        except PostMergeSyncError:
+            raise
+        except Exception as exc:
+            raise PostMergeSyncError("PUBLICATION_LOOKUP_UNAVAILABLE") from exc
 
 def confirmed_roadmap_publications(
     *,
@@ -26,7 +80,7 @@ def confirmed_roadmap_publications(
     clone: Path,
     released_head: str,
     roadmap_ids: frozenset[str],
-    pr_numbers: Mapping[str, int],
+    pr_numbers: Mapping[str, int] | None,
 ) -> frozenset[str]:
     """Return exact admitted IDs independently observed at the released tip.
 
@@ -39,8 +93,8 @@ def confirmed_roadmap_publications(
         return frozenset()
     confirmed: set[str] = set()
     for ident in sorted(roadmap_ids):
-        number = pr_numbers.get(ident)
-        if type(number) is not int or number <= 0:
+        number = pr_numbers.get(ident) if pr_numbers is not None else None
+        if pr_numbers is not None and (type(number) is not int or number <= 0):
             continue
         try:
             job = state.publication_job(ident)
@@ -56,10 +110,19 @@ def confirmed_roadmap_publications(
             # The existing observer verifies the protected Git milestone,
             # same-repository PR/head, actual squash parent/tree and stable
             # remote default branch. A PR number is merely a lookup hint.
+            if pr_numbers is None:
+                if not isinstance(observer, RoadmapReleaseObserver):
+                    continue
+                number = observer.find_merged_pr(job)
+            if type(number) is not int or number <= 0:
+                continue
             evidence = observer.observe(clone, job, number, ())
             if (evidence.repository != repository
                     or evidence.new_released_sha != released_head):
                 continue
+            if pr_numbers is None and isinstance(observer, RoadmapReleaseObserver):
+                if observer.find_merged_pr(job) != number:
+                    continue
             # Avoid promoting stale or changed durable evidence after I/O.
             if (state.publication_job(ident) == job
                     and state.acceptance_intent(ident) == intent):
