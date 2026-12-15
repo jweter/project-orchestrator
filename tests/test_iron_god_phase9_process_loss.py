@@ -11,7 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from project_orchestrator.local_acceptance import commit_or_recover_prepared_acceptance, AcceptanceError
+from project_orchestrator.local_acceptance import (
+    AcceptanceError,
+    commit_or_recover_prepared_acceptance,
+    prepare_verified_acceptance,
+)
 from project_orchestrator.local_acceptance_recovery import classify_pending_acceptances
 from project_orchestrator.local_first_state import LocalFirstState
 from project_orchestrator.local_git_refs import LocalGitRefs
@@ -33,7 +37,14 @@ from project_orchestrator.local_git_refs import LocalGitRefs
 repo, owner, db, base, sha, evidence, boundary = sys.argv[1:]
 state = LocalFirstState(Path(db))
 refs = LocalGitRefs(Path(repo), owner_state_root=Path(owner))
-if boundary == "prepared":
+if boundary == "protected":
+    original = refs.protect
+    def crash(kind, identifier, commit):
+        original(kind, identifier, commit)
+        if kind == "milestone" and identifier == "feature-A":
+            os._exit(73)
+    refs.protect = crash
+elif boundary == "prepared":
     original = state.prepare_acceptance
     def crash(**kwargs):
         original(**kwargs)
@@ -61,7 +72,7 @@ raise AssertionError("crash injection did not execute")
 """
 
 
-@pytest.mark.parametrize("boundary", ["prepared", "cas", "committed"])
+@pytest.mark.parametrize("boundary", ["protected", "prepared", "cas", "committed"])
 def test_phase9_process_loss_and_recovery(demo, boundary):
     repo, owner, _, state, base, sha, evidence, policy, _, _ = demo
     env = dict(os.environ)
@@ -79,15 +90,37 @@ def test_phase9_process_loss_and_recovery(demo, boundary):
     refs = LocalGitRefs(repo, owner_state_root=owner)
     assert refs.get("milestone", "feature-A") == sha
     assert git(repo, "cat-file", "-t", sha) == "commit"
+    if boundary == "protected":
+        # The immutable ref exists, but no SQLite acceptance intent was
+        # committed. Ref presence alone cannot authorize acceptance/refill.
+        assert reopened.acceptance_intent("feature-A") is None
+        assert reopened.snapshot()["milestones"] == []
+        assert refs.accepted() == base
+        recover_args = dict(repo=repo, state=reopened, refs=refs, milestone_id="feature-A",
+                            evidence_path=evidence, policy=policy)
+        with pytest.raises(AcceptanceError, match="ACCEPTANCE_INTENT_MISSING"):
+            commit_or_recover_prepared_acceptance(**recover_args)
+        assert plan(demo, state=reopened, refs=refs).status != "READY_FOR_LEASED_DISPATCH"
+        before = reopened.snapshot()
+        revoke_owner_authority(owner)
+        with pytest.raises(AcceptanceError, match="OWNER_CONTROL_VETO"):
+            prepare_verified_acceptance(**recover_args, accepted_base_sha=base, target_sha=sha)
+        assert reopened.snapshot() == before
+        assert refs.get("milestone", "feature-A") == sha
+        assert refs.accepted() == base
+        grant_owner_authority(owner)
+        # Explicit evidence revalidation may prepare the same protected
+        # commit; never infer an intent from the surviving ref.
+        prepare_verified_acceptance(**recover_args, accepted_base_sha=base, target_sha=sha)
     intent = reopened.acceptance_intent("feature-A")
     assert intent["verification_sha256"] == hashlib.sha256(evidence.read_bytes()).hexdigest()
-    assert refs.accepted() == (base if boundary == "prepared" else sha)
+    assert refs.accepted() == (base if boundary in ("protected", "prepared") else sha)
     recover_args = dict(repo=repo, state=reopened, refs=refs, milestone_id="feature-A",
                         evidence_path=evidence, policy=policy)
     if boundary != "committed":
         assert intent["state"] == "PREPARED"
         assert plan(demo, state=reopened, refs=refs).status == "HELD"
-        expected = ("CAS_NOT_DONE_REVALIDATE_BEFORE_ADVANCE" if boundary == "prepared"
+        expected = ("CAS_NOT_DONE_REVALIDATE_BEFORE_ADVANCE" if boundary in ("protected", "prepared")
                     else "CAS_DONE_REVALIDATE_BEFORE_FINALIZE")
         assert classify_pending_acceptances(state=reopened, refs=refs)[0].disposition == expected
         before = reopened.snapshot()
@@ -96,6 +129,16 @@ def test_phase9_process_loss_and_recovery(demo, boundary):
             commit_or_recover_prepared_acceptance(**recover_args)
         assert reopened.snapshot() == before
         grant_owner_authority(owner)
+        # Even valid JSON with changed bytes cannot finalize the pinned
+        # intent. Keep the protected commit and the exact pre-crash state.
+        original_evidence = evidence.read_bytes()
+        evidence.write_bytes(original_evidence + b"\n")
+        with pytest.raises(AcceptanceError, match="VERIFICATION_RECEIPT_CHANGED"):
+            commit_or_recover_prepared_acceptance(**recover_args)
+        assert reopened.snapshot() == before
+        assert refs.accepted() == (base if boundary in ("protected", "prepared") else sha)
+        assert refs.get("milestone", "feature-A") == sha
+        evidence.write_bytes(original_evidence)
         commit_or_recover_prepared_acceptance(**recover_args)
     else:
         assert intent["state"] == "COMMITTED"
