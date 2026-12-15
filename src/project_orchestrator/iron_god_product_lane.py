@@ -73,6 +73,7 @@ from . import iron_god_merge_readiness as readiness
 from . import iron_god_owner_control as owner_controller
 from . import iron_god_roadmap_refill as roadmap_refill
 from . import iron_god_temp as engine_temp
+from .iron_god_conflict_detector import mutation_scopes_conflict
 from .iron_god_resident_wake import observe_child_exit
 from .iron_god_workspace import product_workspace
 from .iron_god_packet_identity import allocate_product_packet_id
@@ -3025,8 +3026,9 @@ def disjoint_milestone_candidates(
             for path in paths
         ):
             continue
-        if any(path == other or path.startswith(other + "/") or other.startswith(path + "/")
-               for path in paths for other in held):
+        if held and mutation_scopes_conflict(
+            {"allowed_paths": sorted(paths)}, {"allowed_paths": sorted(held)},
+        ):
             continue
         selected.append((repo, item))
         held.update(paths)
@@ -3985,7 +3987,11 @@ def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo
     if expected_base is not None and base != expected_base:
         return _report(lane, {"status": "MVE_TARGET_BASE_CHANGED", "repository": repo,
                               "expected_base": expected_base, "observed_base": base})
-    held = sorted(backlog.edit_files(item) & set(avoid)) if item is not None else []
+    # Recheck live reservations after synchronization, including the legacy
+    # single-worker route. Report the observed held paths, not invented aliases.
+    scope = {"allowed_paths": sorted(backlog.edit_files(item))} if item is not None else None
+    held = sorted({path for path in avoid
+                   if scope is not None and mutation_scopes_conflict(scope, {"allowed_paths": [path]})})
     if slot_proof is not None and avoid and not disjoint_milestone_candidates(
             [(repo, item)], reserved_paths=set(avoid), capacity=1):
         return _report(lane, {"status": "MILESTONE_PATHS_HELD_OR_UNVERIFIED", "repository": repo})

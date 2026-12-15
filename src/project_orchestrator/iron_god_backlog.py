@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from .grant_lifecycle import acquire_lifecycle_lock, release_lifecycle_lock
+from .iron_god_conflict_detector import mutation_scopes_conflict
 from .state_io import atomic_json
 
 BACKLOG_PATH = Path("engineering") / "state" / "iron-god-backlog.json"
@@ -137,11 +138,17 @@ def edit_files(item: dict[str, Any]) -> set[str]:
 
 
 def conflicts(item: dict[str, Any], items: list[dict[str, Any]]) -> list[str]:
-    """Approved items assigned to another developer that reserve a file this item would change."""
-    files = edit_files(item)
+    """Approved same-repo work held by another developer that cannot be proven disjoint.
+
+    Compare envelopes using the existing conservative scope predicate. A known
+    empty inventory is not an unknown envelope: only compare actual peers.
+    This does not grant execution or replace the later ownership checks.
+    """
+    scope = {"allowed_paths": sorted(edit_files(item))}
     return [other["id"] for other in items
             if other["id"] != item["id"] and other["repository"] == item["repository"]
-            and other["status"] == "approved" and other.get("assignee") != AGENT_ID and files & edit_files(other)]
+            and other["status"] == "approved" and other.get("assignee") != AGENT_ID
+            and mutation_scopes_conflict(scope, {"allowed_paths": sorted(edit_files(other))})]
 
 
 ROADMAP_REF = re.compile(r"^(docs/OWNER_APPROVED_ROADMAP_[A-Za-z0-9._-]+\.md)(?![A-Za-z0-9._-])")

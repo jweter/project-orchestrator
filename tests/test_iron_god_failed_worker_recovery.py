@@ -287,6 +287,16 @@ def test_disjoint_milestone_batch_respects_existing_and_sibling_paths():
     assert lane.disjoint_milestone_candidates(candidates, reserved_paths=set(), capacity=0) == []
 
 
+def test_disjoint_milestone_batch_refuses_ambiguous_held_scope():
+    plan = _milestone()
+    task = _child(plan, "t1")
+    task["interfaces"] = ["pkg/core.py"]
+    candidates = [("repo-a", task)]
+    assert lane.disjoint_milestone_candidates(candidates, reserved_paths={"pkg./other.py"}, capacity=19) == []
+    assert lane.disjoint_milestone_candidates(candidates, reserved_paths={"pkg/**"}, capacity=19) == []
+    assert lane.disjoint_milestone_candidates(candidates, reserved_paths={"pkg/other.py"}, capacity=19) == candidates
+
+
 def test_disjoint_milestone_batch_refuses_unknown_or_unsafe_scope():
     plan = _milestone()
     for path in ("pkg/*.py", "../outside.py", "pkg/./a.py", "C:/outside.py", "pkg/a.py.",

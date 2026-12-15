@@ -1701,11 +1701,12 @@ def test_an_approved_test_already_on_main_that_still_fails_needs_revalidation(en
     assert backlog_mod.ownership(*_live(env))[0]["state"] == "NEEDS_REVALIDATION"
 
 
-def test_a_file_under_another_open_pull_request_blocks_the_slice_without_using_its_attempt(env):
+@pytest.mark.parametrize("held_path", ["pkg/core.py", "pkg/CORE.py", "pkg", "pkg./other.py"])
+def test_a_file_under_another_open_pull_request_blocks_the_slice_without_using_its_attempt(env, held_path):
     directed_env(env, [direct_item("RS-2", REPOS[1])])
     runner = Runner(plan=never_plans, agent=None, generate=no_model)
-    blocked = step(env, runner, owned=lambda repo: ["pkg/core.py"])
-    assert blocked["status"] == "BLOCKED_CONFLICT" and blocked["files"] == ["pkg/core.py"] and runner.spawned == 0
+    blocked = step(env, runner, owned=lambda repo: [held_path])
+    assert blocked["status"] == "BLOCKED_CONFLICT" and blocked["files"] == [held_path] and runner.spawned == 0
     items, state = _live(env)
     assert state["items"]["RS-2"]["attempts"] == 0 and backlog_mod.ownership(items, state)[0]["state"] == (
         "BLOCKED_CONFLICT")
