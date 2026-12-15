@@ -172,6 +172,11 @@ def confirmed_roadmap_publications(
             if pr_numbers is None and isinstance(observer, RoadmapReleaseObserver):
                 if observer.find_merged_pr(job) != number:
                     continue
+                # The second paginated lookup is itself remote I/O. Recheck
+                # the release after it rather than treating the earlier
+                # observation as current if the branch moved during lookup.
+                if observer.observe_roadmap_release(clone, job, number, released_head) != released_head:
+                    continue
             # Avoid promoting stale or changed durable evidence after I/O.
             if (state.publication_job(ident) == job
                     and state.acceptance_intent(ident) == intent):

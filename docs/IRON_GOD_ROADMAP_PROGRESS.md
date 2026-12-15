@@ -384,6 +384,18 @@ the production caller and cross-pass redispatch remain unfinished. Historical
 recognition is supplied by Q1.1d above. No numbered milestone is ticked;
 exact-head qualification pending.
 
+## Q1.1e ? final discovery/release recheck (candidate)
+
+The no-PR-hint path formerly verified release identity, then made a
+second paginated discovery read before projecting completion. A remote
+tip change during that final lookup was missed. Two hermetic regressions
+reproduce the stale projection for MERGED and RELEASE_SYNCED jobs.
+The candidate repeats the existing exact release observer after the final
+discovery, before the durable job/intent reread. The read-only contract
+and local-first continuation are unchanged. This does not supply an
+atomic remote snapshot or the missing production caller binding.
+No additional numbered milestone is ticked.
+
 ## Safe operating facts
 
 - Main implementation worktree:
