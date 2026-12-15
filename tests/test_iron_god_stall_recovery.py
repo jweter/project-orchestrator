@@ -1,4 +1,6 @@
 """Recovery ladder must never invent approval, acceptance or cloud authority."""
+import pytest
+
 from project_orchestrator.iron_god_stall_recovery import recovery_decision as decide
 
 
@@ -68,3 +70,40 @@ def test_decomposition_is_allowed_only_when_existing_predicate_accepts_request()
     from project_orchestrator import iron_god_task_decomposer as decomposer
     assert decomposer.decomposable(LARGE)
     assert check(LARGE, attempts=0)["action"] == "DECOMPOSE_LOCAL"
+
+
+@pytest.mark.parametrize("reason", [
+    "NOT_APPROVED", "ATTEMPTS_EXHAUSTED", "REPEATED_FAILED_SOURCE",
+    "DIRECTED_ATTEMPT_SPENT", "ENVIRONMENT_ATTEMPTS_EXHAUSTED",
+])
+def test_q5_hard_exclusion_does_not_become_another_attempt(reason):
+    # A size-qualified plan is not authority to reopen an excluded item.
+    result = check(LARGE, reason=reason, attempts=0)
+    assert result == {"action": "CONTINUE_OTHER_LOCAL", "request_id": "B",
+                      "blocked_request_id": "A", "reason": reason}
+    assert check(LARGE, reason=reason, attempts=0, alternatives=[])["action"] == "BLOCK"
+
+
+@pytest.mark.parametrize("reason", [
+    "NEEDS_DIFFERENT_CAPABILITY", "ATTEMPTS_EXHAUSTED",
+    "REPEATED_FAILED_SOURCE", "DIRECTED_ATTEMPT_SPENT", "NOT_APPROVED",
+])
+def test_q5_alternate_must_be_different_lineage_and_unambiguous(reason):
+    task = {**TASK, "id": "A-r2"}
+    candidates = [
+        {"id": "A", "eligible": True, "owner_approved": True},
+        {"id": "A-r3", "eligible": True, "owner_approved": True},
+        {"id": "", "eligible": True, "owner_approved": True},
+        {"id": "B", "eligible": True, "owner_approved": True},
+        {"id": "B", "eligible": False, "owner_approved": True},
+        {"id": "C", "eligible": True, "owner_approved": True},
+    ]
+    first = check(task, reason=reason, alternatives=candidates)
+    assert first == {"action": "CONTINUE_OTHER_LOCAL", "request_id": "C",
+                     "blocked_request_id": "A-r2", "reason": reason}
+    assert check(task, reason=reason, alternatives=candidates) == first
+    assert check(task, reason=reason, alternatives=candidates[:-1])["action"] == "BLOCK"
+
+
+def test_q5_size_recovery_keeps_existing_decomposition_path():
+    assert check(LARGE, reason="NEEDS_DIFFERENT_CAPABILITY", attempts=0)["action"] == "DECOMPOSE_LOCAL"
