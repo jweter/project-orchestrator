@@ -271,7 +271,8 @@ def _slice_status(base_id: str, items: list[dict[str, Any]], state: dict[str, An
     if base_id in delivered:
         return "DONE", base_id
     repairs = sorted(
-        ident for ident in delivered if re.fullmatch(re.escape(base_id) + r"-r[1-9][0-9]*", ident)
+        (ident for ident in delivered if revision_key(base_id, ident) is not None),
+        key=lambda ident: revision_key(base_id, ident),
     )
     if repairs:
         return "DONE", repairs[0]
