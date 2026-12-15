@@ -5,6 +5,23 @@ IG-001 through IG-086; three major milestone demonstrations). This ledger
 records verified engineering outputs; it does not replace or redefine that
 roadmap.
 
+## Q7a qualification and Q9a local continuation candidate (2026-12-15)
+
+Q7a #1088 exact head 296a986733624af411b08f12c22fba674e7b2417:
+aggregate CI 49627543551 and full preflight 49627538921 passed before
+squash 480c25fd386823214de19b52612f4ad976438823 at 20:00:56 UTC.
+Current-main compatibility: 68 passed; merged tree
+4980a45c2daf8db279ba4efc2244b318262a8706 matched the tested tree.
+Q7 remains partial; the two actual graph slices lack measured levels.
+
+Q9a extends the existing hermetic orchestration-caller proof from two
+to three consecutive local acceptances and exercises owner takeover and
+native verification failure before the third acceptance. It retains the
+two-slice case and uses disposable Git, SQLite and fixture-only owner
+state. This does not establish three PR publications or safe merges:
+Q1.1 production composition and Q8 successor reconciliation remain open.
+No numbered tick, live activation or authority change.
+
 ## Q7a - real-baseline local slice validation (candidate, 2026-12-15)
 
 The local-slice validator now optionally accepts a caller-verified commit
