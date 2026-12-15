@@ -1769,6 +1769,38 @@ def test_ambiguous_plan_shape_cannot_be_salvaged(change):
     assert plan is None and problems
 
 
+@pytest.mark.parametrize("missing_owner", [False, True])
+def test_q4_salvaged_parent_criterion_preserves_complete_text(tmp_path, missing_owner):
+    criterion = PARENT["slice_acceptance"][1] + "; " + "retain each required boundary; " * 15
+    criterion += "Never discard the final acceptance condition."
+    assert len(criterion) > 300
+    request = {**PARENT, "slice_acceptance": [
+        PARENT["slice_acceptance"][0], criterion, PARENT["slice_acceptance"][2],
+    ]}
+    raw = copy.deepcopy(GOOD)
+    if missing_owner:
+        raw["subtasks"].pop()
+        del raw["coverage"]["2"]
+    else:
+        raw["subtasks"][1]["module_path"] = "outside/clamp.py"
+    plan, problems = td.salvage_plan(raw, request, exists=lambda _: False)
+    assert plan is not None and not problems
+    assert plan["coverage"] == {"1": ["t1"]}
+    assert plan["residual"] == [criterion]
+    td.write_plan(tmp_path, request, plan, planner="fixture")
+    stored, = td.load_plans(tmp_path)
+    assert stored["residual"] == [criterion]
+    assert stored["slice_acceptance"] == request["slice_acceptance"]
+    ident = request["id"] + "-t1"
+    items = [{"id": ident, "repository": REPO, "status": "approved"}]
+    state = {"items": {ident: {"outcome": "MERGED"}}}
+    (change,) = td.settle(tmp_path, items, state)
+    assert change["status"] == "PARTIAL"
+    stored, = td.load_plans(tmp_path)
+    assert stored["residual"] == [criterion]
+    assert not td.done_parent_ids(tmp_path)
+
+
 def test_valid_partial_plan_preserves_full_residual_text():
     residual = "Remaining integration work: " + "x" * 400
     plan, problems = td.salvage_plan(
