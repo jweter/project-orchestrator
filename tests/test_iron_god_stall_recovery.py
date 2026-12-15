@@ -107,3 +107,28 @@ def test_q5_alternate_must_be_different_lineage_and_unambiguous(reason):
 
 def test_q5_size_recovery_keeps_existing_decomposition_path():
     assert check(LARGE, reason="NEEDS_DIFFERENT_CAPABILITY", attempts=0)["action"] == "DECOMPOSE_LOCAL"
+
+
+@pytest.mark.parametrize("ident", [" ", " A-r2", "A-r2 ", "-r2"])
+def test_q5_recovery_rejects_noncanonical_request_identity(ident):
+    assert check({**LARGE, "id": ident}, attempts=0) == {
+        "action": "BLOCK", "reason": "INVALID_REQUEST",
+    }
+
+
+@pytest.mark.parametrize("reason", [
+    "NEEDS_DIFFERENT_CAPABILITY", "ATTEMPTS_EXHAUSTED",
+    "REPEATED_FAILED_SOURCE", "DIRECTED_ATTEMPT_SPENT", "NOT_APPROVED",
+])
+def test_q5_recovery_rejects_ambiguous_alternate_identity(reason):
+    candidates = [
+        {"id": "A-r3 ", "eligible": True, "owner_approved": True},
+        {"id": " B", "eligible": True, "owner_approved": True},
+        {"id": "B", "eligible": True, "owner_approved": True},
+        {"id": "-r3", "eligible": True, "owner_approved": True},
+        {"id": "C", "eligible": True, "owner_approved": True},
+    ]
+    result = check({**TASK, "id": "A-r2"}, reason=reason, alternatives=candidates)
+    assert result["request_id"] == "C"
+    assert result["blocked_request_id"] == "A-r2"
+    assert check({**TASK, "id": "A-r2"}, reason=reason, alternatives=candidates[:-1])["action"] == "BLOCK"

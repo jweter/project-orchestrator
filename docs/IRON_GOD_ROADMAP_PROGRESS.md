@@ -495,3 +495,12 @@ Exact head `dc0b284347aef1ab3a30b256e6a6b5c0a5c1b476` passed aggregate
 workflow_dispatch, push or pull_request run listings. Full qualification
 is not established; historical dispatch is deferred for owner decision.
 Neither receipt adds a numbered milestone. Q8 remains unfinished.
+
+## Q5b - recovery identity boundary (candidate)
+
+A padded or revision-only ID could bypass the Q5a independent-lineage
+check. Reject malformed request/alternative identities and count padded
+aliases as ambiguous, without granting approval or reopening a spent
+lineage. Nine regression cases reproduced the defect on Q5a; the focused
+recovery suites passed 58 tests after the fix. Importer and exact-head
+remote qualification are pending; Q5 category-specific recovery remains open.
