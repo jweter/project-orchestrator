@@ -1784,3 +1784,48 @@ def test_harvest_rejects_malformed_residual_in_actual_planning_job(tmp_path, clo
     (outcome,) = td.harvest(lane)
     assert outcome["status"] == "FAILED"
     assert not td.plan_path(lane, PARENT["id"]).exists()
+
+
+@pytest.mark.parametrize("levels,expected", [([1], True), ([1, 2], False), ([], False),
+                                             ([True], False), ([2], False), ("1", False)])
+def test_q4_level_two_parent_decomposes_only_with_a_qualified_smaller_level(levels, expected):
+    request = {**PARENT, "capability_level": 2, "qualified_local_levels": levels}
+    assert td.decomposable(request) is expected
+
+
+def test_q4_qualification_does_not_create_recursive_or_unmeasured_plans():
+    request = {**PARENT, "qualified_local_levels": [1]}
+    assert td.decomposable(request)
+    assert not td.decomposable({**request, "decomposition": {"parent": "parent"}})
+    assert not td.decomposable({**request, "route": {"builder": "CAPABLE", "reason": "CALIBRATION_REQUIRED"}})
+
+
+def test_q4_level_one_plan_cannot_admit_level_two_edit():
+    request = {**PARENT, "qualified_local_levels": [1]}
+    plan, problems = td.validate_plan(EDIT_PLAN, request, exists=file_exists, read=file_read)
+    assert plan is None
+    assert any("t1: CHILD_LEVEL_NOT_QUALIFIED" in p for p in problems)
+
+
+def test_q4_salvage_keeps_parent_coverage_and_qualified_child_identity(tmp_path):
+    request = {**PARENT, "qualified_local_levels": [1]}
+    raw = copy.deepcopy(EDIT_PLAN)
+    raw["subtasks"][1]["depends_on"] = []
+    plan, problems = td.salvage_plan(raw, request, exists=file_exists, read=file_read)
+    assert not problems and plan is not None
+    assert len(plan["subtasks"]) == 1
+    assert request["slice_acceptance"][1] in plan["residual"]
+    assert any("CHILD_LEVEL_NOT_QUALIFIED" in reason
+               for row in plan["dropped"] for reason in row["problems"])
+    td.write_plan(tmp_path, request, plan, planner="fixture")
+    (child,) = td.child_requests(tmp_path, REPO, "b" * 40, [], {})
+    assert child["capability_level"] == 1
+    assert child["decomposition"]["parent"] == request["id"]
+    assert child["id"] == request["id"] + "-t1"
+    assert td.child_requests(tmp_path, REPO, "b" * 40, [], {}) == [child]
+
+
+@pytest.mark.parametrize("levels", [[], [True], [2], "1", [1, 1], [1, 3], None])
+def test_q4_explicit_unqualified_or_invalid_levels_never_admit_plan(levels):
+    plan, problems = check(GOOD, {**PARENT, "qualified_local_levels": levels})
+    assert plan is None and problems

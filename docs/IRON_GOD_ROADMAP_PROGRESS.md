@@ -434,6 +434,32 @@ numbered milestone is newly qualified.
   identify the next unblocked IG ID. Never cross out unverified claims.
 
 
+## Q4 measured decomposition ? first candidate
+
+Refreshed S3.1 eligibility baseline from the existing read-only product
+eligibility projection observed 2026-12-15 03:02:28.973904 UTC.
+The 16 LEVEL_ABOVE_MEASURED_CAPABILITY rows remain (same count as
+2026-11-24); the projection also reports 4 ATTEMPTS_EXHAUSTED,
+30 NEEDS_DIFFERENT_CAPABILITY, 3 DIRECTED_ATTEMPT_SPENT,
+25 NOT_APPROVED, 11 ALREADY_COMPLETE, 20 IMPLEMENTATION_ALREADY_ON_MAIN,
+32 ENGINEERING_RECOVERY_REQUIRED, 4 IN_FLIGHT and
+1 ENVIRONMENT_ATTEMPTS_EXHAUSTED. These are observed row classifications,
+not distinct root causes or a live execution/throughput demonstration.
+
+Q4a supplies the existing decomposer with Level 1/2 qualifications from
+the canonical measured route and declared lane limit. A Level 2 parent
+above a Level 1 qualification can propose smaller work. New plans reject
+unqualified children, preserve omitted criteria as explicit residuals via
+the existing salvage path, and retain parent IDs/dependency and attempt
+bounds. An uncalibrated, unsupported, forced, native or nested request
+does not gain a decomposition grant. Historic persisted requests without
+the new field retain the existing compatibility path; child dispatch still
+uses the existing fresh gates. No new dispatcher or authority.
+
+This is only the measured-bound planning slice: routing the 16 existing
+backlog exclusions into verified graph-bound decomposition candidates
+and demonstrating their completed children remain Q4 work. No numbered
+milestone is ticked, no production run or owner-control change performed.
 ## Q8a ? two-milestone outage and post-squash boundary (candidate)
 
 Baseline: Q3 #1065 is verified merged on main as
@@ -461,3 +487,17 @@ GitHub responses and does not authorize a live merge, run or migration.
 No extra numbered milestone is ticked. Q1.1 and Q4 remain ahead of Q8
 for implementation and merge order; this independent test avoids
 invalidating their in-progress importer runs.
+
+## Q1.1d and Q8a merged-head evidence (2026-12-15)
+
+Q1.1d (#1069) merged as `2794fdb227ceb450faa764d735ac8fcfd0ab7120`.
+Exact head `2359fcbbdaed94c854622d79d153815448524ab1` passed aggregate
+`test` 49461254808 and `full-preflight` 49461244995. This qualifies the
+historical-release observer only, not the complete Q1.1 production binding.
+
+Q8a (#1070) merged as `483b7d80fbd55e8cd1e8581a5073c2e5110d42f9`.
+Exact head `dc0b284347aef1ab3a30b256e6a6b5c0a5c1b476` passed aggregate
+`test` 49519380656. No exact-head full-preflight run was found in the
+workflow_dispatch, push or pull_request run listings. Full qualification
+is not established; historical dispatch is deferred for owner decision.
+Neither receipt adds a numbered milestone. Q8 remains unfinished.
