@@ -495,3 +495,14 @@ Exact head `dc0b284347aef1ab3a30b256e6a6b5c0a5c1b476` passed aggregate
 workflow_dispatch, push or pull_request run listings. Full qualification
 is not established; historical dispatch is deferred for owner decision.
 Neither receipt adds a numbered milestone. Q8 remains unfinished.
+
+
+## Q4b - persisted decomposition qualification (candidate)
+
+Replayed child requests and the sibling DAG now enforce the stored explicit
+qualified-local-level ceiling. Six regression cases reproduced unauthorized
+child request generation from a narrowed or malformed ceiling; all six pass
+after the fix. The projection exposes CHILD_LEVEL_NOT_QUALIFIED without
+mutating the plan or claiming completion. Legacy plans without the field
+retain their prior behavior; current runtime routing remains independent.
+Exact-head CI, preflight and importer evidence pending.
