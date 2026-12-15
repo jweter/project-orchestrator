@@ -173,8 +173,12 @@ def test_invalid_planning_head_is_not_completion(world, head):
     assert not confirmed_roadmap_publications(**(args | {"released_head": head}))
     assert not calls
 
-def test_no_pr_hint_can_be_resolved_from_exact_closed_publication(world):
+@pytest.mark.parametrize("durable_state", ["MERGED", "RELEASE_SYNCED"])
+def test_no_pr_hint_can_be_resolved_from_exact_closed_publication(world, durable_state):
     args, remote, calls = world
+    if durable_state == "RELEASE_SYNCED":
+        args["state"].transition_publication(
+            milestone_id=IDENT, expected_state="MERGED", next_state="RELEASE_SYNCED")
     from project_orchestrator.iron_god_roadmap_publication_evidence import RoadmapReleaseObserver
 
     exact = {
@@ -254,3 +258,64 @@ def test_closed_lookup_never_guesses_pr_identity(world, defect):
     assert args["state"].snapshot() == before
     if defect != "changed_listing":
         assert f"repos/{REPO}/pulls/12" not in calls
+
+@pytest.mark.parametrize("durable_state", ["MERGED", "RELEASE_SYNCED"])
+@pytest.mark.parametrize("history", ["tip", "descendant", "unrelated", "missing", "wrong_tree",
+                                      "stale_head", "moving_tip", "missing_ref", "wrong_compare", "moving_compare"])
+def test_historical_roadmap_publication_proof(world, durable_state, history):
+    """An earlier exact squash stays delivered only in the observed release lineage."""
+    from project_orchestrator.iron_god_roadmap_publication_evidence import RoadmapReleaseObserver
+
+    args, remote, _ = world
+    repo, state = args["clone"], args["state"]
+    released = args["released_head"]
+    tree = git(repo, "rev-parse", released + "^{tree}")
+    base = git(repo, "rev-parse", released + "^")
+    descendant = git(repo, "commit-tree", tree, "-p", released, "-m", "later release")
+    unrelated = git(repo, "commit-tree", tree, "-p", base, "-m", "unrelated squash")
+    if durable_state == "RELEASE_SYNCED":
+        state.transition_publication(milestone_id=IDENT, expected_state="MERGED", next_state="RELEASE_SYNCED")
+    if history == "missing_ref":
+        git(repo, "update-ref", "-d", f"refs/iron-god/milestone/{IDENT}")
+    if history == "wrong_tree":
+        remote["tree"] = "f" * 40
+    remote["tip"] = {
+        "tip": released, "unrelated": unrelated, "missing": "a" * 40,
+    }.get(history, descendant)
+    args["released_head"] = released if history == "stale_head" else remote["tip"]
+    original_api = args["observer"]._api
+    reads = 0
+    comparisons = 0
+
+    def api(argv):
+        nonlocal reads, comparisons
+        if argv[-1] == f"repos/{REPO}/compare/{released}...{descendant}":
+            comparisons += 1
+            bad = history == "wrong_compare" or (history == "moving_compare" and comparisons > 1)
+            return {"status": "diverged" if bad else "ahead", "ahead_by": 1,
+                    "behind_by": 1 if bad else 0, "base_commit": {"sha": released},
+                    "merge_base_commit": {"sha": base if bad else released}}
+        if argv[-1].endswith("/git/ref/heads/main"):
+            reads += 1
+            if history == "moving_tip" and reads > 1:
+                remote["tip"] = unrelated
+        return original_api(argv)
+
+    args["observer"] = RoadmapReleaseObserver(api)
+    before = state.snapshot()
+    expected = frozenset({IDENT}) if history in {"tip", "descendant"} else frozenset()
+    assert confirmed_roadmap_publications(**args) == expected
+    assert state.snapshot() == before
+
+
+def test_release_sync_observer_still_rejects_historical_tip(world):
+    """Historical recognition must not loosen the current-tip queue-rebase contract."""
+    from project_orchestrator.iron_god_post_merge_sync import PostMergeSyncError
+
+    args, remote, _ = world
+    repo = args["clone"]
+    released = args["released_head"]
+    tree = git(repo, "rev-parse", released + "^{tree}")
+    remote["tip"] = git(repo, "commit-tree", tree, "-p", released, "-m", "later release")
+    with pytest.raises(PostMergeSyncError, match="REMOTE_DEFAULT_BRANCH_MOVED"):
+        args["observer"].observe(repo, args["state"].publication_job(IDENT), 12, ())
