@@ -440,6 +440,25 @@ both equal `3fc33f6fbef60ba812552eef34dbe0fc77f5012c`; the squash
 parent is the actual previous main. Q1.1 remains incomplete and no
 numbered milestone is newly qualified.
 
+## Q1.1e ? final discovery/release recheck (candidate)
+
+The no-PR-hint path formerly verified release identity, then made a
+second paginated discovery read before projecting completion. A remote
+tip change during that final lookup was missed. Two hermetic regressions
+reproduce the stale projection for MERGED and RELEASE_SYNCED jobs.
+The candidate repeats the existing exact release observer after the final
+discovery, before the durable job/intent reread. The read-only contract
+and local-first continuation are unchanged. This does not supply an
+atomic remote snapshot or the missing production caller binding.
+No additional numbered milestone is ticked.
+
+## Q1.1c and Q4a post-merge exact-head qualification (2026-12-15)
+
+- Q1.1c PR #1073 exact head `8fadc3499955ef393d97cc5dba2eda5f0415cb2f`: aggregate CI `49544131845` passed 13:04:03 UTC; external squash `212486964f96e05c5f9b74026d98fcf2373d15df` at 13:04:10 UTC, tree `319717fb76f8a07e78b1e3c869b9a901291c69e9` matches the tested 473-pass/1 strict-xfail integration. Exact-head full-preflight `49544448300` passed 13:27:50 UTC, **after** merge. Q1-TRACE-001 remains open.
+- Q4a PR #1071 exact head `fd5196858752e2fce978b0f76f620cb41573f053`: aggregate CI `49535440237` passed 12:14:12 UTC; external squash `f312d0e697f9a4fa9644c226072f91c4ded3f4fd` at 12:14:19 UTC, tree `b6afbd07bf8a7ed5d520f0bb533710a6d28d26b5`. Full-preflight `49535437455` attempt 1 timed out; attempt 2 passed 13:27:22 UTC on the same head, **after** merge, without changing the timeout or test gates. Q4 legacy binding remains open.
+
+Both historical heads now have exact-head qualification; neither merge satisfied the preflight-before-merge rule at the time. No numbered milestone or major demonstration is newly completed.
+
 ## Safe operating facts
 
 - Main implementation worktree:
