@@ -200,7 +200,7 @@ def _failing_verifier(task: dict, *, lease_heartbeat=None) -> dict:
     raise RuntimeError("EXACT_HEAD_NATIVE_PREFLIGHT_UNVERIFIED:" + task["id"])
 
 
-@pytest.mark.parametrize(("cycles", "stop"), [(2, None), (3, None), (3, "owner"), (3, "verification")])
+@pytest.mark.parametrize(("cycles", "stop"), [(2, None), (3, None), (3, "owner"), (3, "verification"), pytest.param(3, "storage", id="storage-after-two")])
 def test_consecutive_slices_complete_automatically_without_manual_continuation(
     env, monkeypatch, cycles, stop
 ):
@@ -259,6 +259,17 @@ def test_consecutive_slices_complete_automatically_without_manual_continuation(
             revoke_owner_authority(env["flow"])
         elif number == 3 and stop == "verification":
             monkeypatch.setattr(worker_module, "verify_and_commit", _failing_verifier)
+        elif number == 3 and stop == "storage":
+            from project_orchestrator import iron_god_orchestration_caller as caller
+            from project_orchestrator.iron_god_allocation_gate import decide_allocation
+            from project_orchestrator.local_storage_pressure import DiskUsageProbe
+
+            def low_storage(path):
+                return decide_allocation(path, probe=lambda _: DiskUsageProbe(
+                    total=100 * 1024**3, used=76 * 1024**3, free=24 * 1024**3,
+                ))
+
+            monkeypatch.setattr(caller, "decide_allocation", low_storage)
 
     def worker_executor(claim, task, state, refs):
         return worker_module.execute_reserved_dispatch_claim(
@@ -300,6 +311,10 @@ def test_consecutive_slices_complete_automatically_without_manual_continuation(
         with pytest.raises(OrchestrationBlockedError) as exc:
             run_continuous_development_cycle(**kwargs)
         outcomes = exc.value.outcomes
+        if stop == "storage":
+            assert "allocation gate" in str(exc.value)
+            assert not (env["tmp_path"] / "wt-slice3").exists()
+            assert not _git(env["repo"], "branch", "--list", "iron-god/proof-slice-3")
 
     completed = 2 if stop else cycles
     assert len(accepted_heads) == completed
