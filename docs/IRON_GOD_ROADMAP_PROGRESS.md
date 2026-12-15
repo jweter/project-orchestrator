@@ -14,6 +14,30 @@ roadmap.
   intentionally disabled for cleanup and controlled transition.
 - Major milestones 1/2/3: **NOT DEMONSTRATED**.
 
+## Queue qualification receipts (2026-12-15)
+
+The following merged engineering slices have independently checked, exact-head
+successful aggregate CI and full-preflight runs, both completed before their
+recorded merges. These qualify the specific slices, not the entire queue items.
+
+| Slice / PR | Exact PR head | CI | Full preflight | Merge commit |
+|---|---|---:|---:|---|
+| Q1.1e #1074 | d428b08e80519a187f41c86cd41eed466eb01a9c | 49551384376 | 49551381954 | c5c6e7ce0ceffad663764595c9c6c3259870144d |
+| Q5a #1075 | 74659ec866add367e87802bfabee38aa7cb1ce01 | 49535131558 | 49535132553 | 58b156cbe401fcd4da12b627e50fb2d2a13bb1f1 |
+| Q4 crosswalk #1078 | 61662f709e2d13698d2e8724ced0e05de990f2c5 | 49541376130 | 49541371450 | 80f80afdcc017ceca817683c36b7bf6e55b9d7f5 |
+
+Q1.1 still requires production composition and the strict trace closure;
+Q5 still requires alternate-work integration; Q4 still requires exact
+legacy identity binding and measured child qualification. The Q4 crosswalk
+is evidence only. No numbered milestone changes or live readiness claims.
+
+At this observation, Q1.1f #1077 (head 5ecc3ec68382bf665ef610ac10808325cd1ebc36)
+has CI 49570868891 success but no exact-head full-preflight located.
+Q1.1g #1079 (head 25282fed3484b5fed990d7d2eea09618c24f5fd2)
+has CI 49608228534 success; full-preflight 49610692077 was in progress
+at its 18:15:05 UTC merge and remains unqualified at this observation.
+Historical owner-gated IG-002/061/065/066 remain unticked.
+
 ## Phase 0 — Authority and safety specification
 
 | ID | Status | PR | CI | Full preflight |
