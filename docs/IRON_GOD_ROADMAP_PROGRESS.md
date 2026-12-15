@@ -35,7 +35,7 @@ At this observation, Q1.1f #1077 (head 5ecc3ec68382bf665ef610ac10808325cd1ebc36)
 has CI 49570868891 success but no exact-head full-preflight located.
 Q1.1g #1079 (head 25282fed3484b5fed990d7d2eea09618c24f5fd2)
 has CI 49608228534 success; full-preflight 49610692077 was in progress
-at its 18:15:05 UTC merge and remains unqualified at this observation.
+at its 18:15:05 UTC merge. The run subsequently failed (2400.047s test timeout, no failed test nodes); this head remains unqualified.
 Historical owner-gated IG-002/061/065/066 remain unticked.
 
 ## Phase 0 — Authority and safety specification
@@ -653,3 +653,27 @@ dispatch or owner controls are made by this evidence-only slice.
 CI 49541376130 module timings report 360.61 seconds across 85 product-slot cases. The slot fixture rebuilt three seed/bare repositories per case; the product-lane fixture already uses private physical copies of immutable module-scoped seeds. Reuse that isolation pattern for slots, preserving all existing cases and real Git operations; add an independent remote/branch/config regression. On the four sampled cases, baseline setup 2.73–2.82 seconds each versus 0.72–0.85 seconds each after template creation (observational, overlapping local workloads). Baseline 4 passed in 23.56 seconds; candidate 5 passed including new regression in 19.84 seconds. Full module and exact-head CI/preflight qualification pending. No timeout, gate, or numbered milestone changed; not a proof that this alone resolves remote preflight timeouts.
 
 Prior exact candidate 4fb839262ae798120ceb72a1a65b8c0fb600c550 passed aggregate CI 49552504911 and full preflight 49552497112. Fresh qualification required for the integration head. No numbered milestone newly qualified.
+
+## Preflight fixture improvement qualification and Q6a metadata (2026-12-15)
+
+PR #1083 exact head fcf2023107337376d636a871e4b74da21b163205:
+aggregate CI 49610016021 and full preflight 49610114219 passed before
+squash 000ce8ee4edd0fae929b507a545a0dfb81f68c97 at 18:39:43 UTC.
+Current-main integration tests: 87 passed; merged tree
+3cff423dab4c4a6be80c557a38c9a27273674305 matches the tested tree.
+No test coverage or timeout was removed.
+
+Q1.1 is blocked on production authoritative-store composition (the
+supervisor's commissioning_products caller does not bind the existing
+durable store); #1081 is published and qualifying. Q4b and Q5b remain
+open, qualifying in #1082 and #1080 respectively. Q6a can proceed
+independently without changing those paths.
+
+Q6a adds advisory work_type tags to the 29 proposed static backlog
+items, based on their existing objectives. All other fields and all
+non-proposed entries remain unchanged; no approval or scheduling
+behavior changes. Existing recovery proofs bind full admitted items,
+so this slice deliberately avoids retagging previously approved,
+done, or retired records. Untagged old items remain valid. Dynamic
+item tagging and fair repository/type rotation are still unfinished.
+This is candidate evidence, not a numbered milestone tick.
