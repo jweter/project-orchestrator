@@ -162,8 +162,9 @@ class DurablePublicationRefillGap(AssertionError):
         strict=True, raises=DurablePublicationRefillGap,
         reason="Q1-TRACE-001: production caller does not bind durable store")),
     "verified", "wrong_tree", "wrong_head", "unadmitted", "missing_authorization",
+    "caller_verified", "caller_wrong_head",
 ])
-def test_durable_publication_reaches_roadmap_refill(tmp_path: Path, binding: str) -> None:
+def test_durable_publication_reaches_roadmap_refill(tmp_path: Path, binding: str, monkeypatch) -> None:
     """Probe the durable publication-to-legacy-refill boundary, not a fake done set."""
     import json
 
@@ -257,7 +258,7 @@ def test_durable_publication_reaches_roadmap_refill(tmp_path: Path, binding: str
                     "commit": {"tree": {"sha": "f" * 40 if binding == "wrong_tree" else tree}}}
         if endpoint == root + "/git/ref/heads/main":
             return {"ref": "refs/heads/main", "object": {"type": "commit",
-                    "sha": base if binding == "wrong_head" else released}}
+                    "sha": base if binding in {"wrong_head", "caller_wrong_head"} else released}}
         raise AssertionError(endpoint)
 
     before = store.snapshot()
@@ -273,6 +274,44 @@ def test_durable_publication_reaches_roadmap_refill(tmp_path: Path, binding: str
         del saved["items"][0]["authorization"]["capability"]
         refill.store_path(lane).write_text(json.dumps(saved), encoding="utf-8")
         item = saved["items"][0]
+    if binding.startswith("caller_"):
+        from types import SimpleNamespace
+        from project_orchestrator import iron_god_product_lane as pl
+
+        fixture_lane = SimpleNamespace(root=lane, state_root=tmp_path / "flow-state")
+        for name in ("clean_finished_worktrees", "harvest_existing_planning_jobs",
+                     "hand_to_capable_builder", "build_native_requests", "build_godot_requests",
+                     "admit_capable_requests"):
+            monkeypatch.setattr(pl, name, lambda *args, **kwargs: None)
+        monkeypatch.setattr(pl.working_memory, "record", lambda *args, **kwargs: None)
+        monkeypatch.setattr(refill, "due", lambda *args, **kwargs: True)
+        # A later admitted repair is the same roadmap slice, not another
+        # independent task or a second publication grant.
+        import copy
+        saved = refill.load_store(lane)
+        repair = copy.deepcopy(item)
+        repair["id"] += "-r2"
+        saved["items"].append(repair)
+        refill.store_path(lane).write_text(json.dumps(saved), encoding="utf-8")
+        original_items = refill.admitted_items(lane)
+        assert len(original_items) == 2
+        assert refill.publication_replay_holds(lane, original_items, kw["publication_state"]) == {
+            ident, repair["id"]}
+        legacy = backlog.load_state(lane)
+        assert backlog.next_item(original_items, legacy, REPOSITORY, max_level=2) == item
+        projected = pl.refill_from_roadmaps(
+            fixture_lane, [REPOSITORY], set(), [], legacy, 2,
+            lambda *_: (clone, released), lambda *_: [], **kw)
+        assert calls
+        assert backlog.next_item(projected, legacy, REPOSITORY, max_level=2) is None
+        expected = refill.item_id(REPOSITORY, "cap-cache", "s2")
+        assert (lane / refill.REQUESTS / (expected + ".json")).exists() == (binding == "caller_verified")
+        assert [x["id"] for x in projected if x["status"] == "done"] == (
+            [ident] if binding == "caller_verified" else [])
+        assert refill.admitted_items(lane) == original_items
+        assert backlog.load_state(lane) == legacy
+        assert store.snapshot() == before
+        return
     result = run_refill(tmp_path, REPOSITORY, clone, released,
                         items=[] if binding == "unadmitted" else [item],
                         state=backlog.load_state(lane), **kw)

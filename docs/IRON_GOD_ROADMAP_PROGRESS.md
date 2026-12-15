@@ -440,6 +440,63 @@ both equal `3fc33f6fbef60ba812552eef34dbe0fc77f5012c`; the squash
 parent is the actual previous main. Q1.1 remains incomplete and no
 numbered milestone is newly qualified.
 
+## Q1.1e ? final discovery/release recheck (candidate)
+
+The no-PR-hint path formerly verified release identity, then made a
+second paginated discovery read before projecting completion. A remote
+tip change during that final lookup was missed. Two hermetic regressions
+reproduce the stale projection for MERGED and RELEASE_SYNCED jobs.
+The candidate repeats the existing exact release observer after the final
+discovery, before the durable job/intent reread. The read-only contract
+and local-first continuation are unchanged. This does not supply an
+atomic remote snapshot or the missing production caller binding.
+No additional numbered milestone is ticked.
+
+## Q1.1a retrospective qualification
+
+PR #1067 squash-merged as `ab77c63772cbf55071a5e627b6c69c5a691d0955`.
+Exact head `c34e096463061084b80d300ee1c5dffa8391838e` passed
+aggregate test 49453997693 and full preflight 49454715275. The
+preflight completed after the merge; this is retrospective test
+qualification, not merge-order compliance. The caller binding and
+Q1-TRACE-001 remain open. No numbered milestone is newly qualified.
+
+## Q1.1f ? canonical repair identity (candidate)
+
+Admission and completion formerly disagreed on multi-step numbered
+repairs: the canonical revision parser accepted them, while completion
+matched only one suffix. Use the existing canonical revision parser
+for delivered repair IDs and numeric ordering. Three positive
+regressions failed before the fix; four malformed repair identities
+remain excluded. This recognizes already authenticated delivery, not
+new admission, authority or a production caller binding. No numbered
+milestone is newly qualified.
+
+## Q1.1g ? explicit legacy caller binding (candidate)
+
+The existing refill_from_roadmaps selection now accepts an explicit
+durable store and release observer. A runtime-admitted canonical slice
+with an acceptance intent, including its numeric repairs, is held
+from legacy redispatch even if an old backlog row remains approved.
+Unavailable intent reads are negative holds, not proof of delivery.
+The exact authenticated delivery can project a matching admitted item
+as done in a transient selection view, without writing fake MERGED
+rows. Unverified held items do not count as done; same-slice replay
+requests are suppressed before draft/routing output. Tests use the
+actual refill caller with disposable Git and SQLite and fake remote
+edges. This covers direct admitted roadmap revisions, not every
+decomposed child path, late dispatch races, or installed supervisor
+composition. The runtime must supply its existing store; no database
+location, live transition, or new execution authority is inferred.
+Q1-TRACE-001 remains strict on the unbound path.
+
+## Q1.1c and Q4a post-merge exact-head qualification (2026-12-15)
+
+- Q1.1c PR #1073 exact head `8fadc3499955ef393d97cc5dba2eda5f0415cb2f`: aggregate CI `49544131845` passed 13:04:03 UTC; external squash `212486964f96e05c5f9b74026d98fcf2373d15df` at 13:04:10 UTC, tree `319717fb76f8a07e78b1e3c869b9a901291c69e9` matches the tested 473-pass/1 strict-xfail integration. Exact-head full-preflight `49544448300` passed 13:27:50 UTC, **after** merge. Q1-TRACE-001 remains open.
+- Q4a PR #1071 exact head `fd5196858752e2fce978b0f76f620cb41573f053`: aggregate CI `49535440237` passed 12:14:12 UTC; external squash `f312d0e697f9a4fa9644c226072f91c4ded3f4fd` at 12:14:19 UTC, tree `b6afbd07bf8a7ed5d520f0bb533710a6d28d26b5`. Full-preflight `49535437455` attempt 1 timed out; attempt 2 passed 13:27:22 UTC on the same head, **after** merge, without changing the timeout or test gates. Q4 legacy binding remains open.
+
+Both historical heads now have exact-head qualification; neither merge satisfied the preflight-before-merge rule at the time. No numbered milestone or major demonstration is newly completed.
+
 ## Safe operating facts
 
 - Main implementation worktree:
@@ -567,6 +624,11 @@ in-flight or spent work, partial acceptance, and replay without duplicate
 children. No changes to product graphs, legacy backlog, runtime state,
 dispatch or owner controls are made by this evidence-only slice.
 
+## Preflight throughput — slot fixture reuse (candidate)
+
+CI 49541376130 module timings report 360.61 seconds across 85 product-slot cases. The slot fixture rebuilt three seed/bare repositories per case; the product-lane fixture already uses private physical copies of immutable module-scoped seeds. Reuse that isolation pattern for slots, preserving all existing cases and real Git operations; add an independent remote/branch/config regression. On the four sampled cases, baseline setup 2.73–2.82 seconds each versus 0.72–0.85 seconds each after template creation (observational, overlapping local workloads). Baseline 4 passed in 23.56 seconds; candidate 5 passed including new regression in 19.84 seconds. Full module and exact-head CI/preflight qualification pending. No timeout, gate, or numbered milestone changed; not a proof that this alone resolves remote preflight timeouts.
+
+Prior exact candidate 4fb839262ae798120ceb72a1a65b8c0fb600c550 passed aggregate CI 49552504911 and full preflight 49552497112. Fresh qualification required for the integration head. No numbered milestone newly qualified.
 
 ## Q5b - recovery identity boundary (candidate)
 
@@ -586,3 +648,7 @@ PR #1075 exact head 74659ec866add367e87802bfabee38aa7cb1ce01 had aggregate test 
 ## Q4 crosswalk exact-head receipt (2026-12-15)
 
 PR #1078 head 61662f709e2d13698d2e8724ced0e05de990f2c5 passed aggregate CI 49541376130 and full-preflight 49541371450 before pinned squash 80f80afdcc017ceca817683c36b7bf6e55b9d7f5 at 13:11:42 UTC. Merged tree c0394abcaad8cfa334fd8a532a03258868f3e474 matches the tested integration; ledger regression passed. Evidence-only crosswalk, not Q4 closure or a new numbered milestone.
+
+## Preflight throughput exact-head qualification (2026-12-15)
+
+PR #1083 head fcf2023107337376d636a871e4b74da21b163205 passed CI 49610016021 and full-preflight 49610114219 before pinned squash 000ce8ee4edd0fae929b507a545a0dfb81f68c97 at 18:39:43 UTC. Current-main integration 966c08bffb473355d537491d57dc3cdad4cc608a passed 87 tests; merged tree 3cff423dab4c4a6be80c557a38c9a27273674305 matches tested tree. Q5b must qualify on a fresh head incorporating the fixture improvement; its prior timeout is not waived. No numbered milestone added.

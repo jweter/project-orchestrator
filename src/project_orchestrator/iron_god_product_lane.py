@@ -42,7 +42,11 @@ import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:
+    from .iron_god_roadmap_publication_evidence import RoadmapReleaseObserver
+    from .local_first_state import LocalFirstState
 
 from . import iron_god_main_presence as main_presence
 from . import iron_god_backlog as backlog
@@ -3882,13 +3886,29 @@ def refill_from_roadmaps(lane: ProductLane, repos: list[str], busy: set[str], st
                          owned_paths: Callable[[str], list[str]],
                          capable: dict[str, Any] | None = None, record_progress: bool = False,
                          release: tuple[Path, str] | None = None, draft_locally: bool = False,
-                         lease_pool: Any = None, godot_checkpoint_workflows: dict[str, str] | None = None) -> list[dict[str, Any]]:
+                         lease_pool: Any = None, godot_checkpoint_workflows: dict[str, str] | None = None,
+                         publication_state: LocalFirstState | None = None,
+                         publication_observer: RoadmapReleaseObserver | None = None) -> list[dict[str, Any]]:
     """Backlog plus runtime-admitted roadmap items; a repository with no dispatchable item gets one planning pass.
 
     Owner delegation 2026-11-01 (issue #594): the owner-approved roadmap authorizes development, so an
     exhausted backlog is refilled from it instead of idling. A failure here never stops the rotation.
     """
     approved = [*static, *roadmap_refill.admitted_items(lane.root, static)]
+    confirmed: dict[str, dict[str, Any]] = {}
+
+    def selectable() -> list[dict[str, Any]]:
+        # The original admission/backlog stays intact. Only the per-pass
+        # selection view can reflect independently observed completion.
+        held = roadmap_refill.publication_replay_holds(lane.root, approved, publication_state)
+        return [{**item, "status": "done"} if item["id"] in confirmed else item
+                for item in approved
+                if (item["id"] in confirmed and item == confirmed[item["id"]] and item["id"] in held)
+                or (item["id"] not in confirmed and item["id"] not in held)]
+
+    binding = {} if publication_state is None else {
+        "publication_state": publication_state, "publication_observer": publication_observer,
+    }
     capable = {**(capable or {"enabled": False, "daily_limit": capable_builder.DEFAULT_DAILY_LIMIT}),
                "release": release, "lease_pool": lease_pool}  # what an in-engine capable build is bound to
     clean_finished_worktrees(lane)
@@ -3898,7 +3918,7 @@ def refill_from_roadmaps(lane: ProductLane, repos: list[str], busy: set[str], st
     capable_queue: list[dict[str, Any]] = []
     for name in repos:
         dispatchable, _conflicts = microtask_progress.filter_replay_conflicted_items(
-            lane.root, approved, state,
+            lane.root, selectable(), state,
         )
         if name in busy or backlog.next_item(dispatchable, state, name, max_level=level) is not None:
             continue
@@ -3909,7 +3929,11 @@ def refill_from_roadmaps(lane: ProductLane, repos: list[str], busy: set[str], st
             report = roadmap_refill.refill_repository(
                 lane.root, lane.state_root, name, clone, head, items=approved, state=state,
                 reserved={path.replace("\\", "/") for path in owned_paths(name)}, max_level=level,
-                unsupported=repository_unsupported)
+                unsupported=repository_unsupported, **binding)
+            if publication_state is not None:
+                confirmed.update({item["id"]: copy.deepcopy(item) for item in approved
+                                  if item["repository"] == name
+                                  and item["id"] in report.get("durable_publication_done", [])})
         except Exception as exc:  # planning is best-effort; dispatch of other work continues
             working_memory.record(lane.state_root, name, "ROADMAP_REFILL_FAILED", outcome="SKIPPED",
                                   blocker=f"{type(exc).__name__}: {str(exc)[:200]}")
@@ -3953,14 +3977,14 @@ def refill_from_roadmaps(lane: ProductLane, repos: list[str], busy: set[str], st
     # Planning is the lowest-priority use of the one local model: it starts only when no repository has an admitted item
     # waiting for a worker and every repository's ready drafting has had its turn.
     dispatchable, _conflicts = microtask_progress.filter_replay_conflicted_items(
-        lane.root, approved, state,
+        lane.root, selectable(), state,
     )
     work_waiting = any(backlog.next_item(dispatchable, state, repo, max_level=level) is not None for repo in repos) or (
         task_decomposer.local_work_waiting(lane.root, [r for _n, rep, _c, _h in planning_later
                                                        for r in rep.get('local_requests', [])]))
     for name, report, clone, head in [] if work_waiting else planning_later:
         decompose_with_local_builder(lane, name, report, clone, head, release, lease_pool)
-    return approved
+    return selectable()
 
 
 def dispatch(lane: ProductLane, release_repo: Path, ledger: dict[str, Any], repo: str, *, release_sha: str,

@@ -199,7 +199,7 @@ def test_no_pr_hint_can_be_resolved_from_exact_closed_publication(world, durable
     args.update(observer=RoadmapReleaseObserver(api), pr_numbers=None)
     assert confirmed_roadmap_publications(**args) == frozenset({IDENT})
     assert any("state=closed" in call for call in calls)
-    assert calls.count(f"repos/{REPO}/pulls/12") == 2
+    assert calls.count(f"repos/{REPO}/pulls/12") == 4
 
 
 @pytest.mark.parametrize("defect", [
@@ -319,3 +319,37 @@ def test_release_sync_observer_still_rejects_historical_tip(world):
     remote["tip"] = git(repo, "commit-tree", tree, "-p", released, "-m", "later release")
     with pytest.raises(PostMergeSyncError, match="REMOTE_DEFAULT_BRANCH_MOVED"):
         args["observer"].observe(repo, args["state"].publication_job(IDENT), 12, ())
+
+
+@pytest.mark.parametrize("durable_state", ["MERGED", "RELEASE_SYNCED"])
+def test_final_discovery_cannot_hide_moving_release_tip(world, durable_state):
+    from project_orchestrator.iron_god_roadmap_publication_evidence import RoadmapReleaseObserver
+
+    args, remote, _ = world
+    if durable_state == "RELEASE_SYNCED":
+        args["state"].transition_publication(
+            milestone_id=IDENT, expected_state="MERGED", next_state="RELEASE_SYNCED")
+    exact = {
+        "number": 12, "state": "closed", "draft": False,
+        "merged_at": "2026-12-14T00:00:00Z",
+        "head": {"repo": {"id": 42}, "ref": f"iron-god/publication/{IDENT}",
+                 "sha": remote["head"]},
+        "base": {"repo": {"id": 42}, "ref": "main"},
+    }
+    original_api = args["observer"]._api
+    listings = 0
+
+    def api(argv):
+        nonlocal listings
+        if argv[:5] == ["api", "--method", "GET", "--paginate", "--slurp"]:
+            listings += 1
+            if listings == 2:
+                remote["tip"] = "f" * 40
+            return [[exact]]
+        return original_api(argv)
+
+    args.update(observer=RoadmapReleaseObserver(api), pr_numbers=None)
+    before = args["state"].snapshot()
+    assert not confirmed_roadmap_publications(**args)
+    assert listings == 2
+    assert args["state"].snapshot() == before
