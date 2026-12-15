@@ -521,6 +521,41 @@ Q1-TRACE-001 remains strict on the unbound path.
 
 Both historical heads now have exact-head qualification; neither merge satisfied the preflight-before-merge rule at the time. No numbered milestone or major demonstration is newly completed.
 
+## Q7b - remaining numbered inventory (2026-12-15, candidate)
+
+Read-only assessment at main 3b02c716fe2603cb07b2b0977ce32a8506cb685c.
+The numbered ledger has four unticked rows; these are already merged
+engineering changes awaiting historical qualification, not four unbuilt
+implementation tasks. The exact historical head run listings contained
+successful CI only; no exact-head full preflight was found. Historical
+ref creation/dispatch is reserved for the owner (Q0/Q7). No ref or
+dispatch was created for these historical heads.
+
+| Remaining IG | Existing PR / exact head | CI | Specific slicing blocker |
+|---|---|---|---|
+| IG-002 | #1018 / c518b760028606002ebc2fe12346c97af546c3a8 | 49356047193 | Owner-gated historical preflight absent; separate IG-002 contract evidence required despite shared PR with IG-066. |
+| IG-061 | #1011 / ab0e9a43d38893f75bce38a44d2f9f71f1333af6 | 49317230093 | Roadmap parser/inventory change already merged; historical preflight absent and owner-gated. |
+| IG-065 | #1016 / 4f0bdceca0db7348e49cf8260c6292545727bed8 | 49350261514 | Dependency-evidence quarantine change already merged; historical preflight absent and owner-gated. |
+| IG-066 | #1018 / c518b760028606002ebc2fe12346c97af546c3a8 | 49356047193 | SliceSpec baseline/evidence/scope change already merged; historical preflight absent and owner-gated. |
+
+Q7a #1088 supplies explicit baseline validation but is still a candidate.
+The existing engine capability graph contains two slices; the Q7a real-main
+validation reported missing capability_level for both and an unsatisfied
+cutover dependency for Fix-It. Production activation is owner-only; no
+measured capability level or execution grant may be invented. The four
+historical items above remain unqualified, with no numbered count change.
+This inventory covers all currently unticked numbered rows, not all
+remaining queue/Phase 9-10/major demonstration exit gates. Q7 remains open.
+
+### Protected recovery follow-up qualification (2026-12-15)
+
+PR #1086 exact head 166f16df6ca52b22c1ee191417f457951dff0268:
+CI 49625319832 and full preflight 49625309602 succeeded before squash
+3b02c716fe2603cb07b2b0977ce32a8506cb685c at 19:51:42 UTC.
+Current-main compatibility a2606d7c: 65 passed; merged tree
+0ecface8db864f889edb1e88ffef23aedc9e7012 matched the tested tree.
+Seven additional protected-recovery regression cases; no numbered tick.
+
 ## Safe operating facts
 
 - Main implementation worktree:
