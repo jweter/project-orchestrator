@@ -975,6 +975,13 @@ def _child_request(
     }
 
 
+def _child_level_qualified(plan: dict[str, Any], sub: dict[str, Any]) -> bool:
+    """Replay must preserve the explicit planning ceiling; legacy plans stay readable."""
+    levels = _qualified_levels(plan)
+    level = drafter.DIRECTED_LEVEL if sub.get("kind") == "edit" else 1
+    return levels is None or level in levels
+
+
 def child_requests(
     lane_root: Path,
     repository: str,
@@ -1003,6 +1010,7 @@ def child_requests(
             base, status, ident = status_of[sub["key"]]
             if (
                 status in {"DONE", "PENDING", "EXHAUSTED", "ENVIRONMENT_EXHAUSTED", "ENGINEERING_RECOVERY_REQUIRED"}
+                or not _child_level_qualified(plan, sub)
                 or drafting_exhausted(lane_root, ident, directed=sub.get("kind") == "edit")
                 or any(status_of[d][1] != "DONE" for d in sub["depends_on"])
             ):
@@ -1075,6 +1083,8 @@ def ready_sibling_dag(
                 reason = "ADMITTED_PENDING"
             elif status in {"EXHAUSTED", "ENVIRONMENT_EXHAUSTED", "ENGINEERING_RECOVERY_REQUIRED"}:
                 reason = status
+            elif not _child_level_qualified(plan, sub):
+                reason = "CHILD_LEVEL_NOT_QUALIFIED"
             elif drafting_exhausted(lane_root, ident, directed=sub.get("kind") == "edit"):
                 reason = "DRAFTING_EXHAUSTED"
             elif unmet:

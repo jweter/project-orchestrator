@@ -654,6 +654,16 @@ CI 49541376130 module timings report 360.61 seconds across 85 product-slot cases
 
 Prior exact candidate 4fb839262ae798120ceb72a1a65b8c0fb600c550 passed aggregate CI 49552504911 and full preflight 49552497112. Fresh qualification required for the integration head. No numbered milestone newly qualified.
 
+## Q4b - persisted decomposition qualification (candidate)
+
+Replayed child requests and the sibling DAG now enforce the stored explicit
+qualified-local-level ceiling. Six regression cases reproduced unauthorized
+child request generation from a narrowed or malformed ceiling; all six pass
+after the fix. The projection exposes CHILD_LEVEL_NOT_QUALIFIED without
+mutating the plan or claiming completion. Legacy plans without the field
+retain their prior behavior; current runtime routing remains independent.
+Exact-head CI, preflight and importer evidence pending.
+
 ## Preflight fixture improvement qualification and Q6a metadata (2026-12-15)
 
 PR #1083 exact head fcf2023107337376d636a871e4b74da21b163205:
@@ -665,8 +675,7 @@ No test coverage or timeout was removed.
 
 Q1.1 is blocked on production authoritative-store composition (the
 supervisor's commissioning_products caller does not bind the existing
-durable store); #1081 is published and qualifying. Q4b and Q5b remain
-open, qualifying in #1082 and #1080 respectively. Q6a can proceed
+durable store); #1081 is published and qualifying. Q4b #1082 is merged and qualified (Q4 remains partial); Q5b #1080 has passed exact-head CI/preflight but needs conflict resolution against current main. Q6a can proceed
 independently without changing those paths.
 
 Q6a adds advisory work_type tags to the 29 proposed static backlog
@@ -677,3 +686,12 @@ so this slice deliberately avoids retagging previously approved,
 done, or retired records. Untagged old items remain valid. Dynamic
 item tagging and fair repository/type rotation are still unfinished.
 This is candidate evidence, not a numbered milestone tick.
+
+## Q4b exact-head qualification (2026-12-15)
+
+PR #1082 head a58e2c314717f5ab21b8a34544228a5b12566d11 passed CI
+49620971139 and full preflight 49621053028 before pinned squash
+146aaf352690a043d0a3f57590887a2a2a0ebb67 at 19:30:37 UTC.
+Current-main compatibility: 359 passed, 1 strict xfail on e9a1570b;
+merged tree fa8dc73dba6366ddf54fda2b536b474112a58d03 matched.
+Q4 remains partial; no numbered milestone increment.
