@@ -430,3 +430,17 @@ GitHub responses and does not authorize a live merge, run or migration.
 No extra numbered milestone is ticked. Q1.1 and Q4 remain ahead of Q8
 for implementation and merge order; this independent test avoids
 invalidating their in-progress importer runs.
+
+## Q1.1d and Q8a merged-head evidence (2026-12-15)
+
+Q1.1d (#1069) merged as `2794fdb227ceb450faa764d735ac8fcfd0ab7120`.
+Exact head `2359fcbbdaed94c854622d79d153815448524ab1` passed aggregate
+`test` 49461254808 and `full-preflight` 49461244995. This qualifies the
+historical-release observer only, not the complete Q1.1 production binding.
+
+Q8a (#1070) merged as `483b7d80fbd55e8cd1e8581a5073c2e5110d42f9`.
+Exact head `dc0b284347aef1ab3a30b256e6a6b5c0a5c1b476` passed aggregate
+`test` 49519380656. No exact-head full-preflight run was found in the
+workflow_dispatch, push or pull_request run listings. Full qualification
+is not established; historical dispatch is deferred for owner decision.
+Neither receipt adds a numbered milestone. Q8 remains unfinished.
