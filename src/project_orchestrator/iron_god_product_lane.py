@@ -3007,6 +3007,12 @@ def disjoint_milestone_candidates(
     def normalize(path: str) -> str:
         return path.replace(chr(92), "/").casefold().rstrip("/")
 
+    # Only an explicit, typed inventory can establish that no paths are held.
+    # Do not interpret unknown inventories as empty or iterate text as paths.
+    if not isinstance(reserved_paths, (set, frozenset)) or any(
+        not isinstance(path, str) for path in reserved_paths
+    ):
+        return []
     held = {normalize(path) for path in reserved_paths}
     selected = []
     repository = candidates[0][0] if candidates else None
