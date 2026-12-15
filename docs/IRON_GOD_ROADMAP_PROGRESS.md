@@ -360,6 +360,17 @@ release observation. No legacy caller binding or historical-release proof
 yet. Exact-head CI/preflight and independent review pending; no additional
 numbered milestone is ticked.
 
+## Q1.1d ? historical release evidence (candidate)
+
+The roadmap-specific observer recognizes an exact previously delivered
+squash in the current authenticated release lineage, including a durable
+RELEASE_SYNCED job. It checks the original protected accepted commit,
+same-repository PR and exact squash parent/tree, local Git ancestry,
+authenticated remote comparison and stable repeated observations.
+The queue synchronization observer retains its exact-current-tip MERGED
+contract. Historical delivery is not proof that subsequent changes retain
+the feature. No extra numbered qualification; CI and preflight pending.
+
 ## Safe operating facts
 
 - Main implementation worktree:
