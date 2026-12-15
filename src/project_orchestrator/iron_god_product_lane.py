@@ -2189,6 +2189,8 @@ def advance_product_lane(
     memory_pressure: Callable[[], bool] | None = None,
     liveness: Callable[[dict], str] = worker_liveness,
     draining: bool = False,
+    publication_state: LocalFirstState | None = None,
+    publication_observer: RoadmapReleaseObserver | None = None,
 ) -> dict[str, Any]:
     """Advance the product rotation by one fail-closed step.
 
@@ -2556,6 +2558,11 @@ def advance_product_lane(
         approved, rejected = backlog.load_backlog(release_repo)
         approved = backlog.promote_by_roadmap(approved, verified_owner_roadmaps(lane, repos))  # the owner's roadmap IS the approval
         state = backlog.load_state(lane.root)
+        static_approved = approved
+        publication_vetoed_ids: frozenset[str] = frozenset()
+        binding = {} if publication_state is None else {
+            "publication_state": publication_state, "publication_observer": publication_observer,
+        }
         level = int(config.get("development_level", 1))
         if mve is not None:
             # Consume only an already admitted exact task. No planning,
@@ -2581,7 +2588,18 @@ def advance_product_lane(
                 draft_locally=config.get("local_draft_author", True) is True, lease_pool=pool,
                 godot_checkpoint_workflows=config.get("godot_checkpoint_workflows")
                 if config.get("checkpoint_publication") is True and config.get("checkpoint_continuation") is True
-                and isinstance(config.get("godot_checkpoint_workflows"), dict) else None)
+                and isinstance(config.get("godot_checkpoint_workflows"), dict) else None,
+                **binding)
+        if publication_state is not None and (mve is not None or coding_pending or config.get("roadmap_refill", True)):
+            runtime = roadmap_refill.admitted_items(lane.root, static_approved)
+            publication_vetoed_ids = roadmap_refill.publication_replay_holds(
+                lane.root, runtime, publication_state) - {
+                    item["id"] for item in approved if item["status"] == "done"
+                }
+            # Preserve only an existing verified transient done projection,
+            # not an approved row held for durable reconciliation.
+            approved = [item for item in approved if item["id"] not in publication_vetoed_ids
+                        or item["status"] == "done"]
         approved, replay_vetoed_ids = microtask_progress.filter_replay_conflicted_items(
             lane.root, approved, state,
         )
@@ -2663,6 +2681,12 @@ def advance_product_lane(
             resources=resources)
         if recovery is not None:
             return _report(lane, recovery)
+        if config.get("planning") == "backlog" and publication_vetoed_ids:
+            return _report(lane, {
+                "status": "WAITING_FOR_DURABLE_PUBLICATION_RECONCILIATION",
+                "blocked_item_ids": sorted(publication_vetoed_ids)[:12],
+                "publications": published,
+            })
         if config.get("planning") == "backlog" and replay_vetoed_ids:
             return _report(lane, {
                 "status": "WAITING_FOR_MICROTASK_RECONCILIATION",
@@ -2751,6 +2775,16 @@ def advance_product_lane(
         # before worker admission; an approved item surviving a crash must not
         # replay if its previous accepted/merged receipt lost the state row.
         current_state = backlog.load_state(lane.root)
+        chosen = items[repo]
+        if (publication_state is not None and chosen not in static_approved
+                and chosen.get("origin") == roadmap_refill.ORIGIN):
+            current_admitted = roadmap_refill.admitted_items(lane.root, static_approved)
+            if (chosen not in current_admitted or chosen["id"] in roadmap_refill.publication_replay_holds(
+                    lane.root, [chosen], publication_state)):
+                return _report(lane, {
+                    "status": "WAITING_FOR_DURABLE_PUBLICATION_RECONCILIATION",
+                    "repository": repo, "backlog_item": chosen["id"],
+                })
         _safe, conflicts = microtask_progress.filter_replay_conflicted_items(
             lane.root, approved, current_state,
         )

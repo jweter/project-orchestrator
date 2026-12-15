@@ -3816,3 +3816,71 @@ def test_ci_block_recovers_exact_verified_head_without_bypassing_review(compact_
         assert github.merged == [(item["repository"], item["pr"]["number"], head)]
         assert only_item(env)["state"] == "MERGED"
     assert runner.spawned == 1
+
+
+@pytest.mark.parametrize("phase", ["early", "late", "late_read_error"])
+def test_q11_bound_product_turn_holds_durable_revision_before_dispatch(env, monkeypatch, phase):
+    from project_orchestrator import iron_god_roadmap_refill as refill
+    from project_orchestrator.state_io import atomic_json
+
+    backlog_env(env, [])
+    env.policy["portfolio_rotation"]["roadmap_refill"] = True
+    env.policy["portfolio_rotation"]["local_draft_author"] = False
+    env.policy["portfolio_rotation"]["roadmap_progress"] = False
+    lane = pl.ProductLane(env.state)
+    source, capability, slice_id = "docs/OWNER_APPROVED_ROADMAP_TEST.md", "cap", "s1"
+    base = refill.item_id(REPOS[1], capability, slice_id)
+    item = backlog_item(base + "-r2", REPOS[1])
+    item.update(origin=refill.ORIGIN, roadmap_ref=f"{source}#{capability}/{slice_id}",
+                authorization={"authority": source, "capability": capability, "slice": slice_id,
+                               "declared_capability_level": 1})
+    sibling = {**item, "id": base}
+    lane.root.mkdir(parents=True, exist_ok=True)
+    atomic_json(refill.store_path(lane.root), {"items": [item, sibling]})
+    assert len(refill.admitted_items(lane.root)) == 2
+    assert backlog_mod.next_item([item, sibling], {}, REPOS[1], max_level=1) is not None
+    visible = phase == "early"
+
+    class Store:
+        def acceptance_intent(self, ident):
+            if visible and phase == "late_read_error":
+                raise OSError("fixture unavailable")
+            return {"milestone_id": base} if visible and ident == base else None
+
+    original_next = pl.next_repository
+
+    def next_repo(*args, **kwargs):
+        nonlocal visible
+        chosen = original_next(*args, **kwargs)
+        visible = True
+        return chosen
+
+    monkeypatch.setattr(pl, "next_repository", next_repo)
+    monkeypatch.setattr(refill, "due", lambda *_: False)
+    monkeypatch.setattr(pl, "external_native_turn", lambda *a, **kw: None)
+    # Do not run any model, worker, native verifier or remote command.
+    runner = Runner(plan=never_plans)
+    def forbidden_spawn(*args, **kwargs):
+        pytest.fail("accepted roadmap lineage must not spawn")
+    runner.spawn = forbidden_spawn
+    result = step(env, runner, publication_state=Store())
+    assert result["status"] == "WAITING_FOR_DURABLE_PUBLICATION_RECONCILIATION", result
+    assert lane.active() is None
+    assert refill.admitted_items(lane.root) == [item, sibling]
+    assert backlog_mod.load_state(lane.root).get("items", {}) == {}
+
+
+def test_q11_replay_hold_uses_sibling_not_in_selection_view(tmp_path):
+    from project_orchestrator import iron_god_roadmap_refill as refill
+    from project_orchestrator.state_io import atomic_json
+
+    source, capability, slice_id = "docs/OWNER_APPROVED_ROADMAP_TEST.md", "cap", "s1"
+    base = refill.item_id(REPOS[1], capability, slice_id)
+    item = backlog_item(base + "-r2", REPOS[1])
+    item.update(origin=refill.ORIGIN, roadmap_ref=f"{source}#{capability}/{slice_id}",
+                authorization={"authority": source, "capability": capability, "slice": slice_id,
+                               "declared_capability_level": 1})
+    sibling = {**item, "id": base}
+    atomic_json(refill.store_path(tmp_path), {"items": [item, sibling]})
+    store = SimpleNamespace(acceptance_intent=lambda ident: {"milestone_id": base} if ident == base else None)
+    assert refill.publication_replay_holds(tmp_path, [item], store) == {item["id"]}
