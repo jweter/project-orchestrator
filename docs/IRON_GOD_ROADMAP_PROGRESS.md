@@ -743,6 +743,21 @@ No extra numbered milestone is ticked. Q1.1 and Q4 remain ahead of Q8
 for implementation and merge order; this independent test avoids
 invalidating their in-progress importer runs.
 
+## Q8b - post-squash successor tree evidence (2026-12-15, candidate)
+
+The existing two-milestone outage fixture now proposes a separate commit
+with B's complete protected tree and the observed squash of A as its sole
+parent. The read-only observer verifies authenticated release evidence,
+protected refs, exact commit identities, parent edges and tree equality
+twice. It refuses wrong trees, wrong parents, rewritten contract bases
+and a moved remote default. Git refs, durable acceptance state, B's
+publication contract and remote writes are unchanged.
+
+The result explicitly requires fresh candidate verification and cannot
+authorize publication. Durable adoption of a distinct verified successor
+identity, ordered second publication and release synchronization remain
+open. No new numbered tick or live execution.
+
 ## Q1.1d and Q8a merged-head evidence (2026-12-15)
 
 Q1.1d (#1069) merged as `2794fdb227ceb450faa764d735ac8fcfd0ab7120`.
