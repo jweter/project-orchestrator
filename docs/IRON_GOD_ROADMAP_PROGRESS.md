@@ -319,8 +319,8 @@ has been established by these tests. No activation or migration claimed.
 
 - Q4b #1082: exact head a58e2c314717f5ab21b8a34544228a5b12566d11,
   aggregate CI 49620971139 and full preflight 49621053028 passed before
-  squash 146aaf352690a043d0a3f57590887a2a2a0ebb67. Current-main
-  compatibility: 359 passed, 1 existing strict xfail; merged tree
+  squash 146aaf352690a043d0a3f57590887a2a2a0ebb67 at 19:30:37 UTC.
+  Current-main compatibility e9a1570b: 359 passed, 1 existing strict xfail; merged tree
   fa8dc73dba6366ddf54fda2b536b474112a58d03 matched the tested tree.
   Q4 remains partial.
 - IG-062 follow-up #1085: exact head 61409375fbcfc58847c8b994378760de514dedbf,
@@ -332,6 +332,22 @@ has been established by these tests. No activation or migration claimed.
 
 Neither receipt adds a numbered milestone. The four historical rows remain
 unticked; Q1-TRACE-001 and production exit gates remain open.
+
+### Qualified Q7b and Q9a follow-ups (2026-12-15)
+
+- Q7b #1090 exact head 3bb0f3c1af619d9cc17c13b2314363d688d7ec7f:
+  CI 49634104266 and full preflight 49634094980 passed before pinned
+  squash d293c97f96e545a91e4d771c1708be02fe4304c5 at 20:36:04 UTC.
+  Current-main compatibility 4226254c: 1 ledger test passed; merged
+  tree 56f12b0b6df14de27b06442f7e885261772c1192 matched. All four
+  historical qualification deficiencies are documented; no numbered tick.
+- Q9a #1091 exact head 1fcdc33ab74134ea5800e3e7f9f9b7d9ab85268c:
+  CI 49635840642 and full preflight 49635828450 passed before pinned
+  squash 9264b51f38dd6e1dd9f3e13f77bf859812186552 at 20:40:07 UTC.
+  Current-main compatibility 96efc469: 13 passed; merged tree
+  db02943b532228daa0b675a7d2d2814fc9b90eaf matched. Three local
+  acceptances and mid-cycle stops are proved, not the three-PR
+  publication/CI/merge sequence. Q9 remains partial.
 
 ## Major demonstrations
 
@@ -828,12 +844,3 @@ so this slice deliberately avoids retagging previously approved,
 done, or retired records. Untagged old items remain valid. Dynamic
 item tagging and fair repository/type rotation are still unfinished.
 This is candidate evidence, not a numbered milestone tick.
-
-## Q4b exact-head qualification (2026-12-15)
-
-PR #1082 head a58e2c314717f5ab21b8a34544228a5b12566d11 passed CI
-49620971139 and full preflight 49621053028 before pinned squash
-146aaf352690a043d0a3f57590887a2a2a0ebb67 at 19:30:37 UTC.
-Current-main compatibility: 359 passed, 1 strict xfail on e9a1570b;
-merged tree fa8dc73dba6366ddf54fda2b536b474112a58d03 matched.
-Q4 remains partial; no numbered milestone increment.
