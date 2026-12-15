@@ -932,3 +932,19 @@ cases cover an uncovered criterion and a dropped owner, persisted reload
 and PARTIAL settlement after verified sibling delivery. No new queue,
 approval or completion claim. Q4 identity binding remains open.
 Local tests deferred below 25 GiB; exact-head remote qualification pending.
+
+## Q4c - report persisted child qualification holds (candidate, 2026-12-15)
+
+The existing child request and sibling DAG paths refuse unqualified replay,
+but settlement previously counted an unqualified NEW/FAILED child as
+reachable and could leave the parent ACTIVE without a durable blocker.
+Settlement now records a CHILD_LEVEL_NOT_QUALIFIED hold after all
+independent qualified progress is exhausted. Pending and verified DONE
+children retain their existing evidence and ownership; the original
+coverage, residual, subtasks and attempt budgets are unchanged. An ACTIVE
+parent fence is retained rather than releasing the plan for offload.
+Regression fixtures cover malformed/narrowed ceilings, dependency waits,
+independent qualified work, an admitted pending child and replay without
+repeated writes. No runtime activation or new queue. Q4 legacy identity
+binding remains unresolved; no numbered tick. Local tests deferred below
+25 GiB; exact-head CI/preflight and current-main qualification pending.
