@@ -414,6 +414,32 @@ The queue synchronization observer retains its exact-current-tip MERGED
 contract. Historical delivery is not proof that subsequent changes retain
 the feature. No extra numbered qualification; CI and preflight pending.
 
+## Q1.1c ? explicitly bound roadmap refill (candidate)
+
+The existing refill function now consumes authenticated durable publication
+evidence when the caller supplies its existing state instance. Only matching
+runtime-admitted items with roadmap provenance are eligible. Primary
+derivation and local lookahead use the same evidence set; a verified squash
+at the released tip unlocks the next dependent slice without manufacturing a
+backlog MERGED record. Wrong tree/tip and absent admission/provenance fail
+closed. The unbound production-caller trace remains a strict xfail, and
+the production caller and cross-pass redispatch remain unfinished. Historical
+recognition is supplied by Q1.1d above. No numbered milestone is ticked;
+exact-head qualification pending.
+
+## Q1.1b exact-head qualification
+
+PR #1068 squash-merged as `2aaede6248f6de8df626717f6b1a8f63c1a0dd05`.
+Exact head `ba857c353559586911de65d6fce07b39a7111908` passed
+aggregate test 49456188982 and full preflight 49456183482 before merge.
+Current-main integrated focused verification: 229 passed, one existing
+strict xfail. Independent Codex review on a56ed365 found no findings;
+the subsequent changes comprised only the two development-rule docs.
+There were no unresolved review threads. The qualified and merged trees
+both equal `3fc33f6fbef60ba812552eef34dbe0fc77f5012c`; the squash
+parent is the actual previous main. Q1.1 remains incomplete and no
+numbered milestone is newly qualified.
+
 ## Safe operating facts
 
 - Main implementation worktree:
