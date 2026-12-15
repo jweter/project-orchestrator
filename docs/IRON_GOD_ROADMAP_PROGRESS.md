@@ -440,6 +440,10 @@ both equal `3fc33f6fbef60ba812552eef34dbe0fc77f5012c`; the squash
 parent is the actual previous main. Q1.1 remains incomplete and no
 numbered milestone is newly qualified.
 
+## Preflight throughput — slot fixture reuse (candidate)
+
+CI 49541376130 module timings report 360.61 seconds across 85 product-slot cases. The slot fixture rebuilt three seed/bare repositories per case; the product-lane fixture already uses private physical copies of immutable module-scoped seeds. Reuse that isolation pattern for slots, preserving all existing cases and real Git operations; add an independent remote/branch/config regression. On the four sampled cases, baseline setup 2.73–2.82 seconds each versus 0.72–0.85 seconds each after template creation (observational, overlapping local workloads). Baseline 4 passed in 23.56 seconds; candidate 5 passed including new regression in 19.84 seconds. Full module and exact-head CI/preflight qualification pending. No timeout, gate, or numbered milestone changed; not a proof that this alone resolves remote preflight timeouts.
+
 ## Safe operating facts
 
 - Main implementation worktree:
