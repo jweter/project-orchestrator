@@ -69,3 +69,16 @@ historical release reconciliation, rather than guessing from the latest
 tree. The original strict xfail remains. A regression uses real SQLite and
 Git objects with synthetic authenticated GitHub reads, including a distinct
 squash SHA, wrong remote identities and missing durable/ref evidence.
+
+### Q1.1b — exact closed-PR discovery (candidate)
+
+The read-only release observer can now resolve a PR number from the existing
+immutable publication contract without caller-supplied lookup hints. It
+requires a unique, matching closed, merged, non-draft PR across all returned
+pages and checks repository IDs, canonical publication branch and accepted
+head. The inherited release observer still establishes the exact squash
+parent, protected local tree and stable remote main; discovery is repeated
+after observation and changed/ambiguous listings are rejected. Explicit
+lookup maps retain their previous behavior. No new database or write path.
+This removes one missing input for the legacy caller, not the caller binding
+itself; historical releases, RELEASE_SYNCED and Q1-TRACE-001 remain open.

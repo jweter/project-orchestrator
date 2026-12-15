@@ -172,3 +172,85 @@ def test_invalid_planning_head_is_not_completion(world, head):
     args, _, calls = world
     assert not confirmed_roadmap_publications(**(args | {"released_head": head}))
     assert not calls
+
+def test_no_pr_hint_can_be_resolved_from_exact_closed_publication(world):
+    args, remote, calls = world
+    from project_orchestrator.iron_god_roadmap_publication_evidence import RoadmapReleaseObserver
+
+    exact = {
+        "number": 12, "state": "closed", "draft": False,
+        "merged_at": "2026-12-14T00:00:00Z",
+        "head": {"repo": {"id": 42}, "ref": f"iron-god/publication/{IDENT}",
+                 "sha": remote["head"]},
+        "base": {"repo": {"id": 42}, "ref": "main"},
+    }
+    original_api = args["observer"]._api
+
+    def api(argv):
+        if argv[0:5] == ["api", "--method", "GET", "--paginate", "--slurp"]:
+            calls.append(argv[-1])
+            return [[exact]]
+        return original_api(argv)
+
+    args.update(observer=RoadmapReleaseObserver(api), pr_numbers=None)
+    assert confirmed_roadmap_publications(**args) == frozenset({IDENT})
+    assert any("state=closed" in call for call in calls)
+    assert calls.count(f"repos/{REPO}/pulls/12") == 2
+
+
+@pytest.mark.parametrize("defect", [
+    "duplicate", "other_head", "fork", "unmerged", "draft",
+    "other_base", "missing_pages", "malformed_page", "wrong_repo",
+    "bool_number", "changed_listing",
+])
+def test_closed_lookup_never_guesses_pr_identity(world, defect):
+    args, remote, calls = world
+    from copy import deepcopy
+    from project_orchestrator.iron_god_roadmap_publication_evidence import RoadmapReleaseObserver
+
+    exact = {
+        "number": 12, "state": "closed", "draft": False,
+        "merged_at": "2026-12-14T00:00:00Z",
+        "head": {"repo": {"id": 42}, "ref": f"iron-god/publication/{IDENT}",
+                 "sha": remote["head"]},
+        "base": {"repo": {"id": 42}, "ref": "main"},
+    }
+    pages = [[exact]]
+    if defect == "duplicate":
+        pages.append([deepcopy(exact)])
+    elif defect == "other_head":
+        exact["head"]["sha"] = "e" * 40
+    elif defect == "fork":
+        exact["head"]["repo"]["id"] = 43
+    elif defect == "unmerged":
+        exact["merged_at"] = None
+    elif defect == "draft":
+        exact["draft"] = True
+    elif defect == "other_base":
+        exact["base"]["ref"] = "dev"
+    elif defect == "missing_pages":
+        pages = []
+    elif defect == "malformed_page":
+        pages.append({"unexpected": "object"})
+    elif defect == "bool_number":
+        exact["number"] = True
+    original_api = args["observer"]._api
+    listings = 0
+
+    def api(argv):
+        nonlocal listings
+        if argv[0:5] == ["api", "--method", "GET", "--paginate", "--slurp"]:
+            listings += 1
+            if defect == "changed_listing" and listings > 1:
+                return [[]]
+            return pages
+        if defect == "wrong_repo" and argv[-1] == f"repos/{REPO}":
+            return {"full_name": "jweter/Other", "id": 42, "default_branch": "main"}
+        return original_api(argv)
+
+    before = args["state"].snapshot()
+    args.update(observer=RoadmapReleaseObserver(api), pr_numbers=None)
+    assert not confirmed_roadmap_publications(**args)
+    assert args["state"].snapshot() == before
+    if defect != "changed_listing":
+        assert f"repos/{REPO}/pulls/12" not in calls

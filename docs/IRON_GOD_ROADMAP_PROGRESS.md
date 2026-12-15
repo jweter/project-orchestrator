@@ -360,6 +360,30 @@ tree `1598d260aaf29774a4f5154d717f0ee81346a8e4` were verified.
 Q3 is merged engineering evidence, not proof of all live scheduling
 paths. No additional numbered milestone is ticked.
 
+## Q1.1b — closed publication PR discovery (candidate)
+
+The evidence adapter can discover a unique matching closed publication PR
+from its immutable contract and rechecks discovery after authenticated
+release observation. No legacy caller binding or historical-release proof
+yet. Exact-head CI/preflight and independent review pending; no additional
+numbered milestone is ticked.
+
+## Q1.1a and Q1.1b qualification receipts
+
+- Q1.1a #1067: exact head `c34e096463061084b80d300ee1c5dffa8391838e`,
+  aggregate test 49453997693 and full preflight 49454715275 succeeded.
+  Squash `ab77c63772cbf55071a5e627b6c69c5a691d0955` preceded preflight
+  completion; retrospective qualification only.
+- Q1.1b #1068: exact head `ba857c353559586911de65d6fce07b39a7111908`,
+  aggregate test 49456188982 and full preflight 49456183482 succeeded
+  before squash `2aaede6248f6de8df626717f6b1a8f63c1a0dd05`.
+  The merged and tested trees match. Current-main focused tests:
+  229 passed, one strict xfail. Independent review covered identical
+  executable inputs, with only two rule documents changed afterward.
+  No unresolved review threads.
+
+Q1.1 is not yet complete; these receipts do not tick a numbered ID.
+
 ## Safe operating facts
 
 - Main implementation worktree:
