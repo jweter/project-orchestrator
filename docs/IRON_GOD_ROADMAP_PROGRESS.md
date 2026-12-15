@@ -408,6 +408,32 @@ the feature. No extra numbered qualification; CI and preflight pending.
   identify the next unblocked IG ID. Never cross out unverified claims.
 
 
+## Q4 measured decomposition ? first candidate
+
+Refreshed S3.1 eligibility baseline from the existing read-only product
+eligibility projection observed 2026-12-15 03:02:28.973904 UTC.
+The 16 LEVEL_ABOVE_MEASURED_CAPABILITY rows remain (same count as
+2026-11-24); the projection also reports 4 ATTEMPTS_EXHAUSTED,
+30 NEEDS_DIFFERENT_CAPABILITY, 3 DIRECTED_ATTEMPT_SPENT,
+25 NOT_APPROVED, 11 ALREADY_COMPLETE, 20 IMPLEMENTATION_ALREADY_ON_MAIN,
+32 ENGINEERING_RECOVERY_REQUIRED, 4 IN_FLIGHT and
+1 ENVIRONMENT_ATTEMPTS_EXHAUSTED. These are observed row classifications,
+not distinct root causes or a live execution/throughput demonstration.
+
+Q4a supplies the existing decomposer with Level 1/2 qualifications from
+the canonical measured route and declared lane limit. A Level 2 parent
+above a Level 1 qualification can propose smaller work. New plans reject
+unqualified children, preserve omitted criteria as explicit residuals via
+the existing salvage path, and retain parent IDs/dependency and attempt
+bounds. An uncalibrated, unsupported, forced, native or nested request
+does not gain a decomposition grant. Historic persisted requests without
+the new field retain the existing compatibility path; child dispatch still
+uses the existing fresh gates. No new dispatcher or authority.
+
+This is only the measured-bound planning slice: routing the 16 existing
+backlog exclusions into verified graph-bound decomposition candidates
+and demonstrating their completed children remain Q4 work. No numbered
+milestone is ticked, no production run or owner-control change performed.
 ## Q8a ? two-milestone outage and post-squash boundary (candidate)
 
 Baseline: Q3 #1065 is verified merged on main as
