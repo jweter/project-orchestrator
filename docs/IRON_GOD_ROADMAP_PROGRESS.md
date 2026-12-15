@@ -269,12 +269,27 @@ has been established by these tests. No activation or migration claimed.
   test 49419574817 and full preflight 49419601767 succeeded; the latter
   completed at 23:58:36 UTC, after the merge. Retrospective qualification
   is distinct from compliance with merge order.
-- Q1: candidate-only roadmap-to-publication trace in
-  `tests/test_iron_god_slice_trace_e2e.py`; two focused cases passed and
-  Q1-TRACE-001 reproduced the missing legacy durable-publication/refill bridge
-  as a strict expected failure. See `docs/IRON_GOD_SLICE_TRACE_FINDINGS.md`.
-  This entry does not tick any additional numbered milestone or demonstrate
-  live autonomous operation; exact-head qualification remains required.
+- Q1: roadmap-to-publication trace merged in #1063 at 01:16:16 UTC on
+  2026-12-15 as `fa53a71c7a95c90f418aa854b03fbbcc400858e1`.
+  Exact head `224ed56454fbef24f6e20a77cddeaf306ba7e859` passed aggregate
+  test 49431444414 and full preflight 49431443457 (completed 01:14:49 UTC,
+  before merge). Independent Codex review completed without findings; no
+  unresolved review threads. Current-main focused verification: 3 passed,
+  1 strict xfail Q1-TRACE-001; merged tree identical to qualified head.
+  See `docs/IRON_GOD_SLICE_TRACE_FINDINGS.md` for the remaining legacy
+  durable-publication/refill gap. No additional numbered milestone or live
+  autonomous operation is claimed.
+
+## Q2 eligibility baseline (candidate evidence)
+
+The source-only call graph and five findings are recorded in
+[IRON_GOD_ELIGIBILITY_CALL_GRAPH.md](IRON_GOD_ELIGIBILITY_CALL_GRAPH.md).
+Existing focused baseline suites passed 31, 43 and 58 tests respectively;
+the direct scope probes reproduced case-alias and ancestor comparison
+divergences in legacy eligibility. No production logic has changed.
+Q3 consolidation and its regression evidence are still required.
+Exact-head CI and full preflight for the Q2 documentation PR remain
+pending; this entry qualifies no additional numbered IG milestones.
 
 ## Safe operating facts
 
