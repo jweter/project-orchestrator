@@ -11,6 +11,7 @@
   "items": [
     {
       "id": "RS-1",
+      "work_type": "TEST",
       "repository": "jweter/rocksmith-cdlc-generator",
       "title": "Audit the import-to-export chain on one lawful real song",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 1; PROJECT_PLAN.md Product Reality Gate v1",
@@ -39,6 +40,7 @@
     },
     {
       "id": "RS-2",
+      "work_type": "FIX",
       "repository": "jweter/rocksmith-cdlc-generator",
       "title": "Repair the first broken real-song seam",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 2",
@@ -67,6 +69,7 @@
     },
     {
       "id": "RS-3",
+      "work_type": "BUILD",
       "repository": "jweter/rocksmith-cdlc-generator",
       "title": "Generate and export real fret-hand-positions (anchors)",
       "roadmap_ref": "docs/integrations/EOF_PARITY_ROADMAP.md section F, item 14",
@@ -95,6 +98,7 @@
     },
     {
       "id": "RS-4",
+      "work_type": "BUILD",
       "repository": "jweter/rocksmith-cdlc-generator",
       "title": "Realized measure position parity after repeat unfolding",
       "roadmap_ref": "docs/integrations/EOF_PARITY_ROADMAP.md section C",
@@ -122,6 +126,7 @@
     },
     {
       "id": "RS-5",
+      "work_type": "REVIEW",
       "repository": "jweter/rocksmith-cdlc-generator",
       "title": "Close stale Product Reality issues already fixed on main",
       "roadmap_ref": "PROJECT_PLAN.md issue policy (issues-tab sweep after Product Reality evidence)",
@@ -148,6 +153,7 @@
     },
     {
       "id": "KEC-1",
+      "work_type": "RESEARCH",
       "repository": "jweter/knowledge-engine-core",
       "title": "Map corpus-dependent interfaces and the online evidence adapter contract",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 1",
@@ -258,6 +264,7 @@
     },
     {
       "id": "KEC-3",
+      "work_type": "BUILD",
       "repository": "jweter/knowledge-engine-core",
       "title": "Bounded on-demand source extraction with cache cleanup",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 2",
@@ -290,6 +297,7 @@
     },
     {
       "id": "KEC-4",
+      "work_type": "BUILD",
       "repository": "jweter/knowledge-engine-core",
       "title": "Structured evidence for report-level auditability",
       "roadmap_ref": "Issue #449 (Research Report v1 support)",
@@ -317,6 +325,7 @@
     },
     {
       "id": "KEC-5",
+      "work_type": "TEST",
       "repository": "jweter/knowledge-engine-core",
       "title": "End-to-end online-source research without a pre-ingested corpus",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 3",
@@ -348,6 +357,7 @@
     },
     {
       "id": "KEA-1",
+      "work_type": "RESEARCH",
       "repository": "jweter/knowledge-engine-ai",
       "title": "Identify local-corpus and Ollama hard dependencies",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 1",
@@ -376,6 +386,7 @@
     },
     {
       "id": "KEA-2",
+      "work_type": "FIX",
       "repository": "jweter/knowledge-engine-ai",
       "title": "Resolve the two unused merged helpers (PRs #186, #187)",
       "roadmap_ref": "Iron God 2026-10-27 report: merged code must be used by the product",
@@ -403,6 +414,7 @@
     },
     {
       "id": "KEA-3",
+      "work_type": "BUILD",
       "repository": "jweter/knowledge-engine-ai",
       "title": "Research must broaden after an indexed miss",
       "roadmap_ref": "Issue #86 (BT-3); docs/roadmap/gqr2_general_query_plan.md",
@@ -432,6 +444,7 @@
     },
     {
       "id": "KEA-4",
+      "work_type": "BUILD",
       "repository": "jweter/knowledge-engine-ai",
       "title": "Online-evidence adapter and report orchestration",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 2",
@@ -464,6 +477,7 @@
     },
     {
       "id": "KEA-5",
+      "work_type": "TEST",
       "repository": "jweter/knowledge-engine-ai",
       "title": "End-to-end single-request report test including missing and contradictory sources",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 3; golden case issue #79",
@@ -494,6 +508,7 @@
     },
     {
       "id": "KEW-1",
+      "work_type": "FIX",
       "repository": "jweter/knowledge-engine-web",
       "title": "Fix the three baseline mypy errors in engineering/",
       "roadmap_ref": "Iron God readiness check 2026-10-27 (pre-existing baseline failure, not a regression)",
@@ -521,6 +536,7 @@
     },
     {
       "id": "KEW-2",
+      "work_type": "RESEARCH",
       "repository": "jweter/knowledge-engine-web",
       "title": "Audit /ask and Research Report for mandatory local-corpus dependencies",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 1; issue #93",
@@ -548,6 +564,7 @@
     },
     {
       "id": "KEW-3",
+      "work_type": "BUILD",
       "repository": "jweter/knowledge-engine-web",
       "title": "One-request report UI with observable progress and citations",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 2; issue #107",
@@ -579,6 +596,7 @@
     },
     {
       "id": "KEW-4",
+      "work_type": "TEST",
       "repository": "jweter/knowledge-engine-web",
       "title": "Verify a real online-source report and cleanup",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 3",
@@ -607,6 +625,7 @@
     },
     {
       "id": "KEW-5",
+      "work_type": "TEST",
       "repository": "jweter/knowledge-engine-web",
       "title": "iPhone mobile smoke test for the real Knowledge Engine path",
       "roadmap_ref": "Issue #140",
@@ -635,6 +654,7 @@
     },
     {
       "id": "VS-1",
+      "work_type": "RESEARCH",
       "repository": "jweter/VoiceStudio",
       "title": "Classify the 86 baseline backend test failures",
       "roadmap_ref": "Iron God readiness check 2026-10-27 (pre-existing baseline failure)",
@@ -662,6 +682,7 @@
     },
     {
       "id": "VS-2",
+      "work_type": "FIX",
       "repository": "jweter/VoiceStudio",
       "title": "Remediate genuine baseline failures; quarantine environment-only ones explicitly",
       "roadmap_ref": "Iron God readiness check 2026-10-27",
@@ -690,6 +711,7 @@
     },
     {
       "id": "VS-3",
+      "work_type": "RECOVER",
       "repository": "jweter/VoiceStudio",
       "title": "Reconcile and verify the existing Singing Mode S2 project-model branch",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 1",
@@ -718,6 +740,7 @@
     },
     {
       "id": "VS-4",
+      "work_type": "BUILD",
       "repository": "jweter/VoiceStudio",
       "title": "Bounded pitch and timing analysis and transformation contracts",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 2",
@@ -746,6 +769,7 @@
     },
     {
       "id": "VS-5",
+      "work_type": "BUILD",
       "repository": "jweter/VoiceStudio",
       "title": "Connect style selection, generation, preview and export",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 3",
@@ -776,6 +800,7 @@
     },
     {
       "id": "EW-1",
+      "work_type": "RESEARCH",
       "repository": "jweter/Project-Everward",
       "title": "Inventory playable mechanics and the smallest missing loop dependency",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 1",
@@ -803,6 +828,7 @@
     },
     {
       "id": "EW-2",
+      "work_type": "BUILD",
       "repository": "jweter/Project-Everward",
       "title": "Low-spec development and playtest mode for 16 GB / integrated graphics",
       "roadmap_ref": "Issue #228",
@@ -829,6 +855,7 @@
     },
     {
       "id": "EW-3",
+      "work_type": "BUILD",
       "repository": "jweter/Project-Everward",
       "title": "Implement one bounded gameplay integration slice",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 2; issues #162, #163",
@@ -858,6 +885,7 @@
     },
     {
       "id": "EW-4",
+      "work_type": "RESEARCH",
       "repository": "jweter/Project-Everward",
       "title": "CI lane that compiles and packages the Unreal project",
       "roadmap_ref": "Issue #160",
@@ -884,6 +912,7 @@
     },
     {
       "id": "EW-5",
+      "work_type": "TEST",
       "repository": "jweter/Project-Everward",
       "title": "Verify the complete first loop in editor and runtime",
       "roadmap_ref": "docs/OWNER_APPROVED_ROADMAP_2026-10-25.md next slice 3; issue #168",

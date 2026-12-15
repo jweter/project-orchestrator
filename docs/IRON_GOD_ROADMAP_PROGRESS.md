@@ -5,26 +5,22 @@ IG-001 through IG-086; three major milestone demonstrations). This ledger
 records verified engineering outputs; it does not replace or redefine that
 roadmap.
 
-## Q6a qualification and Q10a process-loss extension (2026-12-15)
+## Q7a qualification and Q9a local continuation candidate (2026-12-15)
 
-Q6a #1087 exact head c65fd8e7629cac1e0db1b9e6591e3e8a23353251:
-CI 49629052414 and preflight 49629092474 passed before pinned squash
-5327e0b267d380cab43da9b6ae076dd3faa9be59 at 20:17:36 UTC.
-Current-main integration 4996253d: 109 passed; merged tree
-719cbd985774f60edecc41c447ecb32c42a02b0a matched the tested tree.
-Static proposed work-type metadata is on main; dynamic tags and fair
-rotation remain unfinished. No numbered tick.
+Q7a #1088 exact head 296a986733624af411b08f12c22fba674e7b2417:
+aggregate CI 49627543551 and full preflight 49627538921 passed before
+squash 480c25fd386823214de19b52612f4ad976438823 at 20:00:56 UTC.
+Current-main compatibility: 68 passed; merged tree
+4980a45c2daf8db279ba4efc2244b318262a8706 matched the tested tree.
+Q7 remains partial; the two actual graph slices lack measured levels.
 
-Q10a extends the existing abrupt subprocess-loss acceptance harness to
-the protected milestone ref boundary before SQLite prepare. A surviving
-ref alone does not establish acceptance or dispatch eligibility.
-Recovery requires explicit receipt and owner revalidation. At each
-uncommitted tested boundary, changed receipt bytes and owner takeover
-fail closed; the original accepted/protected commits are preserved.
-The fixture restores the exact receipt and finishes once, with duplicate
-dispatch rejected. Four process-loss boundaries are now covered in the
-candidate. Storage, transport and the full cross-boundary stress matrix
-remain open. No real reboot, live activation or authority modification.
+Q9a extends the existing hermetic orchestration-caller proof from two
+to three consecutive local acceptances and exercises owner takeover and
+native verification failure before the third acceptance. It retains the
+two-slice case and uses disposable Git, SQLite and fixture-only owner
+state. This does not establish three PR publications or safe merges:
+Q1.1 production composition and Q8 successor reconciliation remain open.
+No numbered tick, live activation or authority change.
 
 ## Q7a - real-baseline local slice validation (candidate, 2026-12-15)
 
@@ -77,7 +73,7 @@ At this observation, Q1.1f #1077 (head 5ecc3ec68382bf665ef610ac10808325cd1ebc36)
 has CI 49570868891 success but no exact-head full-preflight located.
 Q1.1g #1079 (head 25282fed3484b5fed990d7d2eea09618c24f5fd2)
 has CI 49608228534 success; full-preflight 49610692077 was in progress
-at its 18:15:05 UTC merge and remains unqualified at this observation.
+at its 18:15:05 UTC merge. The run subsequently failed (2400.047s test timeout, no failed test nodes); this head remains unqualified.
 Historical owner-gated IG-002/061/065/066 remain unticked.
 
 ## Phase 0 — Authority and safety specification
@@ -318,6 +314,24 @@ advisory migration canary comparison. Neither is an additional numbered ID.
 No continuous production metrics, physical reboot/state-loss demonstration,
 live publication outage recovery or native end-to-end portfolio qualification
 has been established by these tests. No activation or migration claimed.
+
+### Qualified follow-up receipts (2026-12-15, 19:43 UTC)
+
+- Q4b #1082: exact head a58e2c314717f5ab21b8a34544228a5b12566d11,
+  aggregate CI 49620971139 and full preflight 49621053028 passed before
+  squash 146aaf352690a043d0a3f57590887a2a2a0ebb67. Current-main
+  compatibility: 359 passed, 1 existing strict xfail; merged tree
+  fa8dc73dba6366ddf54fda2b536b474112a58d03 matched the tested tree.
+  Q4 remains partial.
+- IG-062 follow-up #1085: exact head 61409375fbcfc58847c8b994378760de514dedbf,
+  aggregate CI 49622269958 and full preflight 49622261498 passed before
+  squash c673b4d680d2c2705caa0eaaed0fdf2af272ab98. Current-main
+  compatibility: 43 passed; merged tree 29be2037c0196b7be8c7ca25bc0889e6fa037842
+  matched the tested tree. Twelve additional issue-importer regression cases.
+  This is follow-up coverage for an already counted milestone.
+
+Neither receipt adds a numbered milestone. The four historical rows remain
+unticked; Q1-TRACE-001 and production exit gates remain open.
 
 ## Major demonstrations
 
@@ -563,6 +577,41 @@ Q1-TRACE-001 remains strict on the unbound path.
 
 Both historical heads now have exact-head qualification; neither merge satisfied the preflight-before-merge rule at the time. No numbered milestone or major demonstration is newly completed.
 
+## Q7b - remaining numbered inventory (2026-12-15, candidate)
+
+Read-only assessment at main 3b02c716fe2603cb07b2b0977ce32a8506cb685c.
+The numbered ledger has four unticked rows; these are already merged
+engineering changes awaiting historical qualification, not four unbuilt
+implementation tasks. The exact historical head run listings contained
+successful CI only; no exact-head full preflight was found. Historical
+ref creation/dispatch is reserved for the owner (Q0/Q7). No ref or
+dispatch was created for these historical heads.
+
+| Remaining IG | Existing PR / exact head | CI | Specific slicing blocker |
+|---|---|---|---|
+| IG-002 | #1018 / c518b760028606002ebc2fe12346c97af546c3a8 | 49356047193 | Owner-gated historical preflight absent; separate IG-002 contract evidence required despite shared PR with IG-066. |
+| IG-061 | #1011 / ab0e9a43d38893f75bce38a44d2f9f71f1333af6 | 49317230093 | Roadmap parser/inventory change already merged; historical preflight absent and owner-gated. |
+| IG-065 | #1016 / 4f0bdceca0db7348e49cf8260c6292545727bed8 | 49350261514 | Dependency-evidence quarantine change already merged; historical preflight absent and owner-gated. |
+| IG-066 | #1018 / c518b760028606002ebc2fe12346c97af546c3a8 | 49356047193 | SliceSpec baseline/evidence/scope change already merged; historical preflight absent and owner-gated. |
+
+Q7a #1088 explicit baseline validation is merged and qualified (receipt above).
+The existing engine capability graph contains two slices; the Q7a real-main
+validation reported missing capability_level for both and an unsatisfied
+cutover dependency for Fix-It. Production activation is owner-only; no
+measured capability level or execution grant may be invented. The four
+historical items above remain unqualified, with no numbered count change.
+This inventory covers all currently unticked numbered rows, not all
+remaining queue/Phase 9-10/major demonstration exit gates. Q7 remains open.
+
+### Protected recovery follow-up qualification (2026-12-15)
+
+PR #1086 exact head 166f16df6ca52b22c1ee191417f457951dff0268:
+CI 49625319832 and full preflight 49625309602 succeeded before squash
+3b02c716fe2603cb07b2b0977ce32a8506cb685c at 19:51:42 UTC.
+Current-main compatibility a2606d7c: 65 passed; merged tree
+0ecface8db864f889edb1e88ffef23aedc9e7012 matched the tested tree.
+Seven additional protected-recovery regression cases; no numbered tick.
+
 ## Safe operating facts
 
 - Main implementation worktree:
@@ -603,6 +652,27 @@ This is only the measured-bound planning slice: routing the 16 existing
 backlog exclusions into verified graph-bound decomposition candidates
 and demonstrating their completed children remain Q4 work. No numbered
 milestone is ticked, no production run or owner-control change performed.
+## Q6a qualification and Q10a process-loss extension (2026-12-15)
+
+Q6a #1087 exact head c65fd8e7629cac1e0db1b9e6591e3e8a23353251:
+CI 49629052414 and preflight 49629092474 passed before pinned squash
+5327e0b267d380cab43da9b6ae076dd3faa9be59 at 20:17:36 UTC.
+Current-main integration 4996253d: 109 passed; merged tree
+719cbd985774f60edecc41c447ecb32c42a02b0a matched the tested tree.
+Static proposed work-type metadata is on main; dynamic tags and fair
+rotation remain unfinished. No numbered tick.
+
+Q10a extends the existing abrupt subprocess-loss acceptance harness to
+the protected milestone ref boundary before SQLite prepare. A surviving
+ref alone does not establish acceptance or dispatch eligibility.
+Recovery requires explicit receipt and owner revalidation. At each
+uncommitted tested boundary, changed receipt bytes and owner takeover
+fail closed; the original accepted/protected commits are preserved.
+The fixture restores the exact receipt and finishes once, with duplicate
+dispatch rejected. Four process-loss boundaries are now covered in the
+candidate. Storage, transport and the full cross-boundary stress matrix
+remain open. No real reboot, live activation or authority modification.
+
 ## Q8a ? two-milestone outage and post-squash boundary (candidate)
 
 Baseline: Q3 #1065 is verified merged on main as
@@ -705,3 +775,35 @@ after the fix. The projection exposes CHILD_LEVEL_NOT_QUALIFIED without
 mutating the plan or claiming completion. Legacy plans without the field
 retain their prior behavior; current runtime routing remains independent.
 Exact-head CI, preflight and importer evidence pending.
+
+## Preflight fixture improvement qualification and Q6a metadata (2026-12-15)
+
+PR #1083 exact head fcf2023107337376d636a871e4b74da21b163205:
+aggregate CI 49610016021 and full preflight 49610114219 passed before
+squash 000ce8ee4edd0fae929b507a545a0dfb81f68c97 at 18:39:43 UTC.
+Current-main integration tests: 87 passed; merged tree
+3cff423dab4c4a6be80c557a38c9a27273674305 matches the tested tree.
+No test coverage or timeout was removed.
+
+Q1.1 is blocked on production authoritative-store composition (the
+supervisor's commissioning_products caller does not bind the existing
+durable store); #1081 is published and qualifying. Q4b #1082 is merged and qualified (Q4 remains partial); Q5b #1080 has passed exact-head CI/preflight but needs conflict resolution against current main. Q6a can proceed
+independently without changing those paths.
+
+Q6a adds advisory work_type tags to the 29 proposed static backlog
+items, based on their existing objectives. All other fields and all
+non-proposed entries remain unchanged; no approval or scheduling
+behavior changes. Existing recovery proofs bind full admitted items,
+so this slice deliberately avoids retagging previously approved,
+done, or retired records. Untagged old items remain valid. Dynamic
+item tagging and fair repository/type rotation are still unfinished.
+This is candidate evidence, not a numbered milestone tick.
+
+## Q4b exact-head qualification (2026-12-15)
+
+PR #1082 head a58e2c314717f5ab21b8a34544228a5b12566d11 passed CI
+49620971139 and full preflight 49621053028 before pinned squash
+146aaf352690a043d0a3f57590887a2a2a0ebb67 at 19:30:37 UTC.
+Current-main compatibility: 359 passed, 1 strict xfail on e9a1570b;
+merged tree fa8dc73dba6366ddf54fda2b536b474112a58d03 matched.
+Q4 remains partial; no numbered milestone increment.

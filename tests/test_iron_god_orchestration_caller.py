@@ -200,8 +200,9 @@ def _failing_verifier(task: dict, *, lease_heartbeat=None) -> dict:
     raise RuntimeError("EXACT_HEAD_NATIVE_PREFLIGHT_UNVERIFIED:" + task["id"])
 
 
-def test_two_consecutive_slices_complete_automatically_without_manual_continuation(
-    env, monkeypatch
+@pytest.mark.parametrize(("cycles", "stop"), [(2, None), (3, None), (3, "owner"), (3, "verification")])
+def test_consecutive_slices_complete_automatically_without_manual_continuation(
+    env, monkeypatch, cycles, stop
 ):
     worker_module = env["worker_module"]
     monkeypatch.setattr(worker_module, "build_candidate", _fake_builder)
@@ -209,6 +210,7 @@ def test_two_consecutive_slices_complete_automatically_without_manual_continuati
 
     from project_orchestrator.iron_god_candidate_local_acceptance import ACCEPTED
     from project_orchestrator.iron_god_orchestration_caller import (
+        OrchestrationBlockedError,
         VERIFIED_CANDIDATE,
         run_continuous_development_cycle,
     )
@@ -238,26 +240,25 @@ def test_two_consecutive_slices_complete_automatically_without_manual_continuati
 
     write_controller_state()
 
-    planned = {"slice_2_written": False}
+    accepted_heads = []
 
-    def handoff_planner_fn(
-        handoffs_dict, controller_dict, repository, new_accepted_sha
-    ):
-        if planned["slice_2_written"]:
+    def handoff_planner_fn(handoffs_dict, controller_dict, repository, new_accepted_sha):
+        assert repository == REPO_IDENTIFIER
+        accepted_heads.append(new_accepted_sha)
+        number = len(accepted_heads) + 1
+        if number > cycles:
             return
-        _write_handoff_packet(
-            env,
-            slice_id="PROOF-SLICE-2",
-            worktree_name="wt-slice2",
-            branch="iron-god/proof-slice-2",
-            exact_base_sha=new_accepted_sha,
+        ident = f"PROOF-SLICE-{number}"
+        handoffs_dict[ident] = _write_handoff_packet(
+            env, slice_id=ident, worktree_name=f"wt-slice{number}",
+            branch=f"iron-god/proof-slice-{number}", exact_base_sha=new_accepted_sha,
         )
-        handoffs_dict["PROOF-SLICE-2"] = json.loads(
-            (worker_module.HANDOFF_DIR / "PROOF-SLICE-2.json").read_text()
-        )
-        controller_dict["slices"].append({"id": "PROOF-SLICE-2", "state": "ELIGIBLE"})
+        controller_dict["slices"].append({"id": ident, "state": "ELIGIBLE"})
         write_controller_state()
-        planned["slice_2_written"] = True
+        if number == 3 and stop == "owner":
+            revoke_owner_authority(env["flow"])
+        elif number == 3 and stop == "verification":
+            monkeypatch.setattr(worker_module, "verify_and_commit", _failing_verifier)
 
     def worker_executor(claim, task, state, refs):
         return worker_module.execute_reserved_dispatch_claim(
@@ -270,7 +271,7 @@ def test_two_consecutive_slices_complete_automatically_without_manual_continuati
             lease_path=env["tmp_path"] / "leases.sqlite",
         )
 
-    outcomes = run_continuous_development_cycle(
+    kwargs = dict(
         orchestration_authorized=True,
         dispatch_fn=dispatch_existing_accepted_event,
         worker_executor=worker_executor,
@@ -289,30 +290,43 @@ def test_two_consecutive_slices_complete_automatically_without_manual_continuati
         next_milestone_id_fn=lambda i: f"M-proof-{i + 1}",
         product_reality_adapter=None,
         product_reality_required=False,
-        max_cycles=2,
+        max_cycles=cycles,
         handoff_planner_fn=handoff_planner_fn,
     )
 
-    assert len(outcomes) == 2
-    first, second = outcomes
-    assert first.slice_id == "PROOF-SLICE-1"
-    assert first.dispatch_status == VERIFIED_CANDIDATE
-    assert first.acceptance_status == ACCEPTED
-    assert first.new_milestone_id == "M-proof-1"
+    if stop is None:
+        outcomes = run_continuous_development_cycle(**kwargs)
+    else:
+        with pytest.raises(OrchestrationBlockedError) as exc:
+            run_continuous_development_cycle(**kwargs)
+        outcomes = exc.value.outcomes
 
-    assert second.slice_id == "PROOF-SLICE-2"
-    assert second.dispatch_status == VERIFIED_CANDIDATE
-    assert second.acceptance_status == ACCEPTED
-    assert second.new_milestone_id == "M-proof-2"
-    assert second.candidate_sha != first.candidate_sha
+    completed = 2 if stop else cycles
+    assert len(accepted_heads) == completed
+    assert len(set(accepted_heads)) == completed
+    assert len(outcomes) == completed + (stop == "verification")
+    for index, outcome in enumerate(outcomes[:completed], 1):
+        assert outcome.slice_id == f"PROOF-SLICE-{index}"
+        assert outcome.dispatch_status == VERIFIED_CANDIDATE
+        assert outcome.acceptance_status == ACCEPTED
+        assert outcome.new_milestone_id == f"M-proof-{index}"
+        assert outcome.candidate_sha == accepted_heads[index - 1]
+        parent = env["base_sha"] if index == 1 else accepted_heads[index - 2]
+        assert _git(env["repo"], "rev-parse", outcome.candidate_sha + "^") == parent
+        assert env["refs"].get("milestone", f"M-proof-{index}") == outcome.candidate_sha
 
-    assert env["refs"].accepted() == second.candidate_sha
-    assert env["refs"].get("milestone", "M-proof-2") == second.candidate_sha
+    assert env["refs"].accepted() == accepted_heads[-1]
+    if stop:
+        assert handoffs["PROOF-SLICE-3"]["exact_base_sha"] == accepted_heads[-1]
+        assert env["refs"].get("milestone", "M-proof-3") is None
+    if stop == "verification":
+        assert outcomes[-1].dispatch_status == "REPAIR_QUEUED"
+        assert outcomes[-1].acceptance_status is None
 
     from project_orchestrator.local_dispatch_event_claim import inspect_claims
 
     claims = inspect_claims(env["tmp_path"] / "claims.sqlite")
-    assert len(claims) == 2
+    assert len(claims) == completed + (stop == "verification")
     assert all(row["state"] == "RESULT_RECORDED" for row in claims)
 
 
