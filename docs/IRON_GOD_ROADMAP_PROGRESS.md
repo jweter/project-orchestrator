@@ -414,6 +414,32 @@ The queue synchronization observer retains its exact-current-tip MERGED
 contract. Historical delivery is not proof that subsequent changes retain
 the feature. No extra numbered qualification; CI and preflight pending.
 
+## Q1.1c ? explicitly bound roadmap refill (candidate)
+
+The existing refill function now consumes authenticated durable publication
+evidence when the caller supplies its existing state instance. Only matching
+runtime-admitted items with roadmap provenance are eligible. Primary
+derivation and local lookahead use the same evidence set; a verified squash
+at the released tip unlocks the next dependent slice without manufacturing a
+backlog MERGED record. Wrong tree/tip and absent admission/provenance fail
+closed. The unbound production-caller trace remains a strict xfail, and
+the production caller and cross-pass redispatch remain unfinished. Historical
+recognition is supplied by Q1.1d above. No numbered milestone is ticked;
+exact-head qualification pending.
+
+## Q1.1b exact-head qualification
+
+PR #1068 squash-merged as `2aaede6248f6de8df626717f6b1a8f63c1a0dd05`.
+Exact head `ba857c353559586911de65d6fce07b39a7111908` passed
+aggregate test 49456188982 and full preflight 49456183482 before merge.
+Current-main integrated focused verification: 229 passed, one existing
+strict xfail. Independent Codex review on a56ed365 found no findings;
+the subsequent changes comprised only the two development-rule docs.
+There were no unresolved review threads. The qualified and merged trees
+both equal `3fc33f6fbef60ba812552eef34dbe0fc77f5012c`; the squash
+parent is the actual previous main. Q1.1 remains incomplete and no
+numbered milestone is newly qualified.
+
 ## Safe operating facts
 
 - Main implementation worktree:
@@ -496,6 +522,52 @@ workflow_dispatch, push or pull_request run listings. Full qualification
 is not established; historical dispatch is deferred for owner decision.
 Neither receipt adds a numbered milestone. Q8 remains unfinished.
 
+## Q4 legacy-row reconciliation baseline (2026-12-15, candidate)
+
+The 12:30:18 UTC read-only eligibility projection still reports sixteen
+LEVEL_ABOVE_MEASURED_CAPABILITY rows, all at levels 3–5 with zero recorded
+attempts in that projection. The orchestrator backlog at
+`93e313e424c1824b5fd4b64cb330349b87276ffe` contains all sixteen as
+legacy proposed rows without an origin field. The existing
+`verified_owner_roadmaps` and `promote_by_roadmap` paths explain how
+verified standing roadmap authority can approve them in memory; the
+projection alone is not a fresh execution authorization.
+
+All six product main control planes declare
+`engineering/capability-graph.json` as authoritative. The following
+crosswalk is an investigation aid, NOT an identity or completion mapping.
+No graph contains any of the sixteen exact legacy IDs as a quoted string.
+Graph declarations of VERIFIED_COMPLETE are not independent verification
+of the legacy acceptance criteria.
+
+| Legacy ID(s) | Product graph blob | Related declared capability/slices |
+|---|---|---|
+| RS-1 | b56d46fbbe3719be991f478d619de35642c47d1e | rs-audit-import-to-export-chain (VERIFIED_COMPLETE; real song unexercised per graph) |
+| KEC-1, KEC-3, KEC-5 | f327d2fa26a71e7555acb6086eae99a2e2780d3b | ke-core-online-evidence-adapter and core-corpus-free-provenance-proof; remaining corpus-free capability is PLANNED |
+| KEA-1, KEA-4, KEA-5 | 71ad5a61b0ed922a40f94b5cea222922d948f2e6 | ai-audit-corpus-ollama-dependencies, ai-online-evidence-orchestration, ai-single-request-report-e2e (all VERIFIED_COMPLETE) |
+| KEW-2, KEW-3, KEW-4 | f8eb1453bbbae77920535a6bbaa342c2eeceeb59 | web-audit-local-corpus-dependencies, web-one-request-report-orchestration, web-online-report-acceptance (all VERIFIED_COMPLETE) |
+| VS-3, VS-4, VS-5 | 2b9b1ccfab78ba1873444d894658c6016fa7d806 | singing-s2-project-model, singing-s3-pitch-analysis, s5-singing-workspace-ui and s5-export-ui; human listening remains pending |
+| EW-1, EW-3, EW-5 | 82ad6e14e9074391c994238e111df588629cbac8 | inventory-playable-mechanics, first-loop-integration-slice, first-loop-verification (VERIFIED_COMPLETE; native proof may remain pending) |
+
+A legacy ID is not the digest-bearing identity produced by
+`roadmap_refill.item_id`. Further, `derive` skips already pending
+canonical identities, and `backlog.exclusion` checks the capability
+ceiling before attempts, active packets and dependencies. Do not route
+an above-level row as if these later gates had passed. Do not match on
+title similarity, synthesize approval, retire a row, or mark it done
+based on this crosswalk.
+
+Next Q4 implementation boundary: bind an exact legacy requirement to
+current graph authority and independently verified completion evidence,
+or preserve it as an explicit residual. For an unfinished requirement,
+reuse the existing qualified decomposition route with parent traceability,
+dependency and failure history, scope and current authority checks.
+Tests should cover an unambiguous binding, a missing/ambiguous binding,
+in-flight or spent work, partial acceptance, and replay without duplicate
+children. No changes to product graphs, legacy backlog, runtime state,
+dispatch or owner controls are made by this evidence-only slice.
+
+
 ## Q5b - recovery identity boundary (candidate)
 
 A padded or revision-only ID could bypass the Q5a independent-lineage
@@ -509,3 +581,8 @@ remote qualification are pending; Q5 category-specific recovery remains open.
 ## Q5a merged-head qualification (2026-12-15)
 
 PR #1075 exact head 74659ec866add367e87802bfabee38aa7cb1ce01 had aggregate test CI 49535131558 and full-preflight 49535132553 green before pinned squash at 12:46:09 UTC. Main 58b156cbe401fcd4da12b627e50fb2d2a13bb1f1 matches tested integration tree e8a382ba87525df746c00a41c5ae870903f81606 (50 focused passes, 890 importer passes on the earlier source-identical candidate). This is partial Q5a qualification only, not closure of Q5 or a numbered milestone.
+
+
+## Q4 crosswalk exact-head receipt (2026-12-15)
+
+PR #1078 head 61662f709e2d13698d2e8724ced0e05de990f2c5 passed aggregate CI 49541376130 and full-preflight 49541371450 before pinned squash 80f80afdcc017ceca817683c36b7bf6e55b9d7f5 at 13:11:42 UTC. Merged tree c0394abcaad8cfa334fd8a532a03258868f3e474 matches the tested integration; ledger regression passed. Evidence-only crosswalk, not Q4 closure or a new numbered milestone.
