@@ -6,12 +6,23 @@ No cloud transport is selected by this module.
 """
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
+from . import iron_god_backlog as backlog
 from . import iron_god_task_decomposer as task_decomposer
 
 TRANSIENT = frozenset({"WORKER_INTERRUPTED", "LEASE_EXPIRED", "TRANSIENT_IO", "MODEL_TIMEOUT"})
 MISSING_ORACLE = frozenset({"NEEDS_ACCEPTANCE_EXAMPLES", "NEEDS_INDEPENDENT_ACCEPTANCE_EVIDENCE"})
+# A fresh planning counter cannot reopen a canonical exclusion. A separate
+# evidence-bound recovery contract may later authorize a different strategy;
+# this generic advisory selector must not manufacture that contract.
+SELF_RECOVERY_EXCLUDED = frozenset({
+    "NOT_APPROVED", "ATTEMPTS_EXHAUSTED", "REPEATED_FAILED_SOURCE",
+    "DIRECTED_ATTEMPT_SPENT", "ENVIRONMENT_ATTEMPTS_EXHAUSTED",
+    "ENGINEERING_RECOVERY_REQUIRED", "ALREADY_COMPLETE", "ASSIGNED_ELSEWHERE",
+    "FILES_RESERVED_BY_OTHER_DEVELOPER", "IN_FLIGHT", "WAITING_ON_DEPENDENCY",
+})
 MAX_RETRIES = 2
 
 
@@ -42,12 +53,21 @@ def recovery_decision(
     # acceptance/scope, planning tasks and unsupported native sources must not
     # get a recovery decision the executor can never carry out.
     if (attempts < MAX_RETRIES and reason not in MISSING_ORACLE
+            and reason not in SELF_RECOVERY_EXCLUDED
             and isinstance(request.get("route"), dict)
             and task_decomposer.decomposable(request)):
         return {"action": "DECOMPOSE_LOCAL", "request_id": ident, "reason": reason}
+    # Revisions of a failed task are not genuinely independent alternatives.
+    # Duplicate identities cannot be trusted as one authoritative eligibility
+    # observation (even if the first row appears approved).
+    counts = Counter(candidate["id"] for candidate in eligible_alternatives
+                     if isinstance(candidate, dict) and isinstance(candidate.get("id"), str))
+    lineage = backlog.lineage_base(ident)
     for candidate in eligible_alternatives:
         if (isinstance(candidate, dict) and isinstance(candidate.get("id"), str)
-                and candidate["id"] != ident and candidate.get("eligible") is True
+                and candidate["id"].strip() and counts[candidate["id"]] == 1
+                and backlog.lineage_base(candidate["id"]) != lineage
+                and candidate.get("eligible") is True
                 and candidate.get("owner_approved") is True):
             return {"action": "CONTINUE_OTHER_LOCAL", "request_id": candidate["id"],
                     "blocked_request_id": ident, "reason": reason}

@@ -360,6 +360,25 @@ release observation. No legacy caller binding or historical-release proof
 yet. Exact-head CI/preflight and independent review pending; no additional
 numbered milestone is ticked.
 
+## Q5a ? bounded alternate-work advice (candidate)
+
+While Q1.1 and Q4 importer/merge qualification is in progress, the
+existing recovery selector is hardened independently. A generic recovery
+counter cannot reopen a canonical exclusion (including NOT_APPROVED,
+ATTEMPTS_EXHAUSTED, REPEATED_FAILED_SOURCE, DIRECTED_ATTEMPT_SPENT
+and environmental exhaustion) merely because the old request can be
+decomposed. Alternative selection retains the blocked request identity,
+rejects revisions of the same lineage and ambiguous duplicate candidate
+IDs, and may continue an independently approved/eligible different task.
+Ten red-first fixture failures demonstrate the prior false-positive
+advice; the existing size-recovery path is preserved.
+
+This is advisory selection only, not evidence of a new worker launch.
+Existing dispatch, attempt, owner, lease and resource checks remain.
+Category-specific investigation and verified changed-method/decomposition
+for the excluded parent still need Q5 follow-up; no numbered milestone
+or live throughput is newly qualified.
+
 ## Safe operating facts
 
 - Main implementation worktree:
