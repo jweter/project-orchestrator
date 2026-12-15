@@ -16,7 +16,9 @@ Q1 candidate engineering coverage only; no numbered milestone or live demonstrat
 
 Reproduced with a real disposable Git repository, exact-head fixture verification receipt,
 guarded local acceptance (test-only authority), SQLite acceptance intent and immutable
-publication contract. Synthetic remote events advance the real durable publication row to
+publication contract. This second fixture supplies a synthetic FULL verification
+receipt at the verification boundary; unlike the first two cases, it does not
+execute the product regression itself. Synthetic remote events advance the real durable publication row to
 MERGED; reopening the SQLite store proves the state survived. The actual refill_repository
 path still skips s1 as PENDING and returns no request for dependent s2 unless a separate
 legacy backlog completion or external_done input is supplied. No actual remote, provider,

@@ -264,9 +264,11 @@ has been established by these tests. No activation or migration claimed.
 
 ## Build queue evidence
 
-- Q0: reconciliation merged in #1062 (aggregate test 49419574817 succeeded;
-  full preflight 49419601767 was still running when the PR was merged).
-  Historical milestone qualification is distinct from compliance with merge order.
+- Q0: reconciliation merged in #1062 at 23:40:53 UTC on 2026-12-14.
+  On exact head `ddf3e435f06a369282205b15abace2a78dbd52ba`, aggregate
+  test 49419574817 and full preflight 49419601767 succeeded; the latter
+  completed at 23:58:36 UTC, after the merge. Retrospective qualification
+  is distinct from compliance with merge order.
 - Q1: candidate-only roadmap-to-publication trace in
   `tests/test_iron_god_slice_trace_e2e.py`; two focused cases passed and
   Q1-TRACE-001 reproduced the missing legacy durable-publication/refill bridge
