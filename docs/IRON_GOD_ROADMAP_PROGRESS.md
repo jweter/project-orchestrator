@@ -291,6 +291,29 @@ Q3 consolidation and its regression evidence are still required.
 Exact-head CI and full preflight for the Q2 documentation PR remain
 pending; this entry qualifies no additional numbered IG milestones.
 
+## Q3 canonical eligibility (candidate evidence)
+
+The local candidate reuses the existing conservative mutation-scope
+comparison in backlog, draft admission, advisory offload, capable builder,
+resident selection, conflict-aware scheduling and late dispatch. It preserves
+known-empty reservation inventories, concrete-path validation and existing
+owner, lease, base and resource fences. Malformed stale-dispatch inventories
+cannot release a repository merely by coercing strings or mappings to lists.
+
+At local code head `745577885d4b0fae1e4ae58dec0e0121a9993066`, importer
+batches A-D passed 2,213 tests across 101 of 104 manifest files, with one
+strict expected failure (Q1-TRACE-001). Batch E and full-suite qualification
+are not yet complete. Integrated code head
+`b24b04b8788df973dfea1b5b6cccfe6e0599704b` on Q2's candidate preserves
+all executable/test inputs; Ruff and 27 focused tests passed. These are local
+candidate receipts, not exact-head remote qualification. No numbered
+milestone is newly accepted and no live cutover is claimed.
+
+Q1.1 remains queued after Q2/Q3: repair the durable-publication to legacy
+roadmap-refill bridge and prove Q1-TRACE-001 without the strict xfail.
+Historical exact-head preflight authorization for IG-002/061/065/066
+remains owner-only; no historical verification refs or dispatches created.
+
 ## Safe operating facts
 
 - Main implementation worktree:
