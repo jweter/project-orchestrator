@@ -416,6 +416,24 @@ remain excluded. This recognizes already authenticated delivery, not
 new admission, authority or a production caller binding. No numbered
 milestone is newly qualified.
 
+## Q1.1g ? explicit legacy caller binding (candidate)
+
+The existing refill_from_roadmaps selection now accepts an explicit
+durable store and release observer. A runtime-admitted canonical slice
+with an acceptance intent, including its numeric repairs, is held
+from legacy redispatch even if an old backlog row remains approved.
+Unavailable intent reads are negative holds, not proof of delivery.
+The exact authenticated delivery can project a matching admitted item
+as done in a transient selection view, without writing fake MERGED
+rows. Unverified held items do not count as done; same-slice replay
+requests are suppressed before draft/routing output. Tests use the
+actual refill caller with disposable Git and SQLite and fake remote
+edges. This covers direct admitted roadmap revisions, not every
+decomposed child path, late dispatch races, or installed supervisor
+composition. The runtime must supply its existing store; no database
+location, live transition, or new execution authority is inferred.
+Q1-TRACE-001 remains strict on the unbound path.
+
 ## Safe operating facts
 
 - Main implementation worktree:
