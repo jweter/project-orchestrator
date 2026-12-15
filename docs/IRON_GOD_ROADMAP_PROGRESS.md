@@ -472,6 +472,24 @@ remain excluded. This recognizes already authenticated delivery, not
 new admission, authority or a production caller binding. No numbered
 milestone is newly qualified.
 
+## Q1.1g ? explicit legacy caller binding (candidate)
+
+The existing refill_from_roadmaps selection now accepts an explicit
+durable store and release observer. A runtime-admitted canonical slice
+with an acceptance intent, including its numeric repairs, is held
+from legacy redispatch even if an old backlog row remains approved.
+Unavailable intent reads are negative holds, not proof of delivery.
+The exact authenticated delivery can project a matching admitted item
+as done in a transient selection view, without writing fake MERGED
+rows. Unverified held items do not count as done; same-slice replay
+requests are suppressed before draft/routing output. Tests use the
+actual refill caller with disposable Git and SQLite and fake remote
+edges. This covers direct admitted roadmap revisions, not every
+decomposed child path, late dispatch races, or installed supervisor
+composition. The runtime must supply its existing store; no database
+location, live transition, or new execution authority is inferred.
+Q1-TRACE-001 remains strict on the unbound path.
+
 ## Q1.1c and Q4a post-merge exact-head qualification (2026-12-15)
 
 - Q1.1c PR #1073 exact head `8fadc3499955ef393d97cc5dba2eda5f0415cb2f`: aggregate CI `49544131845` passed 13:04:03 UTC; external squash `212486964f96e05c5f9b74026d98fcf2373d15df` at 13:04:10 UTC, tree `319717fb76f8a07e78b1e3c869b9a901291c69e9` matches the tested 473-pass/1 strict-xfail integration. Exact-head full-preflight `49544448300` passed 13:27:50 UTC, **after** merge. Q1-TRACE-001 remains open.
@@ -606,7 +624,11 @@ in-flight or spent work, partial acceptance, and replay without duplicate
 children. No changes to product graphs, legacy backlog, runtime state,
 dispatch or owner controls are made by this evidence-only slice.
 
+## Preflight throughput — slot fixture reuse (candidate)
 
+CI 49541376130 module timings report 360.61 seconds across 85 product-slot cases. The slot fixture rebuilt three seed/bare repositories per case; the product-lane fixture already uses private physical copies of immutable module-scoped seeds. Reuse that isolation pattern for slots, preserving all existing cases and real Git operations; add an independent remote/branch/config regression. On the four sampled cases, baseline setup 2.73–2.82 seconds each versus 0.72–0.85 seconds each after template creation (observational, overlapping local workloads). Baseline 4 passed in 23.56 seconds; candidate 5 passed including new regression in 19.84 seconds. Full module and exact-head CI/preflight qualification pending. No timeout, gate, or numbered milestone changed; not a proof that this alone resolves remote preflight timeouts.
+
+Prior exact candidate 4fb839262ae798120ceb72a1a65b8c0fb600c550 passed aggregate CI 49552504911 and full preflight 49552497112. Fresh qualification required for the integration head. No numbered milestone newly qualified.
 
 ## Q4b - persisted decomposition qualification (candidate)
 

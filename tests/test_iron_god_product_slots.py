@@ -22,13 +22,19 @@ DENIED = SimpleNamespace(permitted=False, reasons=("OWNER_CONTROL_ACTIVE",))
 RELEASE = "a" * 40
 
 
-@pytest.fixture
-def world(tmp_path_factory, monkeypatch):
-    root = tmp_path_factory.mktemp("ig-slots")
-    templates = root / "templates"
+@pytest.fixture(scope="module")
+def slot_remote_templates(tmp_path_factory):
+    """Seed once; make_env copies every repository into a private test root."""
+    templates = tmp_path_factory.mktemp("slot-seeds")
     for repo in REPOS:
         remote(templates, repo.split("/")[1])
-    env = make_env(root / "isolated", templates)
+    return templates
+
+
+@pytest.fixture
+def world(tmp_path_factory, monkeypatch, slot_remote_templates):
+    root = tmp_path_factory.mktemp("ig-slots")
+    env = make_env(root / "isolated", slot_remote_templates)
     cfg = env.policy["portfolio_rotation"]
     backlog_env(env, [])
     env.policy["portfolio_rotation"].update(cfg, planning="backlog", development_slots=19,
@@ -64,6 +70,25 @@ def world(tmp_path_factory, monkeypatch):
     env.product, env.processes, env.launches, env.step, env.identity, env.github = (
         product, processes, launches, step, identity, github)
     return env
+
+
+def test_slot_world_keeps_shared_templates_isolated(world, slot_remote_templates, tmp_path):
+    repo = REPOS[0]
+    name = repo.split("/")[1]
+    template = slot_remote_templates / "github" / f"{name}.git"
+    original = git(template, "rev-parse", "main")
+    other = make_env(tmp_path / "other", slot_remote_templates)
+    assert git(world.remotes[repo], "rev-parse", "main") == original
+    git(world.remotes[repo], "branch", "private-slot-test", original)
+    git(world.remotes[repo], "config", "user.name", "Slot test identity")
+    for remote_path in (other.remotes[repo], template):
+        assert "private-slot-test" not in git(remote_path, "branch")
+        assert "Slot test identity" not in (remote_path / "config").read_text(encoding="utf-8")
+        assert git(remote_path, "rev-parse", "main") == original
+    for env in (world, other):
+        assert Path(git(env.remotes[repo], "remote", "get-url", "origin")).resolve() == (
+            env.tmp / "seed" / name
+        ).resolve()
 
 
 def install_milestone(env, monkeypatch, n, *, conflicting=False):
