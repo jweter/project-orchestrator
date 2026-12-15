@@ -291,6 +291,15 @@ Q3 consolidation and its regression evidence are still required.
 Exact-head CI and full preflight for the Q2 documentation PR remain
 pending; this entry qualifies no additional numbered IG milestones.
 
+## Q1.1a — durable publication evidence boundary (candidate)
+
+An explicit read-only adapter requires matching durable acceptance and
+publication identities plus authenticated current-release observation
+before projecting an admitted roadmap ID as done. This does not wire the
+legacy caller or retire Q1-TRACE-001; see IRON_GOD_SLICE_TRACE_FINDINGS.md.
+Exact-head CI/preflight and independent review pending; no additional
+numbered milestone is ticked.
+
 ## Safe operating facts
 
 - Main implementation worktree:
