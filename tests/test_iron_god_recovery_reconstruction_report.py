@@ -259,3 +259,37 @@ def test_symbolic_protected_inventory_is_not_clean(tmp_path):
     )
     assert not report.clean
     assert "REF_INVENTORY_UNAVAILABLE" in report.inventory_issues
+
+def test_mixed_orphan_and_quarantine_stay_visible_until_evidence_changes(tmp_path):
+    repo = _init_repo(tmp_path / "repo")
+    known = _add_worktree(repo, tmp_path / "wt-known", "known-branch")
+    stray = _add_worktree(repo, tmp_path / "wt-stray", "stray-branch")
+    state = _authorized_state_root(tmp_path)
+    path = known / "unresolved.py"
+    path.write_text("unfinished = True\n", encoding="utf-8")
+    requests = (SliceReconstructionRequest("slice-x", "M-x"),)
+    names = frozenset({repo.name, known.name})
+
+    def observe(registry):
+        return build_recovery_reconstruction_report(
+            repo, state, requests, known_worktree_names=registry,
+        )
+
+    for _ in range(2):
+        report = observe(names)
+        assert report.has_orphaned_worktree and report.has_quarantined_worktree
+        assert not report.clean
+        by_name = {entry.worktree_name: entry for entry in report.worktree_bootstrap}
+        assert by_name[known.name].classification == "QUARANTINED"
+        assert by_name[stray.name].classification == "ORPHANED"
+        assert path.read_text(encoding="utf-8") == "unfinished = True\n"
+
+    # Simulate reviewed resolution in a disposable fixture, never automatic cleanup.
+    _git(known, "add", "unresolved.py")
+    _git(known, "commit", "-qm", "reviewed fixture work")
+    report = observe(names)
+    assert not report.has_quarantined_worktree
+    assert report.has_orphaned_worktree and not report.clean
+    report = observe(names | {stray.name})
+    assert report.clean
+    assert path.exists() and stray.exists()
