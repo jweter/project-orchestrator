@@ -396,6 +396,26 @@ and local-first continuation are unchanged. This does not supply an
 atomic remote snapshot or the missing production caller binding.
 No additional numbered milestone is ticked.
 
+## Q1.1a retrospective qualification
+
+PR #1067 squash-merged as `ab77c63772cbf55071a5e627b6c69c5a691d0955`.
+Exact head `c34e096463061084b80d300ee1c5dffa8391838e` passed
+aggregate test 49453997693 and full preflight 49454715275. The
+preflight completed after the merge; this is retrospective test
+qualification, not merge-order compliance. The caller binding and
+Q1-TRACE-001 remain open. No numbered milestone is newly qualified.
+
+## Q1.1f ? canonical repair identity (candidate)
+
+Admission and completion formerly disagreed on multi-step numbered
+repairs: the canonical revision parser accepted them, while completion
+matched only one suffix. Use the existing canonical revision parser
+for delivered repair IDs and numeric ordering. Three positive
+regressions failed before the fix; four malformed repair identities
+remain excluded. This recognizes already authenticated delivery, not
+new admission, authority or a production caller binding. No numbered
+milestone is newly qualified.
+
 ## Safe operating facts
 
 - Main implementation worktree:
