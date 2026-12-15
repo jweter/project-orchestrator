@@ -5,6 +5,27 @@ IG-001 through IG-086; three major milestone demonstrations). This ledger
 records verified engineering outputs; it does not replace or redefine that
 roadmap.
 
+## Q7a - real-baseline local slice validation (candidate, 2026-12-15)
+
+The local-slice validator now optionally accepts a caller-verified commit
+SHA and passes it to both compiler calls. Explicit placeholder SHAs are
+rejected; legacy dry runs are labelled non-evidence. A supplied SHA alone
+does not prove repository identity, capability, or authority.
+
+Read-only validation of the unchanged main capability graph at verified
+checkout 1c0bc521b783841b669b0bc3fb1306b0348da7c9:
+- iron-god-exclusive-activation-proof: rejected for missing capability_level;
+  production activation remains owner-only.
+- fix-it-ci-profile-candidate: rejected for missing capability_level; it
+  also waits on the cutover dependency. Do not invent a measured level.
+
+Both CLI runs used --baseline-sha with that actual main commit, not a
+placeholder. Routing was explicitly skipped because no measured profile
+was supplied. Neither graph row qualifies for local execution. Q7 remains
+open: the full numbered roadmap inventory, valid SliceSpecs and measured
+routing evidence have not been established. Q6 metadata is qualifying in
+#1087; Q1.1/Q4/Q5 remain blocked or in qualification. No numbered tick.
+
 ## Status legend
 
 - \`[x]\`: implementation exists in local candidate, full orchestrator preflight
@@ -35,7 +56,7 @@ At this observation, Q1.1f #1077 (head 5ecc3ec68382bf665ef610ac10808325cd1ebc36)
 has CI 49570868891 success but no exact-head full-preflight located.
 Q1.1g #1079 (head 25282fed3484b5fed990d7d2eea09618c24f5fd2)
 has CI 49608228534 success; full-preflight 49610692077 was in progress
-at its 18:15:05 UTC merge and remains unqualified at this observation.
+at its 18:15:05 UTC merge. The run subsequently failed (2400.047s test timeout, no failed test nodes); this head remains unqualified.
 Historical owner-gated IG-002/061/065/066 remain unticked.
 
 ## Phase 0 — Authority and safety specification
@@ -277,6 +298,24 @@ No continuous production metrics, physical reboot/state-loss demonstration,
 live publication outage recovery or native end-to-end portfolio qualification
 has been established by these tests. No activation or migration claimed.
 
+### Qualified follow-up receipts (2026-12-15, 19:43 UTC)
+
+- Q4b #1082: exact head a58e2c314717f5ab21b8a34544228a5b12566d11,
+  aggregate CI 49620971139 and full preflight 49621053028 passed before
+  squash 146aaf352690a043d0a3f57590887a2a2a0ebb67. Current-main
+  compatibility: 359 passed, 1 existing strict xfail; merged tree
+  fa8dc73dba6366ddf54fda2b536b474112a58d03 matched the tested tree.
+  Q4 remains partial.
+- IG-062 follow-up #1085: exact head 61409375fbcfc58847c8b994378760de514dedbf,
+  aggregate CI 49622269958 and full preflight 49622261498 passed before
+  squash c673b4d680d2c2705caa0eaaed0fdf2af272ab98. Current-main
+  compatibility: 43 passed; merged tree 29be2037c0196b7be8c7ca25bc0889e6fa037842
+  matched the tested tree. Twelve additional issue-importer regression cases.
+  This is follow-up coverage for an already counted milestone.
+
+Neither receipt adds a numbered milestone. The four historical rows remain
+unticked; Q1-TRACE-001 and production exit gates remain open.
+
 ## Major demonstrations
 
 - [ ] Milestone 1: GitHub outage cannot stop development and two milestones
@@ -496,6 +535,24 @@ remain excluded. This recognizes already authenticated delivery, not
 new admission, authority or a production caller binding. No numbered
 milestone is newly qualified.
 
+## Q1.1h ? explicit product-turn binding and late replay veto (candidate)
+
+Pass the caller's existing durable store/observer through
+advance_product_lane into refill_from_roadmaps. Hold runtime-admitted
+canonical revisions with a durable acceptance intent before selection;
+the MVE and already-admitted coding paths retain the same veto. Report
+reconciliation rather than idle for held work. Re-read the selected
+admission and acceptance facts at the existing final backlog admission
+boundary. A sibling revision omitted from the selection view must still
+veto replay; unavailable intent reads do not grant authority. Preserve
+the transient verified done projection and static backlog behavior.
+Four regressions reproduce the missing binding and omitted-sibling gap.
+This is an explicit API seam with hermetic tests, not proof that an
+installed supervisor provides its authoritative store, and not an
+atomic cross-process reservation or late execution guarantee.
+No owner-control files, live database paths or activation changed.
+Q1-TRACE-001 remains strict on the unbound path.
+
 ## Q1.1g ? explicit legacy caller binding (candidate)
 
 The existing refill_from_roadmaps selection now accepts an explicit
@@ -664,30 +721,34 @@ mutating the plan or claiming completion. Legacy plans without the field
 retain their prior behavior; current runtime routing remains independent.
 Exact-head CI, preflight and importer evidence pending.
 
-## Q1.1h ? explicit product-turn binding and late replay veto (candidate)
+## Preflight fixture improvement qualification and Q6a metadata (2026-12-15)
 
-Pass the caller's existing durable store/observer through
-advance_product_lane into refill_from_roadmaps. Hold runtime-admitted
-canonical revisions with a durable acceptance intent before selection;
-the MVE and already-admitted coding paths retain the same veto. Report
-reconciliation rather than idle for held work. Re-read the selected
-admission and acceptance facts at the existing final backlog admission
-boundary. A sibling revision omitted from the selection view must still
-veto replay; unavailable intent reads do not grant authority. Preserve
-the transient verified done projection and static backlog behavior.
-Four regressions reproduce the missing binding and omitted-sibling gap.
-This is an explicit API seam with hermetic tests, not proof that an
-installed supervisor provides its authoritative store, and not an
-atomic cross-process reservation or late execution guarantee.
-No owner-control files, live database paths or activation changed.
-Q1-TRACE-001 remains strict on the unbound path.
+PR #1083 exact head fcf2023107337376d636a871e4b74da21b163205:
+aggregate CI 49610016021 and full preflight 49610114219 passed before
+squash 000ce8ee4edd0fae929b507a545a0dfb81f68c97 at 18:39:43 UTC.
+Current-main integration tests: 87 passed; merged tree
+3cff423dab4c4a6be80c557a38c9a27273674305 matches the tested tree.
+No test coverage or timeout was removed.
+
+Q1.1 is blocked on production authoritative-store composition (the
+supervisor's commissioning_products caller does not bind the existing
+durable store); #1081 is published and qualifying. Q4b #1082 is merged and qualified (Q4 remains partial); Q5b #1080 has passed exact-head CI/preflight but needs conflict resolution against current main. Q6a can proceed
+independently without changing those paths.
+
+Q6a adds advisory work_type tags to the 29 proposed static backlog
+items, based on their existing objectives. All other fields and all
+non-proposed entries remain unchanged; no approval or scheduling
+behavior changes. Existing recovery proofs bind full admitted items,
+so this slice deliberately avoids retagging previously approved,
+done, or retired records. Untagged old items remain valid. Dynamic
+item tagging and fair repository/type rotation are still unfinished.
+This is candidate evidence, not a numbered milestone tick.
 
 ## Q4b exact-head qualification (2026-12-15)
 
-PR #1082 head a58e2c314717f5ab21b8a34544228a5b12566d11 passed
-CI 49620971139 and full preflight 49621053028 before pinned squash
+PR #1082 head a58e2c314717f5ab21b8a34544228a5b12566d11 passed CI
+49620971139 and full preflight 49621053028 before pinned squash
 146aaf352690a043d0a3f57590887a2a2a0ebb67 at 19:30:37 UTC.
-Current-main compatibility: 359 passed, 1 strict xfail on e9a1570bb06506feaf08025691bd29f206a4a173;
-merged tree fa8dc73dba6366ddf54fda2b536b474112a58d03 matched the tested tree.
-The earlier importer manifest qualified a prior integration. Q4 remains partial;
-no numbered milestone increment.
+Current-main compatibility: 359 passed, 1 strict xfail on e9a1570b;
+merged tree fa8dc73dba6366ddf54fda2b536b474112a58d03 matched.
+Q4 remains partial; no numbered milestone increment.
