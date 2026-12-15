@@ -743,7 +743,10 @@ No extra numbered milestone is ticked. Q1.1 and Q4 remain ahead of Q8
 for implementation and merge order; this independent test avoids
 invalidating their in-progress importer runs.
 
-## Q8b - post-squash successor tree evidence (2026-12-15, candidate)
+## Q8b - post-squash successor tree evidence (2026-12-15, merged)
+
+- PR #1095 exact head `c25b8efa61c47e117b82bcad6c310794748a9a5b`: aggregate CI `49644765902` and full-preflight `49644760035` succeeded before squash `cd746318c55a345023fb068defa4faef29b8aa25` at 21:37:31 UTC.
+- Current-main compatibility receipt (mailbox seq 2334/2336): main `5f40ff29ecb5370978d8f213ac803381954289dc`, Ruff clean, 33 tests passed across the outage, post-merge synchronization and ledger tests; tested tree `d8cb2ae38653d6aac1e09c3c903a7d8799441b3b` matched the squash tree. This is recorded qualification, not a fresh local test run.
 
 The existing two-milestone outage fixture now proposes a separate commit
 with B's complete protected tree and the observed squash of A as its sole
