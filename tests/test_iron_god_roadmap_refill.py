@@ -1594,6 +1594,36 @@ def test_invalid_slicespec_baseline_never_creates_request():
     assert result["direction_required"]
 
 
+@pytest.mark.parametrize("suffix", ["-r1-r2", "-r10-r3", "-r2-r1-r4"])
+def test_q11_canonical_nested_revision_delivery_advances_slice(suffix):
+    payload = graph(PORTFOLIO[0], slices=two_slices())
+    item = first_item_of(payload)
+    base = item["id"]
+    ident = base + suffix
+    assert refill.revision_key(base, ident) is not None
+    delivered = frozenset({ident})
+    before = copy.deepcopy(payload)
+    projected = refill.with_lane_progress(PORTFOLIO[0], payload, [item], {},
+                                          durable_done=delivered)
+    row = projected["capabilities"][0]["slices"][0]
+    assert row["state"] == "VERIFIED_COMPLETE"
+    assert row["verification"] == [f"authenticated durable publication for {ident} merged on GitHub"]
+    result = refill.derive(PORTFOLIO[0], HEAD, payload, SOURCE, items=[item], state={},
+                           durable_done=delivered)
+    assert [request["slice"] for request in result["requests"]] == ["s2"]
+    assert payload == before
+
+
+@pytest.mark.parametrize("suffix", ["-r1-r0", "-r1-r01", "-r1-r2-other", "-r01-r2"])
+def test_q11_malformed_nested_revision_never_advances_slice(suffix):
+    payload = graph(PORTFOLIO[0], slices=two_slices())
+    item = first_item_of(payload)
+    assert refill.revision_key(item["id"], item["id"] + suffix) is None
+    result = refill.derive(PORTFOLIO[0], HEAD, payload, SOURCE, items=[item], state={},
+                           durable_done=frozenset({item["id"] + suffix}))
+    assert all(request["slice"] != "s2" for request in result["requests"])
+
+
 def test_q4_refill_records_measured_smaller_levels_without_changing_parent(tmp_path):
     repository = PORTFOLIO[0]
     clone, head = product(tmp_path, repository, level_graph(repository, 2))
