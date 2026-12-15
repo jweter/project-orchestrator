@@ -280,6 +280,14 @@ has been established by these tests. No activation or migration claimed.
   durable-publication/refill gap. No additional numbered milestone or live
   autonomous operation is claimed.
 
+- Development loop and ordered build queue: #1066 squash-merged as
+  `06d4505474cd7d10c268bfb871127837bbc92f12` at 03:18:48 UTC on
+  2026-12-15. Exact head `1ba62904212b1099d5bfac403ca34f6a3dfee725`
+  passed aggregate test 49450523415 and full preflight 49450515776.
+  The preflight completed after the merge; this is retrospective
+  qualification, not compliance with the required merge order.
+  No additional numbered milestone is accepted.
+
 ## Q2 eligibility baseline (candidate evidence)
 
 The source-only call graph and five findings are recorded in
