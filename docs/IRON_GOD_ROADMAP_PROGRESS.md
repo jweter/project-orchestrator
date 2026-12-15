@@ -56,7 +56,7 @@ At this observation, Q1.1f #1077 (head 5ecc3ec68382bf665ef610ac10808325cd1ebc36)
 has CI 49570868891 success but no exact-head full-preflight located.
 Q1.1g #1079 (head 25282fed3484b5fed990d7d2eea09618c24f5fd2)
 has CI 49608228534 success; full-preflight 49610692077 was in progress
-at its 18:15:05 UTC merge and remains unqualified at this observation.
+at its 18:15:05 UTC merge. The run subsequently failed (2400.047s test timeout, no failed test nodes); this head remains unqualified.
 Historical owner-gated IG-002/061/065/066 remain unticked.
 
 ## Phase 0 — Authority and safety specification
@@ -684,3 +684,35 @@ after the fix. The projection exposes CHILD_LEVEL_NOT_QUALIFIED without
 mutating the plan or claiming completion. Legacy plans without the field
 retain their prior behavior; current runtime routing remains independent.
 Exact-head CI, preflight and importer evidence pending.
+
+## Preflight fixture improvement qualification and Q6a metadata (2026-12-15)
+
+PR #1083 exact head fcf2023107337376d636a871e4b74da21b163205:
+aggregate CI 49610016021 and full preflight 49610114219 passed before
+squash 000ce8ee4edd0fae929b507a545a0dfb81f68c97 at 18:39:43 UTC.
+Current-main integration tests: 87 passed; merged tree
+3cff423dab4c4a6be80c557a38c9a27273674305 matches the tested tree.
+No test coverage or timeout was removed.
+
+Q1.1 is blocked on production authoritative-store composition (the
+supervisor's commissioning_products caller does not bind the existing
+durable store); #1081 is published and qualifying. Q4b #1082 is merged and qualified (Q4 remains partial); Q5b #1080 has passed exact-head CI/preflight but needs conflict resolution against current main. Q6a can proceed
+independently without changing those paths.
+
+Q6a adds advisory work_type tags to the 29 proposed static backlog
+items, based on their existing objectives. All other fields and all
+non-proposed entries remain unchanged; no approval or scheduling
+behavior changes. Existing recovery proofs bind full admitted items,
+so this slice deliberately avoids retagging previously approved,
+done, or retired records. Untagged old items remain valid. Dynamic
+item tagging and fair repository/type rotation are still unfinished.
+This is candidate evidence, not a numbered milestone tick.
+
+## Q4b exact-head qualification (2026-12-15)
+
+PR #1082 head a58e2c314717f5ab21b8a34544228a5b12566d11 passed CI
+49620971139 and full preflight 49621053028 before pinned squash
+146aaf352690a043d0a3f57590887a2a2a0ebb67 at 19:30:37 UTC.
+Current-main compatibility: 359 passed, 1 strict xfail on e9a1570b;
+merged tree fa8dc73dba6366ddf54fda2b536b474112a58d03 matched.
+Q4 remains partial; no numbered milestone increment.
