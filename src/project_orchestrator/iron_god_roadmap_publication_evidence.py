@@ -13,10 +13,11 @@ from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlencode
 
-from .iron_god_post_merge_sync import PostMergeSyncError, ReleaseSyncObserver
+from .iron_god_post_merge_sync import PostMergeSyncError, ReleaseSyncObserver, _exact_sha
 from .iron_god_portfolio_merger import PORTFOLIO_REPOS
 from .iron_god_publication_job import PublicationJob
 from .local_first_state import LocalFirstState, LocalStateError
+from .iron_god_state_reconstruction import _git_read
 
 _SHA = re.compile(r"[0-9a-f]{40}")
 
@@ -27,11 +28,11 @@ class RoadmapReleaseObserver(ReleaseSyncObserver):
     def find_merged_pr(self, job: PublicationJob) -> int:
         """Return a lookup hint, not proof of a release.
 
-        The inherited exact release observer must still verify the selected PR,
+        The roadmap release observer must still verify the selected PR,
         its squash parent and tree, and the current authenticated remote tip.
         """
         try:
-            if (job.repository not in PORTFOLIO_REPOS or job.current_state != "MERGED"
+            if (job.repository not in PORTFOLIO_REPOS or job.current_state not in {"MERGED", "RELEASE_SYNCED"}
                     or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", job.publication_id)
                     or job.publication_branch != "iron-god/publication/" + job.publication_id
                     or not _SHA.fullmatch(job.accepted_sha)
@@ -72,6 +73,49 @@ class RoadmapReleaseObserver(ReleaseSyncObserver):
         except Exception as exc:
             raise PostMergeSyncError("PUBLICATION_LOOKUP_UNAVAILABLE") from exc
 
+    def observe_roadmap_release(self, clone: Path, job: PublicationJob, pr_number: int,
+                                released_head: str) -> str:
+        """Prove delivery at the current release or in its authenticated history.
+
+        This is not a queue-base rewrite or proof that later code retains the
+        delivered feature. Require the exact squash parent/tree, protected
+        local acceptance and agreement between local Git and GitHub ancestry.
+        """
+        try:
+            identity = self._release_identity(clone, job, pr_number)
+            _repo_id, merged, merged_tree, tip, local_tree = identity
+            if (not all(_exact_sha(v) for v in (merged, merged_tree, tip, local_tree))
+                    or tip != released_head or merged == job.github_base_sha
+                    or merged_tree != local_tree):
+                raise PostMergeSyncError("ROADMAP_RELEASE_IDENTITY_UNVERIFIED")
+            if merged == tip:
+                return tip
+            root = f"repos/{job.repository}"
+
+            def ancestry() -> None:
+                if (_git_read(clone, "cat-file", "-t", tip) != "commit"
+                        or _git_read(clone, "rev-parse", merged + "^{tree}") != merged_tree
+                        or _git_read(clone, "merge-base", merged, tip) != merged):
+                    raise PostMergeSyncError("LOCAL_RELEASE_ANCESTRY_UNVERIFIED")
+                comparison = self._get(f"{root}/compare/{merged}...{tip}")
+                if (comparison["status"] != "ahead"
+                        or type(comparison["ahead_by"]) is not int or comparison["ahead_by"] <= 0
+                        or type(comparison["behind_by"]) is not int or comparison["behind_by"] != 0
+                        or comparison["base_commit"]["sha"] != merged
+                        or comparison["merge_base_commit"]["sha"] != merged):
+                    raise PostMergeSyncError("REMOTE_RELEASE_ANCESTRY_UNVERIFIED")
+
+            ancestry()
+            if self._release_identity(clone, job, pr_number) != identity:
+                raise PostMergeSyncError("ROADMAP_RELEASE_EVIDENCE_CHANGED")
+            ancestry()
+            return tip
+        except PostMergeSyncError:
+            raise
+        except Exception as exc:
+            raise PostMergeSyncError("ROADMAP_RELEASE_OBSERVATION_UNAVAILABLE") from exc
+
+
 def confirmed_roadmap_publications(
     *,
     state: LocalFirstState,
@@ -82,11 +126,10 @@ def confirmed_roadmap_publications(
     roadmap_ids: frozenset[str],
     pr_numbers: Mapping[str, int] | None,
 ) -> frozenset[str]:
-    """Return exact admitted IDs independently observed at the released tip.
+    """Return admitted IDs independently observed in the released lineage.
 
-    Deliberately narrow: historical releases and RELEASE_SYNCED jobs require
-    their own reconciliation proof. The caller must not use this result to
-    authorize a worker or block independent local-first acceptance.
+    Historical and synchronized jobs require the roadmap-specific observer.
+    Never use this result to authorize a worker or block local-first acceptance.
     """
     if (not isinstance(released_head, str) or not _SHA.fullmatch(released_head)
             or released_head == "0" * 40):
@@ -99,7 +142,7 @@ def confirmed_roadmap_publications(
         try:
             job = state.publication_job(ident)
             if (job.repository != repository or job.milestone_id != ident
-                    or job.current_state != "MERGED"):
+                    or job.current_state not in {"MERGED", "RELEASE_SYNCED"}):
                 continue
             intent = state.acceptance_intent(ident)
             if (intent is None or intent["state"] != "COMMITTED"
@@ -116,10 +159,16 @@ def confirmed_roadmap_publications(
                 number = observer.find_merged_pr(job)
             if type(number) is not int or number <= 0:
                 continue
-            evidence = observer.observe(clone, job, number, ())
-            if (evidence.repository != repository
-                    or evidence.new_released_sha != released_head):
-                continue
+            if isinstance(observer, RoadmapReleaseObserver):
+                if observer.observe_roadmap_release(clone, job, number, released_head) != released_head:
+                    continue
+            else:
+                if job.current_state != "MERGED":
+                    continue
+                evidence = observer.observe(clone, job, number, ())
+                if (evidence.repository != repository
+                        or evidence.new_released_sha != released_head):
+                    continue
             if pr_numbers is None and isinstance(observer, RoadmapReleaseObserver):
                 if observer.find_merged_pr(job) != number:
                     continue
