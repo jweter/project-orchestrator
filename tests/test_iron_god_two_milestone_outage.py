@@ -15,7 +15,8 @@ import pytest
 
 from project_orchestrator import iron_god_accepted_publication_transport as transport
 from project_orchestrator import local_first_state as local
-from project_orchestrator.iron_god_post_merge_sync import ReleaseSyncObserver
+from project_orchestrator.iron_god_post_merge_sync import PostMergeSyncError, ReleaseSyncObserver
+from project_orchestrator.iron_god_successor_reconciliation import observe_successor_tree
 from project_orchestrator.iron_god_publication_job import PublicationJob
 from project_orchestrator.iron_god_publication_lane import decide_active_publication
 from project_orchestrator.local_acceptance import (
@@ -254,3 +255,33 @@ def test_two_local_acceptances_survive_outage_and_first_squash_without_duplicate
     assert refs.get("milestone", "feature-B") == refs.accepted() == second
     assert store.snapshot()["milestones"] == accepted
     assert store.publication_job("feature-B") == b
+
+    # Q8b: a freshly proposed commit must preserve B's entire tree and
+    # have the exact observed release as its sole parent. The evidence
+    # alone cannot adopt the new identity or carry over B's verification.
+    observer = ReleaseSyncObserver(remote.api)
+    tree = git(repo, "rev-parse", second + "^{tree}")
+    candidate = git(repo, "commit-tree", tree, "-p", released, "-m", "fixture reconciled B")
+    before_refs = git(repo, "for-each-ref", "--format=%(refname) %(objectname)")
+    evidence = observe_successor_tree(repo, a, 1, b, candidate, observer=observer)
+    assert evidence.candidate_sha == candidate and evidence.candidate_tree_sha == tree
+    assert evidence.released_sha == released and evidence.original_accepted_sha == second
+    assert evidence.requires_fresh_verification and not evidence.can_publish
+    wrong_tree = git(repo, "rev-parse", first + "^{tree}")
+    wrong = git(repo, "commit-tree", wrong_tree, "-p", released, "-m", "wrong tree")
+    with pytest.raises(PostMergeSyncError, match="SUCCESSOR_TREE_MISMATCH"):
+        observe_successor_tree(repo, a, 1, b, wrong, observer=observer)
+    wrong = git(repo, "commit-tree", tree, "-p", first, "-m", "wrong parent")
+    with pytest.raises(PostMergeSyncError, match="SUCCESSOR_PARENT_MISMATCH"):
+        observe_successor_tree(repo, a, 1, b, wrong, observer=observer)
+    with pytest.raises(PostMergeSyncError, match="SUCCESSOR_IDENTITY_UNVERIFIED"):
+        observe_successor_tree(repo, a, 1, replace(b, github_base_sha=released),
+                               candidate, observer=observer)
+    remote.heads["main"] = candidate
+    with pytest.raises(PostMergeSyncError, match="REMOTE_DEFAULT_BRANCH_MOVED"):
+        observe_successor_tree(repo, a, 1, b, candidate, observer=observer)
+    remote.heads["main"] = released
+    assert git(repo, "for-each-ref", "--format=%(refname) %(objectname)") == before_refs
+    assert store.snapshot()["milestones"] == accepted
+    assert store.publication_job("feature-B") == b
+    assert remote.writes == [("push", a.publication_branch), ("pr", a.publication_branch)]

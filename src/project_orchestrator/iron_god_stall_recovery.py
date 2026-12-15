@@ -38,7 +38,8 @@ def recovery_decision(
     selector does not synthesize roadmap authority or acceptance examples.
     """
     ident = request.get("id")
-    if not isinstance(ident, str) or not ident:
+    if (not isinstance(ident, str) or not ident.strip() or ident != ident.strip()
+            or not backlog.lineage_base(ident)):
         return {"action": "BLOCK", "reason": "INVALID_REQUEST"}
     if not owner_authorized:
         return {"action": "PAUSE", "reason": "OWNER_CONTROL"}
@@ -60,12 +61,13 @@ def recovery_decision(
     # Revisions of a failed task are not genuinely independent alternatives.
     # Duplicate identities cannot be trusted as one authoritative eligibility
     # observation (even if the first row appears approved).
-    counts = Counter(candidate["id"] for candidate in eligible_alternatives
+    counts = Counter(candidate["id"].strip() for candidate in eligible_alternatives
                      if isinstance(candidate, dict) and isinstance(candidate.get("id"), str))
     lineage = backlog.lineage_base(ident)
     for candidate in eligible_alternatives:
         if (isinstance(candidate, dict) and isinstance(candidate.get("id"), str)
-                and candidate["id"].strip() and counts[candidate["id"]] == 1
+                and candidate["id"].strip() and candidate["id"] == candidate["id"].strip()
+                and backlog.lineage_base(candidate["id"]) and counts[candidate["id"]] == 1
                 and backlog.lineage_base(candidate["id"]) != lineage
                 and candidate.get("eligible") is True
                 and candidate.get("owner_approved") is True):
