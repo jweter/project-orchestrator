@@ -624,6 +624,12 @@ in-flight or spent work, partial acceptance, and replay without duplicate
 children. No changes to product graphs, legacy backlog, runtime state,
 dispatch or owner controls are made by this evidence-only slice.
 
+## Preflight throughput — slot fixture reuse (candidate)
+
+CI 49541376130 module timings report 360.61 seconds across 85 product-slot cases. The slot fixture rebuilt three seed/bare repositories per case; the product-lane fixture already uses private physical copies of immutable module-scoped seeds. Reuse that isolation pattern for slots, preserving all existing cases and real Git operations; add an independent remote/branch/config regression. On the four sampled cases, baseline setup 2.73–2.82 seconds each versus 0.72–0.85 seconds each after template creation (observational, overlapping local workloads). Baseline 4 passed in 23.56 seconds; candidate 5 passed including new regression in 19.84 seconds. Full module and exact-head CI/preflight qualification pending. No timeout, gate, or numbered milestone changed; not a proof that this alone resolves remote preflight timeouts.
+
+Prior exact candidate 4fb839262ae798120ceb72a1a65b8c0fb600c550 passed aggregate CI 49552504911 and full preflight 49552497112. Fresh qualification required for the integration head. No numbered milestone newly qualified.
+
 ## Q1.1h ? explicit product-turn binding and late replay veto (candidate)
 
 Pass the caller's existing durable store/observer through
