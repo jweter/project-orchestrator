@@ -81,17 +81,37 @@ def is_gate_line(text: str) -> bool:
     return bool(GATE_LINE.search(text))
 
 
+def _qualified_levels(request: dict[str, Any]) -> tuple[int, ...] | None:
+    """None denotes a legacy request; an explicit malformed ceiling is no qualification."""
+    if "qualified_local_levels" not in request:
+        return None
+    levels = request["qualified_local_levels"]
+    if (not isinstance(levels, list) or any(type(level) is not int for level in levels)
+            or levels not in ([1], [1, 2])):
+        return ()
+    return tuple(levels)
+
+
 def decomposable(request: dict[str, Any]) -> bool:
     """Only an authorized, executable roadmap slice routed to the stronger builder because of its size is decomposed.
 
-    Planning tasks, escalations, repositories nobody can build, undeclared levels and Level 1-2 slices are not.
+    Planning tasks, escalations, nested child plans and unqualified requests
+    are excluded. Fresh Level 2 work can be split when only Level 1 is measured.
     """
     route = request.get("route") or {}
     level = request.get("capability_level")
+    qualified = _qualified_levels(request)
+    # Old persisted requests retain the existing >=3 planning rule. Fresh
+    # requests carry measured qualification, never just the lane's maximum.
+    sized_out = (type(level) is int and (
+        level >= 3 if qualified is None else
+        bool(qualified) and level > max(qualified)
+        and route.get("reason") in {"SLICE_EXCEEDS_CALIBRATED_CAPABILITY", "LEVEL_BEYOND_PRODUCT_LANE"}
+    ))
     return (
         route.get("builder") == refill.CAPABLE
-        and type(level) is int
-        and level >= 3
+        and sized_out
+        and not request.get("decomposition")
         and not request.get("force_builder")
         and request.get("slice") != refill.PLANNING_SLICE
         and not str(request.get("id", "")).endswith(refill.ESCALATION_SUFFIX)
@@ -490,6 +510,9 @@ def validate_plan(
     shape = _plan_shape_problems(raw)
     if shape:
         return None, shape
+    qualified = _qualified_levels(request)
+    if qualified == ():
+        return None, ["NO_QUALIFIED_LOCAL_DECOMPOSITION_LEVEL"]
     problems: list[str] = []
     residual = raw.get("residual")
     if not isinstance(residual, list):
@@ -520,6 +543,9 @@ def validate_plan(
         if key != f"t{index}" or not KEY.match(str(key)):
             problems.append(f"subtask {index}: key must be exactly 't{index}'")
             continue
+        required_level = drafter.DIRECTED_LEVEL if sub.get("kind") == "edit" else 1
+        if qualified is not None and required_level not in qualified:
+            problems.append(f"{key}: CHILD_LEVEL_NOT_QUALIFIED: level {required_level}")
         if sub.get("kind") == "edit":
             edit, issues = _edit_subtask(sub, key, request, exists, read, taken_tests)
             problems += issues
@@ -832,6 +858,8 @@ def write_plan(
         "residual": list(plan.get("residual") or []),
         "dropped": list(plan.get("dropped") or []),
     }
+    if "qualified_local_levels" in request:
+        record["qualified_local_levels"] = list(_qualified_levels(request) or ())
     atomic_json(plan_path(lane_root, request["id"]), record)
     return record
 

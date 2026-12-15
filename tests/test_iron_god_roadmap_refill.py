@@ -1622,3 +1622,17 @@ def test_q11_malformed_nested_revision_never_advances_slice(suffix):
     result = refill.derive(PORTFOLIO[0], HEAD, payload, SOURCE, items=[item], state={},
                            durable_done=frozenset({item["id"] + suffix}))
     assert all(request["slice"] != "s2" for request in result["requests"])
+
+
+def test_q4_refill_records_measured_smaller_levels_without_changing_parent(tmp_path):
+    repository = PORTFOLIO[0]
+    clone, head = product(tmp_path, repository, level_graph(repository, 2))
+    (tmp_path / "flow-state").mkdir()
+    write_profile(tmp_path / "flow-state")
+    report = refill.refill_repository(tmp_path / "lane", tmp_path / "flow-state", repository, clone, head,
+                                      items=[], state={}, reserved=set(), max_level=1)
+    (parent,) = report["capable_requests"]
+    assert parent["capability_level"] == 2
+    assert parent["qualified_local_levels"] == [1]
+    from project_orchestrator import iron_god_task_decomposer
+    assert iron_god_task_decomposer.decomposable(parent)

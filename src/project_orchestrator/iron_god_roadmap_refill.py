@@ -1021,7 +1021,18 @@ def refill_repository(lane_root: Path, state_root: Path, repository: str, clone:
         repo_problem = unsupported(clone, head) if unsupported else None
     except Exception as exc:  # an unreadable tree is not evidence the repository can be built
         repo_problem = f"REPOSITORY_UNREADABLE: {type(exc).__name__}"
+    # Compute once per planning pass with the same measured routing gate
+    # used for actual children. This is a planning bound, not a lease or grant.
+    qualified_local_levels = [
+        level for level in sorted(backlog.BUILDABLE_LEVELS)
+        if route({"capability_level": level}, profile=profile, max_level=max_level,
+                 unsupported=repo_problem, expected_model=expected_model)["builder"] == LOCAL
+    ]
+
     def route_request(request: dict[str, Any]) -> dict[str, Any]:
+        request["qualified_local_levels"] = (
+            list(qualified_local_levels) if request.get("gdscript") is None else []
+        )
         request["development_rules"] = rules
         request["graph_path"] = source  # the declared graph: the one file any capable session may also edit to record delivery
         if request.get("gdscript") is not None:
