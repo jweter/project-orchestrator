@@ -298,6 +298,24 @@ No continuous production metrics, physical reboot/state-loss demonstration,
 live publication outage recovery or native end-to-end portfolio qualification
 has been established by these tests. No activation or migration claimed.
 
+### Qualified follow-up receipts (2026-12-15, 19:43 UTC)
+
+- Q4b #1082: exact head a58e2c314717f5ab21b8a34544228a5b12566d11,
+  aggregate CI 49620971139 and full preflight 49621053028 passed before
+  squash 146aaf352690a043d0a3f57590887a2a2a0ebb67. Current-main
+  compatibility: 359 passed, 1 existing strict xfail; merged tree
+  fa8dc73dba6366ddf54fda2b536b474112a58d03 matched the tested tree.
+  Q4 remains partial.
+- IG-062 follow-up #1085: exact head 61409375fbcfc58847c8b994378760de514dedbf,
+  aggregate CI 49622269958 and full preflight 49622261498 passed before
+  squash c673b4d680d2c2705caa0eaaed0fdf2af272ab98. Current-main
+  compatibility: 43 passed; merged tree 29be2037c0196b7be8c7ca25bc0889e6fa037842
+  matched the tested tree. Twelve additional issue-importer regression cases.
+  This is follow-up coverage for an already counted milestone.
+
+Neither receipt adds a numbered milestone. The four historical rows remain
+unticked; Q1-TRACE-001 and production exit gates remain open.
+
 ## Major demonstrations
 
 - [ ] Milestone 1: GitHub outage cannot stop development and two milestones
