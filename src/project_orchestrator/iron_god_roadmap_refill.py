@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -125,6 +126,42 @@ def admitted_items(lane_root: Path, existing: list[dict[str, Any]] | None = None
         taken.add(str(item["id"]))
         kept.append(item)
     return kept
+
+
+def publication_replay_holds(lane_root: Path, items: list[dict[str, Any]],
+                             publication_state: LocalFirstState | None) -> frozenset[str]:
+    """Veto legacy replay for admitted slices with an existing durable intent.
+
+    This negative-only observation grants neither completion nor dispatch.
+    The explicit store belongs to the caller; an unavailable intent read
+    holds that admitted slice for reconciliation, not every repository.
+    Other revisions of the same admitted roadmap slice share the hold.
+    """
+    if publication_state is None:
+        return frozenset()
+    from .local_first_state import LocalStateError
+
+    admitted = []
+    for item in admitted_items(lane_root):
+        auth = item["authorization"]
+        source, capability, slice_id = (auth.get(k) for k in ("authority", "capability", "slice"))
+        if (item not in items or not all(isinstance(v, str) and v for v in (source, capability, slice_id))
+                or item["roadmap_ref"] != f"{source}#{capability}/{slice_id}"
+                or revision_key(item_id(item["repository"], capability, slice_id), item["id"]) is None):
+            continue
+        admitted.append(item)
+    held_refs: set[tuple[str, str]] = set()
+    for item in admitted:
+        key = (item["repository"], item["roadmap_ref"])
+        try:
+            intent = publication_state.acceptance_intent(item["id"])
+        except (LocalStateError, sqlite3.Error, OSError):
+            held_refs.add(key)
+        else:
+            if intent is not None:
+                held_refs.add(key)
+    return frozenset(item["id"] for item in admitted
+                     if (item["repository"], item["roadmap_ref"]) in held_refs)
 
 
 def id_prefix(repository: str) -> str:
@@ -886,6 +923,18 @@ def refill_repository(lane_root: Path, state_root: Path, repository: str, clone:
     payload: dict[str, Any] | None = None
     durable_done: frozenset[str] = frozenset()
     report["durable_publication_done"] = []
+    held_ids = publication_replay_holds(lane_root, items, publication_state)
+    held_refs = {item["roadmap_ref"] for item in items
+                 if item["id"] in held_ids and item["repository"] == repository}
+    report["durable_publication_held"] = sorted(
+        item["id"] for item in items if item["id"] in held_ids and item["repository"] == repository)
+
+    def replay_held(request: dict[str, Any]) -> bool:
+        if request.get("roadmap_ref") not in held_refs:
+            return False
+        derived["skipped"].append({"id": request["id"], "capability": request.get("capability"),
+                                   "reason": "DURABLE_ACCEPTANCE_RECONCILIATION"})
+        return True
     try:
         from . import iron_god_task_decomposer as decomposer  # local import: the decomposer builds on this module
         # Late import prevents roadmap_refill -> godot_lane -> cpp_builder ->
@@ -1004,6 +1053,7 @@ def refill_repository(lane_root: Path, state_root: Path, repository: str, clone:
                                      expected_model=expected_model)
         return request["route"]
 
+    derived["requests"] = [request for request in derived["requests"] if not replay_held(request)]
     for request in derived["requests"]:
         route_request(request)
         report["routed"][request["route"]["builder"]].append(request["id"])
@@ -1048,6 +1098,7 @@ def refill_repository(lane_root: Path, state_root: Path, repository: str, clone:
                 | godot_lane.merged_request_ids(lane_root), durable_done=durable_done)
         except Exception:  # the lookahead is an optimisation: failing it leaves the head-of-line behaviour exactly as it was
             extra = []
+        extra = [request for request in extra if not replay_held(request)]
         for request in extra:
             derived["requests"].append(request)
             report["routed"][LOCAL].append(request["id"])
