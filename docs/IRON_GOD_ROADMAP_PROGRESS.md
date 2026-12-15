@@ -5,6 +5,27 @@ IG-001 through IG-086; three major milestone demonstrations). This ledger
 records verified engineering outputs; it does not replace or redefine that
 roadmap.
 
+## Q7a - real-baseline local slice validation (candidate, 2026-12-15)
+
+The local-slice validator now optionally accepts a caller-verified commit
+SHA and passes it to both compiler calls. Explicit placeholder SHAs are
+rejected; legacy dry runs are labelled non-evidence. A supplied SHA alone
+does not prove repository identity, capability, or authority.
+
+Read-only validation of the unchanged main capability graph at verified
+checkout 1c0bc521b783841b669b0bc3fb1306b0348da7c9:
+- iron-god-exclusive-activation-proof: rejected for missing capability_level;
+  production activation remains owner-only.
+- fix-it-ci-profile-candidate: rejected for missing capability_level; it
+  also waits on the cutover dependency. Do not invent a measured level.
+
+Both CLI runs used --baseline-sha with that actual main commit, not a
+placeholder. Routing was explicitly skipped because no measured profile
+was supplied. Neither graph row qualifies for local execution. Q7 remains
+open: the full numbered roadmap inventory, valid SliceSpecs and measured
+routing evidence have not been established. Q6 metadata is qualifying in
+#1087; Q1.1/Q4/Q5 remain blocked or in qualification. No numbered tick.
+
 ## Status legend
 
 - \`[x]\`: implementation exists in local candidate, full orchestrator preflight

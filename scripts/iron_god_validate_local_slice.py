@@ -12,12 +12,15 @@ Usage:
 
 Exit status 0 = no problems (the route line says whether it is executable now and routes LOCAL), 1 = problems found.
 Without ``--state-root`` the measured-capability profile is not consulted and the routing check is skipped with a note.
+Supply --baseline-sha from a verified checkout for real-baseline compilation; omitting it is a labelled dry run.
+The caller must verify repository and checkout identity; this checker does not establish execution authority.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -37,7 +40,8 @@ def _slice_of(graph: dict[str, Any], slice_id: str) -> tuple[dict[str, Any], dic
 
 
 def check_slice(graph: dict[str, Any], slice_id: str, repository: str, *, profile: dict[str, Any] | None = None,
-                expected_model: str | None = None, max_level: int = 2, skip_route: bool = False) -> dict[str, Any]:
+                expected_model: str | None = None, max_level: int = 2, skip_route: bool = False,
+                baseline_sha: str | None = None) -> dict[str, Any]:
     """Problems that stop the local builder taking the slice, plus non-blocking notes."""
     from project_orchestrator import iron_god_local_drafter as drafter
     from project_orchestrator import iron_god_roadmap_refill as refill
@@ -45,6 +49,17 @@ def check_slice(graph: dict[str, Any], slice_id: str, repository: str, *, profil
 
     problems: list[str] = []
     notes: list[str] = []
+    if baseline_sha is None:
+        baseline = "1" * 40
+        notes.append("dry-run placeholder baseline; not exact-head evidence")
+    elif (not isinstance(baseline_sha, str)
+          or not re.fullmatch(r"[0-9a-f]{40}", baseline_sha)
+          or len(set(baseline_sha)) == 1):
+        return {"problems": ["baseline_sha must be a non-placeholder lowercase 40-character commit SHA"],
+                "notes": [], "executable_now": False}
+    else:
+        baseline = baseline_sha
+        notes.append(f"caller-supplied baseline {baseline}; checkout identity not independently verified")
     found = _slice_of(graph, slice_id)
     if found is None:
         return {"problems": [f"slice {slice_id!r} is not in the graph"], "notes": [], "executable_now": False}
@@ -100,13 +115,12 @@ def check_slice(graph: dict[str, Any], slice_id: str, repository: str, *, profil
     # capability on its own: put first in the roadmap so the compiler examines it instead of whatever sits at the head of the
     # line. Authority errors are problems; waiting behind a dependency or an earlier slice is only a note.
     source = "engineering/capability-graph.json"
-    # This is a dry run against no checkout, so the baseline is a syntactically valid placeholder; the SliceSpec contract rejects
-    # the all-zero SHA, which would mark every slice SLICE_SPEC_INVALID.
-    dry_run_baseline = "1" * 40
-    whole = refill.derive(repository, dry_run_baseline, graph, source, items=[], state={})
+    # Use the same supplied baseline for both compiler calls; the optional
+    # legacy dry run is explicitly labelled and is never exact-head evidence.
+    whole = refill.derive(repository, baseline, graph, source, items=[], state={})
     order = list(graph.get("roadmap") or [])
     focused_graph = {**graph, "roadmap": [capability_row["id"], *[c for c in order if c != capability_row["id"]]]}
-    focused = refill.derive(repository, dry_run_baseline, focused_graph, source, items=[], state={})
+    focused = refill.derive(repository, baseline, focused_graph, source, items=[], state={})
     seen: set[str] = set()
     for derived_rows in (whole.get("direction_required", []), focused.get("direction_required", [])):
         for row in derived_rows:
@@ -138,6 +152,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repository", required=True)
     parser.add_argument("--slice", required=True, dest="slice_id")
     parser.add_argument("--state-root", type=Path, default=None, help="engine flow-state directory (reads the measured model profile)")
+    parser.add_argument("--baseline-sha", default=None,
+                        help="caller-verified commit SHA; omit for syntax-only dry run")
     args = parser.parse_args(argv)
     sys.path.insert(0, str(ROOT / "src"))
     sys.path.insert(0, str(ROOT))
@@ -152,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         profile = best or refill.load_profile(args.state_root)
         expected_model = best["model"] if best else refill.DEFAULT_MODEL
     result = check_slice(graph, args.slice_id, args.repository, profile=profile, expected_model=expected_model,
-                         skip_route=args.state_root is None)
+                         skip_route=args.state_root is None, baseline_sha=args.baseline_sha)
     for note in result["notes"]:
         print(f"note: {note}")
     for problem in result["problems"]:
