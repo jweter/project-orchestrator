@@ -351,6 +351,23 @@ unticked; Q1-TRACE-001 and production exit gates remain open.
   qualification, not compliance with the required merge order.
   No additional numbered milestone is accepted.
 
+## Q6b - mixed-work-type rotation characterization (2026-12-15, candidate)
+
+The existing ProductLane repository cursor and canonical backlog selector
+are exercised together over six fixture turns, reopening both persisted
+states on every turn. Eligible BUILD, FIX, TEST, REVIEW, SIMPLIFY and one
+legacy untagged item are selected exactly once; ready repositories each get
+a turn before the next cycle. Fixture-only completed outcomes advance
+eligibility; no work is launched. Proposed RECOVER, level-above-capability
+DECOMPOSE and dependency-blocked RESEARCH remain excluded. In-flight items
+cannot be selected again, and input metadata remains unchanged.
+
+This is a repository-fairness characterization with mixed tags, not proof
+of independent within-repository type fairness. The current next_item still
+selects the first eligible item in backlog order. Dynamic classification
+and type-aware selection remain Q6 follow-ups; avoid overlapping the
+pending Q1.1 product-lane/refill changes. No numbered tick.
+
 ## Q2 eligibility baseline (candidate evidence)
 
 The source-only call graph and five findings are recorded in
