@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -257,3 +258,44 @@ def test_prose_referencing_phase_and_milestone_is_preserved():
 def test_unknown_deliverables_section_boundary_requires_direction():
     with pytest.raises(RoadmapParseError, match="unrecognized deliverable"):
         parse_roadmap("Phase 1 — State\nDeliverables\nIG-010 — first\nAdditional requirements\nproof")
+
+
+def test_project_source_fixture_digest():
+    # Section 28 of the supplied project Roadmap.txt, normalized only
+    # for line endings and surrounding whitespace. The checked-in
+    # fixture was independently matched against the actual source.
+    source = (Path(__file__).parent / "fixtures" / "iron_god_roadmap_section_28.txt").read_text(encoding="utf-8").strip()
+    assert hashlib.sha256(source.encode("utf-8")).hexdigest() == (
+        "88b4c93e641014d3ed295985c341deac2b88619fd9479897849c5194abfb1b7d"
+    )
+
+
+@pytest.mark.parametrize("line_ending", ["\n", "\r\n"])
+def test_roadmap_tabs_trailing_space_and_required_testing_prose(line_ending):
+    text = line_ending.join([
+        f"\tPhase\t1\t{EM_DASH}\tState  ",
+        "\tDeliverables  ",
+        f"\tIG-010\t{EM_DASH}\tfirst  ",
+        "\tRequired testing  ",
+        "Phase 2 can start after IG-010 is verified.",
+        "\tExit criteria  ",
+        "Phase 2 may consume the verified milestone.  ",
+    ])
+    result = parse_roadmap(text)
+    assert len(result.phases) == 1
+    assert result.phases[0].deliverables == (("IG-010", "first"),)
+    assert result.phases[0].exit_criteria == "Phase 2 may consume the verified milestone."
+
+
+@pytest.mark.parametrize("dash", ["\u2013", "-"])
+def test_noncanonical_deliverable_dash_is_refused(dash):
+    text = f"Phase 1 {EM_DASH} State\nDeliverables\nIG-010 {dash} first"
+    with pytest.raises(RoadmapParseError, match="unrecognized deliverable"):
+        parse_roadmap(text)
+
+
+def test_no_deliverables_stress_phase_prose_with_phase_reference():
+    text = f"Phase 9 {EM_DASH} Stress\nScenarios\nPhase 8 must already be verified.\nExit criteria\nNo loss."
+    result = parse_roadmap(text)
+    assert result.phases[0].deliverables == ()
+    assert result.phases[0].exit_criteria == "No loss."

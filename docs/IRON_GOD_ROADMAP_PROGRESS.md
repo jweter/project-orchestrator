@@ -577,6 +577,18 @@ Q1-TRACE-001 remains strict on the unbound path.
 
 Both historical heads now have exact-head qualification; neither merge satisfied the preflight-before-merge rule at the time. No numbered milestone or major demonstration is newly completed.
 
+## Q7c - authoritative roadmap parser evidence (2026-12-15, candidate)
+
+The checked-in section 28 fixture matches the project-supplied Roadmap.txt
+section byte-for-byte after newline normalization and trimming (SHA-256
+88b4c93e641014d3ed295985c341deac2b88619fd9479897849c5194abfb1b7d).
+Read-only comparisons of the #1011 base 9b9d9da5, head ab0e9a43 and
+current parser recover identical ordered phase/deliverable pairs: 11
+phases, 72 distinct IDs. Pin the source digest and exercise tabs, trailing
+spaces, CRLF, noncanonical dash rejection and realistic phase references
+in testing/exit prose. No historical preflight dispatch or numbered tick.
+This is source/format evidence, not SliceSpec or production qualification.
+
 ## Q7b - remaining numbered inventory (2026-12-15, candidate)
 
 Read-only assessment at main 3b02c716fe2603cb07b2b0977ce32a8506cb685c.
