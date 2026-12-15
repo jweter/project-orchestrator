@@ -127,10 +127,14 @@ class ReleaseSyncObserver(GitHubPublicationObserver):
     updates the queue or grants publication authority.
     """
 
-    def observe(self, clone: Path, job: PublicationJob, pr_number: int,
-                queued_jobs: tuple[PublicationJob, ...]) -> PostMergeSyncResult:
+    def _release_identity(self, clone: Path, job: PublicationJob, pr_number: int) -> tuple[int, str, str, str, str]:
+        """Read stable repo ID, squash SHA/tree, default tip and protected local tree.
+
+        Evidence only, including terminal synchronized jobs. Queue rebasing
+        remains restricted to the MERGED state and exact current tip.
+        """
         try:
-            if (job.repository not in PORTFOLIO_REPOS or job.current_state != "MERGED"
+            if (job.repository not in PORTFOLIO_REPOS or job.current_state not in {"MERGED", "RELEASE_SYNCED"}
                     or type(pr_number) is not int or pr_number <= 0
                     or not all(_exact_sha(v) for v in (job.accepted_sha, job.github_base_sha))
                     or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", job.publication_id)
@@ -184,10 +188,22 @@ class ReleaseSyncObserver(GitHubPublicationObserver):
             before = remote_evidence()
             if remote_evidence() != before or local_tree() != tree:
                 raise PostMergeSyncError("RELEASE_EVIDENCE_CHANGED")
+            return (*before, tree)
+        except PostMergeSyncError:
+            raise
+        except Exception as exc:
+            raise PostMergeSyncError("RELEASE_OBSERVATION_UNAVAILABLE") from exc
+
+    def observe(self, clone: Path, job: PublicationJob, pr_number: int,
+                queued_jobs: tuple[PublicationJob, ...]) -> PostMergeSyncResult:
+        try:
+            if job.current_state != "MERGED":
+                raise PostMergeSyncError("RELEASE_IDENTITY_UNVERIFIED")
+            _repo_id, merged, merged_tree, tip, local_tree = self._release_identity(clone, job, pr_number)
             result = synchronize_after_merge(
-                job, queued_jobs, observed_remote_merged_sha=before[1],
-                observed_remote_default_sha=before[3], verified_accepted_tree_sha=tree,
-                observed_remote_merged_tree_sha=before[2],
+                job, queued_jobs, observed_remote_merged_sha=merged,
+                observed_remote_default_sha=tip, verified_accepted_tree_sha=local_tree,
+                observed_remote_merged_tree_sha=merged_tree,
             )
             # A squash usually breaks commit ancestry for subsequent local
             # candidates. Do not treat a rewritten queue base as publishable.
