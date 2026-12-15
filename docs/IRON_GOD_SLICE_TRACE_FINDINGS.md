@@ -82,3 +82,21 @@ after observation and changed/ambiguous listings are rejected. Explicit
 lookup maps retain their previous behavior. No new database or write path.
 This removes one missing input for the legacy caller, not the caller binding
 itself; historical releases, RELEASE_SYNCED and Q1-TRACE-001 remain open.
+
+### Q1.1d ? historical and synchronized release evidence (candidate)
+
+The exact-current-tip evidence boundary otherwise loses previously delivered
+IDs as main advances. The roadmap-specific observation now accepts MERGED
+and RELEASE_SYNCED contracts only after independently verifying the protected
+accepted ref, the authenticated same-repository merged PR, the original
+squash parent and complete tree, and exact current default-branch identity.
+For historical delivery, both local Git and authenticated GitHub comparison
+must establish ancestry; repeated release and ancestry observations must agree.
+Missing objects, diverged histories, stale or moving heads, wrong trees and
+changing comparison evidence fail closed. No new database, state mutation,
+Git fetch or release authority is introduced. The separate queue-sync
+observer retains its MERGED and exact-current-tip restriction.
+
+Q1-TRACE-001 remains open pending the actual production caller binding
+and prevention of legacy redispatch across planning passes. Historical
+delivery does not attest to the functionality of later code.

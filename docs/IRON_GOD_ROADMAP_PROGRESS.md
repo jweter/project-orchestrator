@@ -360,6 +360,17 @@ release observation. No legacy caller binding or historical-release proof
 yet. Exact-head CI/preflight and independent review pending; no additional
 numbered milestone is ticked.
 
+## Q1.1d ? historical release evidence (candidate)
+
+The roadmap-specific observer recognizes an exact previously delivered
+squash in the current authenticated release lineage, including a durable
+RELEASE_SYNCED job. It checks the original protected accepted commit,
+same-repository PR and exact squash parent/tree, local Git ancestry,
+authenticated remote comparison and stable repeated observations.
+The queue synchronization observer retains its exact-current-tip MERGED
+contract. Historical delivery is not proof that subsequent changes retain
+the feature. No extra numbered qualification; CI and preflight pending.
+
 ## Safe operating facts
 
 - Main implementation worktree:
@@ -400,3 +411,30 @@ This is only the measured-bound planning slice: routing the 16 existing
 backlog exclusions into verified graph-bound decomposition candidates
 and demonstrating their completed children remain Q4 work. No numbered
 milestone is ticked, no production run or owner-control change performed.
+## Q8a ? two-milestone outage and post-squash boundary (candidate)
+
+Baseline: Q3 #1065 is verified merged on main as
+`22a55c4900b6cd67034a21fd4895e7244fef162e`. Exact PR head
+`0bcf6b124ed1cd57f3443f028b0e008995f04495` passed aggregate test
+49443829310 and full-preflight 49443827973; no extra numbered ID.
+
+
+A hermetic real-Git/SQLite test extends the Phase 9 outage evidence:
+A is verified and durably accepted, a confirmed pre-PR transport failure
+is deferred, and the existing local acceptance refill selects B without
+remote publication. B is then verified and accepted locally. After a
+restart and retry deadline, the existing publication transport creates
+one branch and one draft for A despite replay, observes exact-head CI
+and review through a fake GitHub service, and the release observer
+verifies A's simulated squash parent and tree. The original A and B
+protected refs and durable acceptance rows remain unchanged.
+
+The test deliberately proves the remaining safe hold: B cannot publish
+against either its obsolete remote base or a merely rewritten base after
+A's squash. The existing observer reports B as requiring reconciliation.
+Q8 is NOT complete: a verified successor reconciliation and subsequent
+ordered B publication are still required. The fixture simulates external
+GitHub responses and does not authorize a live merge, run or migration.
+No extra numbered milestone is ticked. Q1.1 and Q4 remain ahead of Q8
+for implementation and merge order; this independent test avoids
+invalidating their in-progress importer runs.
