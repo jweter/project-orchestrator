@@ -2,8 +2,8 @@
 section 24: Rocksmith Slice Selector; Phase 7: Event-Driven
 Scheduler).
 
-Composes the existing pairwise conflict check
-(iron_god_conflict_detector.py, IG-033's detect_conflict) with
+Composes the existing conservative scope comparison
+(iron_god_conflict_detector.py, mutation_scopes_conflict) with
 available capacity (iron_god_capacity_model.py, IG-070) to decide,
 for an already value-ranked list of candidate slice footprints,
 which are SELECTED to run this round -- and, critically, exactly why
@@ -34,7 +34,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .iron_god_conflict_detector import SliceChangeFootprint, detect_conflict
+from .iron_god_conflict_detector import SliceChangeFootprint, mutation_scopes_conflict
 
 SELECTED = "SELECTED"
 REJECTED_CONFLICT = "REJECTED_CONFLICT"
@@ -87,7 +87,10 @@ def schedule_conflict_aware(
         against = [
             winner.slice_id
             for winner in selected
-            if detect_conflict(candidate, winner).conflicts
+            if mutation_scopes_conflict(
+                {"allowed_paths": sorted(candidate.changed_paths)},
+                {"allowed_paths": sorted(winner.changed_paths)},
+            )
         ]
         if against:
             conflicted_against[candidate.slice_id] = against

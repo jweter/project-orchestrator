@@ -250,6 +250,27 @@ def test_a_stale_approved_base_is_refused_only_when_main_changed_the_files() -> 
     assert "APPROVED_BASE_UNVERIFIABLE" in problems(older, request, changed=unreadable)
 
 
+@pytest.mark.parametrize("path", ["pkg/Core.py", "pkg", "pkg./other.py"])
+def test_draft_reservation_and_stale_base_use_conservative_scope(path):
+    request = request_for()
+    assert "FILE_RESERVED_BY_OPEN_WORK" in problems(good_draft(request), request, reserved={path})
+    older = good_draft(request, base="b" * 40)
+    assert "APPROVED_BASE_STALE" in problems(older, request, changed=lambda *_: {path})
+
+
+def test_unreadable_changed_paths_are_not_a_known_empty_inventory():
+    request = request_for()
+    older = good_draft(request, base="b" * 40)
+    assert "APPROVED_BASE_UNVERIFIABLE" in problems(older, request, changed=lambda *_: None)
+
+
+def test_draft_known_empty_and_disjoint_inventory_remains_eligible():
+    request = request_for()
+    older = good_draft(request, base="b" * 40)
+    assert problems(older, request) == []
+    assert problems(older, request, reserved={"pkg/other.py"}, changed=lambda *_: {"pkg/other.py"}) == []
+
+
 def test_duplicate_objectives_and_targets_are_refused_but_retired_work_is_not_a_duplicate() -> None:
     request = request_for()
     existing = {**seeded_item(request), "id": "OTHER-1"}

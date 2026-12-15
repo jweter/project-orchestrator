@@ -45,6 +45,7 @@ from . import iron_god_model_routing as model_routing
 from .iron_god_calibration import DEFAULT_MODEL, capability_gate, load_profile, load_profiles
 from .iron_god_ambiguity_detector import CLEAR, AmbiguityDetectorError, detect_ambiguity
 from .iron_god_capability_graph_parser import CapabilityGraphInvalidError, parse_capability_graph
+from .iron_god_conflict_detector import mutation_scopes_conflict
 from .iron_god_dependency_resolution import DependencyResolutionError, resolve_dependencies
 from .iron_god_duplicate_suppression import DEFERRED, SUPPRESSED, DuplicateSuppressionError, suppress_duplicate_work
 from .iron_god_slice_decomposition import DECOMPOSED, DIRECTION_REQUIRED, decompose_capability
@@ -624,7 +625,8 @@ def draft_problems(draft: Any, request: dict[str, Any], *, items: list[dict[str,
         problems.append("NO_EDIT_FILES")
     if any(not _matches(path, request["allowed_paths"]) or _matches(path, request["forbidden_paths"]) for path in files):
         problems.append("PATH_OUTSIDE_ROADMAP_SCOPE")
-    if files & reserved:
+    scope = {"allowed_paths": sorted(files)}
+    if reserved and mutation_scopes_conflict(scope, {"allowed_paths": sorted(reserved)}):
         problems.append("FILE_RESERVED_BY_OPEN_WORK")
     if candidate.get("direct"):
         base = str(draft.get("approved_base") or "")
@@ -632,7 +634,10 @@ def draft_problems(draft: Any, request: dict[str, Any], *, items: list[dict[str,
             problems.append("APPROVED_BASE_MISSING")
         elif base != head:
             try:
-                if changed_since(base, head) & files:
+                changed = changed_since(base, head)
+                if not isinstance(changed, set):
+                    problems.append("APPROVED_BASE_UNVERIFIABLE")
+                elif changed and mutation_scopes_conflict(scope, {"allowed_paths": sorted(changed)}):
                     problems.append("APPROVED_BASE_STALE")
             except Exception:  # an unreadable history is not evidence that the base is current
                 problems.append("APPROVED_BASE_UNVERIFIABLE")

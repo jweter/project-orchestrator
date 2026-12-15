@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import iron_god_capable_engine as engine_builder
+from .iron_god_conflict_detector import mutation_scopes_conflict
 from .claude_dispatch import ROUTINES, _dispatch_id, dispatch_if_warranted, ingest_session_result, specialist_scorecard
 
 DISPATCH_DIR = "capable-dispatches"
@@ -64,25 +65,9 @@ def _write_row(state_dir: Path, row: dict[str, Any]) -> None:
     (state_dir / f"{row['dispatch_id']}.json").write_text(json.dumps(row, sort_keys=True, indent=2), encoding="utf-8")
 
 
-def _literal_prefix(pattern: str) -> tuple[str, ...]:
-    parts: list[str] = []
-    for part in str(pattern).replace(chr(92), "/").split("/"):
-        if any(char in part for char in "*?["):
-            break
-        if part:
-            parts.append(part)
-    return tuple(parts)
-
-
 def paths_overlap(left: list[str], right: list[str]) -> bool:
-    """Conservative: two path scopes overlap unless their literal directory prefixes provably diverge."""
-    for a in left:
-        for b in right:
-            pa, pb = _literal_prefix(a), _literal_prefix(b)
-            size = min(len(pa), len(pb))
-            if pa[:size] == pb[:size]:
-                return True
-    return False
+    """Use the shared conservative comparison; unknown scopes still conflict."""
+    return mutation_scopes_conflict({"allowed_paths": left}, {"allowed_paths": right})
 
 
 def effective_scope(request: dict[str, Any]) -> list[str]:
@@ -99,8 +84,11 @@ def releases_repository_for(row: dict[str, Any], request: dict[str, Any]) -> boo
     if row.get("suspicion") != SUSPECTED_STALE or request_of(row) == request.get("id"):
         return False
     held = row.get("allowed_paths")  # the dispatched request's effective scope, graph included
-    wanted = effective_scope(request) if request.get("allowed_paths") else None
-    return bool(held) and bool(wanted) and not paths_overlap(list(held), list(wanted))
+    declared = request.get("allowed_paths")
+    # Do not coerce a malformed string or mapping into a list of path tokens.
+    if not isinstance(held, list) or not held or not isinstance(declared, list) or not declared:
+        return False
+    return not paths_overlap(held, effective_scope(request))
 
 
 def _rows(state_dir: Path) -> list[dict[str, Any]]:

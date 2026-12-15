@@ -116,3 +116,15 @@ def test_conflict_with_actually_selected_candidate_is_reported():
 def test_malformed_capacity_is_rejected(invalid):
     with pytest.raises(SchedulingError):
         schedule_conflict_aware([], invalid)
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    ("pkg/Core.py", "pkg/core.py"),
+    ("pkg", "pkg/core.py"),
+    ("pkg./core.py", "pkg/other.py"),
+])
+def test_scheduler_rejects_scope_aliases_against_actual_winners(left, right):
+    candidates = [footprint("A", [left]), footprint("B", [right])]
+    decisions = schedule_conflict_aware(candidates, available_slots=2)
+    assert [d.status for d in decisions] == [SELECTED, REJECTED_CONFLICT]
+    assert "A" in decisions[1].reason
