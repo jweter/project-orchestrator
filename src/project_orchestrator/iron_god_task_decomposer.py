@@ -700,7 +700,8 @@ def salvage_plan(
         plan, problems = validate_plan({"subtasks": subs, "coverage": coverage, "residual": []}, request,
                                        exists=exists, read=read, skip_criteria=frozenset(skip))
         if plan is not None:
-            plan["residual"] = residual + [criteria[i][:300] for i in sorted(skip | lost)]
+            # Preserve the full outstanding contract, not a display excerpt.
+            plan["residual"] = residual + [criteria[i] for i in sorted(skip | lost)]
             plan["dropped"] = dropped
             return plan, []
         bad = {m.group(1) for m in (_KEY_PROBLEM.match(p) for p in problems) if m}
