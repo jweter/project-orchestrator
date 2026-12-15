@@ -100,3 +100,22 @@ observer retains its MERGED and exact-current-tip restriction.
 Q1-TRACE-001 remains open pending the actual production caller binding
 and prevention of legacy redispatch across planning passes. Historical
 delivery does not attest to the functionality of later code.
+
+### Q1.1c ? explicit existing-store binding in refill_repository (candidate)
+
+The existing refill entrypoint accepts an optional caller-owned
+`LocalFirstState` instance and a read-only observer. It never guesses a
+database path or opens a new database. The bridge intersects the current
+items with validated runtime admissions and checks the authority path,
+capability/slice reference and canonical revision ID. It supplies only the
+authenticated completion IDs to both primary derivation and local lookahead,
+with distinct verification provenance. The refill report exposes these IDs
+without writing acceptance or backlog completion state.
+
+The real Git/SQLite trace now has a passing bound-store case with a distinct
+squash commit and synthetic authenticated remote reads, and rejects incorrect
+remote trees/tips, missing admission and missing provenance. The original
+unbound case remains strict xfail Q1-TRACE-001: the existing legacy product
+lane does not yet supply a canonical durable store. Q1.1d supplies the
+historical evidence boundary; preventing legacy redispatch of already
+delivered items across passes and production caller composition remain open. This is not a live runtime proof.

@@ -32,7 +32,7 @@ import re
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from scripts.capability_slice_contract import derive_slices
 
@@ -52,6 +52,10 @@ from .iron_god_slice_decomposition import DECOMPOSED, DIRECTION_REQUIRED, decomp
 from .iron_god_slicespec_generator import SliceSpecGenerationError, SliceSpecInputs, generate_slice_spec
 from .state_io import atomic_json
 from .roadmap_clarification import explain_rows
+
+if TYPE_CHECKING:
+    from .iron_god_roadmap_publication_evidence import RoadmapReleaseObserver
+    from .local_first_state import LocalFirstState
 
 ORIGIN = "roadmap-derived"
 STORE = "roadmap-refill.json"
@@ -300,7 +304,8 @@ def _slice_status(base_id: str, items: list[dict[str, Any]], state: dict[str, An
 
 
 def with_lane_progress(repository: str, payload: dict[str, Any], items: list[dict[str, Any]],
-                       state: dict[str, Any], delivered: frozenset[str] = frozenset()) -> dict[str, Any]:
+                       state: dict[str, Any], delivered: frozenset[str] = frozenset(), *,
+                       durable_done: frozenset[str] = frozenset()) -> dict[str, Any]:
     """A copy of the graph in which slices the lane itself has merged count as VERIFIED_COMPLETE.
 
     The lane's record (an item whose outcome is MERGED through its own preflight, CI and merge gates) is the
@@ -318,11 +323,13 @@ def with_lane_progress(repository: str, payload: dict[str, Any], items: list[dic
             if not isinstance(row, dict) or row.get("state") == "VERIFIED_COMPLETE":
                 continue
             status, ident = _slice_status(item_id(repository, str(capability.get("id")), str(row.get("id"))), items,
-                                          state, delivered)
+                                          state, delivered | durable_done)
             if status == "DONE":
                 outcome = state.get("items", {}).get(ident, {})
                 row["state"] = "VERIFIED_COMPLETE"
                 row["verification"] = [
+                    f"authenticated durable publication for {ident} merged on GitHub"
+                    if ident in durable_done else
                     f"lane item {ident} merged through preflight, CI and merge gates "
                     f"(packet {outcome.get('packet_id', 'unrecorded')})" if ident not in delivered and outcome else
                     f"capable-builder pull request for {ident} merged on GitHub"]
@@ -331,7 +338,8 @@ def with_lane_progress(repository: str, payload: dict[str, Any], items: list[dic
 
 def derive(repository: str, head: str, payload: dict[str, Any], source: str, *, items: list[dict[str, Any]],
            state: dict[str, Any], repo_root: Path | None = None, milestones: dict[str, str] | None = None,
-           external_pending: frozenset[str] = frozenset(), external_done: frozenset[str] = frozenset()) -> dict[str, Any]:
+           external_pending: frozenset[str] = frozenset(), external_done: frozenset[str] = frozenset(),
+           durable_done: frozenset[str] = frozenset()) -> dict[str, Any]:
     """Run the existing compiler over the graph; returns requests plus what was skipped or needs direction.
 
     Slice selection is the supervisor's own ``derive_slices`` contract (roadmap order, slice dependencies,
@@ -345,7 +353,8 @@ def derive(repository: str, head: str, payload: dict[str, Any], source: str, *, 
             "reason": "CAPABILITY_GRAPH_INVALID", "evidence": str(exc)[:600],
             "question": f"{source} fails validation; correct the declared capability graph so the engine can plan from it."})
         return result
-    payload = with_lane_progress(repository, payload, items, state, external_done)
+    payload = with_lane_progress(repository, payload, items, state, external_done, durable_done=durable_done)
+    external_done |= durable_done
     derived = derive_slices(payload, repository=repository, exact_head=head)
     if derived["status"] == "NO_WORK":
         result["skipped"].append({"reason": derived.get("reason") or "NO_WORK"})
@@ -520,7 +529,8 @@ def can_start_locally(request: dict[str, Any]) -> bool:
 def local_lookahead(repository: str, head: str, payload: dict[str, Any], source: str, *, items: list[dict[str, Any]],
                     state: dict[str, Any], route_request: Callable[[dict[str, Any]], dict[str, Any]], skip: set[str],
                     can_take: Callable[[dict[str, Any]], bool] = lambda _request: True,
-                    external_pending: frozenset[str] = frozenset(), external_done: frozenset[str] = frozenset()
+                    external_pending: frozenset[str] = frozenset(), external_done: frozenset[str] = frozenset(),
+                    durable_done: frozenset[str] = frozenset()
                     ) -> list[dict[str, Any]]:
     """Slices further down the roadmap that the LOCAL builder may take while the head of the line waits for a stronger one.
 
@@ -539,7 +549,7 @@ def local_lookahead(repository: str, head: str, payload: dict[str, Any], source:
         order = list(payload.get("roadmap", []))
         roadmap = [c for c in order if c not in skipped] + [c for c in order if c in skipped]
         derived = derive(repository, head, {**payload, "roadmap": roadmap}, source, items=items, state=state,
-                         external_pending=external_pending, external_done=external_done)
+                         external_pending=external_pending, external_done=external_done, durable_done=durable_done)
         fresh = [request for request in derived["requests"] if str(request.get("capability")) not in skipped]
         # A capability whose request is already open in the capable lane (or already done) yields no request but is reported
         # under ``skipped``: set it aside too and keep looking, or the search would pick it again and stop.
@@ -845,8 +855,15 @@ def continue_without_owner(rows: list[dict[str, Any]], *, repository: str, head:
 def refill_repository(lane_root: Path, state_root: Path, repository: str, clone: Path, head: str, *,
                       items: list[dict[str, Any]], state: dict[str, Any], reserved: set[str], max_level: int,
                       changed_since: Callable[[str, str], set[str]] | None = None,
-                      unsupported: Callable[[Path, str], str | None] | None = None) -> dict[str, Any]:
-    """One planning pass for a repository without a dispatchable item; bad authority becomes DIRECTION_REQUIRED."""
+                      unsupported: Callable[[Path, str], str | None] | None = None,
+                      publication_state: LocalFirstState | None = None,
+                      publication_observer: RoadmapReleaseObserver | None = None) -> dict[str, Any]:
+    """One planning pass for a repository without a dispatchable item.
+
+    Durable completion is optional, explicitly bound by the caller; this
+    function neither discovers nor constructs a publication database.
+    Bad authority becomes DIRECTION_REQUIRED.
+    """
     changed_since = changed_since or _git_changed(clone)
 
     def show(_repo: str, _head: str, path: str) -> str:
@@ -866,6 +883,8 @@ def refill_repository(lane_root: Path, state_root: Path, repository: str, clone:
                               "routed": {LOCAL: [], CAPABLE: [], NONE: []}}
     source = ""
     payload: dict[str, Any] | None = None
+    durable_done: frozenset[str] = frozenset()
+    report["durable_publication_done"] = []
     try:
         from . import iron_god_task_decomposer as decomposer  # local import: the decomposer builds on this module
         # Late import prevents roadmap_refill -> godot_lane -> cpp_builder ->
@@ -885,12 +904,39 @@ def refill_repository(lane_root: Path, state_root: Path, repository: str, clone:
         compiled = compile_capability_authority(state_root, repository, head, control_plane, read_authoritative_file=show)
         source = compiled["graph"]["authority"]["source"]
         payload = compiled["graph"]
+        if publication_state is not None:
+            from .iron_god_roadmap_publication_evidence import (
+                RoadmapReleaseObserver, confirmed_roadmap_publications,
+            )
+
+            # Only exact runtime-admitted items in this planning pass qualify;
+            # a caller-supplied ID, static item, or different roadmap cannot.
+            admitted: set[str] = set()
+            for item in admitted_items(lane_root):
+                if item not in items or item["repository"] != repository:
+                    continue
+                auth = item["authorization"]
+                capability, slice_id = auth.get("capability"), auth.get("slice")
+                if (auth.get("authority") != source
+                        or not isinstance(capability, str) or not capability
+                        or not isinstance(slice_id, str) or not slice_id
+                        or item["roadmap_ref"] != f"{source}#{capability}/{slice_id}"
+                        or revision_key(item_id(repository, capability, slice_id), item["id"]) is None):
+                    continue
+                admitted.add(item["id"])
+            durable_done = confirmed_roadmap_publications(
+                state=publication_state,
+                observer=publication_observer if publication_observer is not None else RoadmapReleaseObserver(),
+                repository=repository, clone=clone, released_head=head,
+                roadmap_ids=frozenset(admitted), pr_numbers=None,
+            )
+            report["durable_publication_done"] = sorted(durable_done)
         derived = derive(repository, head, compiled["graph"], source, items=items, state=state,
                          external_pending=frozenset(capable_builder.open_request_ids(lane_root))
                          | decomposer.active_parent_ids(lane_root),
                          external_done=frozenset(capable_builder.merged_request_ids(lane_root))
                          | decomposer.done_parent_ids(lane_root)
-                         | godot_lane.merged_request_ids(lane_root))
+                         | godot_lane.merged_request_ids(lane_root), durable_done=durable_done)
         derived["requests"].extend(decomposer.child_requests(lane_root, repository, head, items, state))
     except (CapabilityAuthorityError, ValueError, OSError, subprocess.SubprocessError) as exc:
         reason = str(exc)[:300] or type(exc).__name__
@@ -907,7 +953,7 @@ def refill_repository(lane_root: Path, state_root: Path, repository: str, clone:
             extra, derived["direction_required"], notes = continue_without_owner(
                 derived["direction_required"], repository=repository, head=head, source=source, payload=payload,
                 roadmap=roadmap, pending=frozenset(capable_builder.open_request_ids(lane_root)),
-                done=frozenset(capable_builder.merged_request_ids(lane_root)),
+                done=frozenset(capable_builder.merged_request_ids(lane_root)) | durable_done,
                 spent=frozenset(capable_builder.spent_request_ids(lane_root)))
             derived["requests"].extend(extra)
             derived["skipped"].extend(notes)
@@ -998,7 +1044,7 @@ def refill_repository(lane_root: Path, state_root: Path, repository: str, clone:
                 | decomposer_lookahead.active_parent_ids(lane_root),
                 external_done=frozenset(capable_builder.merged_request_ids(lane_root))
                 | decomposer_lookahead.done_parent_ids(lane_root)
-                | godot_lane.merged_request_ids(lane_root))
+                | godot_lane.merged_request_ids(lane_root), durable_done=durable_done)
         except Exception:  # the lookahead is an optimisation: failing it leaves the head-of-line behaviour exactly as it was
             extra = []
         for request in extra:
