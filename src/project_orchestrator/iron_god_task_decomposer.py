@@ -1197,15 +1197,16 @@ def settle(
             s["key"]: child_slice_status(f"{plan['parent_id']}-{s['key']}", items, state)
             for s in plan["subtasks"]
         }
-        kinds = {s["key"]: s.get("kind") == "edit" for s in plan["subtasks"]}
-        statuses = {
-            key: (
-                "EXHAUSTED"
-                if status in {"NEW", "FAILED"} and drafting_exhausted(lane_root, ident, directed=kinds[key])
-                else status
-            )
-            for key, (status, ident) in rows.items()
-        }
+        subtasks = {s["key"]: s for s in plan["subtasks"]}
+        statuses = {}
+        for key, (status, ident) in rows.items():
+            sub = subtasks[key]
+            if status in {"NEW", "FAILED"}:
+                if not _child_level_qualified(plan, sub):
+                    status = "CHILD_LEVEL_NOT_QUALIFIED"
+                elif drafting_exhausted(lane_root, ident, directed=sub.get("kind") == "edit"):
+                    status = "EXHAUSTED"
+            statuses[key] = status
         if all(v == "DONE" for v in statuses.values()) and plan.get("residual"):
             plan.update(
                 status="PARTIAL",
@@ -1215,6 +1216,16 @@ def settle(
             )
         elif all(v == "DONE" for v in statuses.values()):
             plan.update(status="DONE", completed_at=_now())
+        elif "CHILD_LEVEL_NOT_QUALIFIED" in statuses.values():
+            if remaining_independent_work(plan, statuses):
+                continue
+            keys = ", ".join(k for k, v in statuses.items() if v == "CHILD_LEVEL_NOT_QUALIFIED")
+            blocker = f"CHILD_LEVEL_NOT_QUALIFIED: {keys}; no retry or offload authorized"
+            if plan.get("blocker") == blocker:
+                continue
+            # Retain the parent fence and the original acceptance coverage.
+            # A narrower persisted ceiling is not evidence of completion.
+            plan["blocker"] = blocker
         elif "ENGINEERING_RECOVERY_REQUIRED" in statuses.values() or "ENVIRONMENT_EXHAUSTED" in statuses.values():
             if remaining_independent_work(plan, statuses):
                 continue

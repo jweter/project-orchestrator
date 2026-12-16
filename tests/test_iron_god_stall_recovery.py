@@ -132,3 +132,23 @@ def test_q5_recovery_rejects_ambiguous_alternate_identity(reason):
     assert result["request_id"] == "C"
     assert result["blocked_request_id"] == "A-r2"
     assert check({**TASK, "id": "A-r2"}, reason=reason, alternatives=candidates[:-1])["action"] == "BLOCK"
+
+
+@pytest.mark.parametrize("reason", [
+    "IMPLEMENTATION_ALREADY_ON_MAIN",
+    "WAITING_FOR_CORE_DEPENDENCY", "CORE_DEPENDENCY_OUTAGE_TIME_UNVERIFIED",
+    "WAITING_FOR_LOCAL_OLLAMA", "LOCAL_OLLAMA_OUTAGE_TIME_UNVERIFIED",
+    "WAITING_FOR_TEST_ENVIRONMENT", "TEST_ENVIRONMENT_OUTAGE_TIME_UNVERIFIED",
+])
+def test_q5_canonical_hold_cannot_be_reopened_by_fresh_planning_counter(reason):
+    # A request may be size-decomposable yet still under a canonical hold.
+    # Advice must not change its scope or defeat the existing retry cooldown.
+    expected = {"action": "CONTINUE_OTHER_LOCAL", "request_id": "B",
+                "blocked_request_id": "A", "reason": reason}
+    assert check(LARGE, reason=reason, attempts=0) == expected
+    assert check(LARGE, reason=reason, attempts=0) == expected
+    assert check(LARGE, reason=reason, attempts=0, alternatives=[]) == {
+        "action": "BLOCK", "request_id": "A", "reason": reason,
+    }
+    assert check(LARGE, reason=reason, attempts=0, authorized=False)["action"] == "PAUSE"
+    assert check(LARGE, reason=reason, attempts=0, memory=False)["action"] == "WAIT"

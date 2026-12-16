@@ -1881,3 +1881,55 @@ def test_q4_persisted_qualification_vetoes_unqualified_child_replay(tmp_path, le
     assert nodes["t1"]["wait_reason"] == "CHILD_LEVEL_NOT_QUALIFIED"
     assert td.active_parent_ids(tmp_path) == {request["id"]}
     assert _tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("levels", [[1], [], [True], "1", None])
+def test_q4_settle_reports_unqualified_child_without_releasing_parent(tmp_path, levels):
+    from project_orchestrator.state_io import atomic_json
+
+    request = {**PARENT, "qualified_local_levels": [1, 2]}
+    plan, problems = td.validate_plan(EDIT_PLAN, request, exists=file_exists, read=file_read)
+    assert plan is not None and not problems
+    record = td.write_plan(tmp_path, request, plan, planner="fixture")
+    record["qualified_local_levels"] = levels
+    atomic_json(td.plan_path(tmp_path, request["id"]), record)
+
+    (change,) = td.settle(tmp_path, [], {})
+    assert change["status"] == "ACTIVE"
+    assert change["blocker"].startswith("CHILD_LEVEL_NOT_QUALIFIED: t1")
+    stored, = td.load_plans(tmp_path)
+    assert stored["subtasks"] == record["subtasks"]
+    assert stored["coverage"] == record["coverage"]
+    assert stored["residual"] == record["residual"]
+    assert td.active_parent_ids(tmp_path) == {request["id"]}
+    assert not td.done_parent_ids(tmp_path)
+    assert td.child_requests(tmp_path, REPO, "b" * 40, [], {}) == []
+    before = _tree(tmp_path)
+    assert td.settle(tmp_path, [], {}) == []
+    assert _tree(tmp_path) == before
+
+
+def test_q4_settle_preserves_qualified_independent_sibling_before_hold(tmp_path):
+    from project_orchestrator.state_io import atomic_json
+
+    request = {**PARENT, "qualified_local_levels": [1, 2]}
+    raw = copy.deepcopy(EDIT_PLAN)
+    raw["subtasks"][1]["depends_on"] = []
+    plan, problems = td.validate_plan(raw, request, exists=file_exists, read=file_read)
+    assert plan is not None and not problems
+    record = td.write_plan(tmp_path, request, plan, planner="fixture")
+    record["qualified_local_levels"] = [1]
+    atomic_json(td.plan_path(tmp_path, request["id"]), record)
+    assert td.settle(tmp_path, [], {}) == []
+    assert _assert_parity(tmp_path, [], {}) == {"t2"}
+    ident = request["id"] + "-t2"
+    items = [{"id": ident, "repository": REPO, "status": "approved"}]
+    state = {"items": {ident: {"outcome": "DISPATCHED", "attempts": 1}}}
+    assert td.settle(tmp_path, items, state) == []
+    state["items"][ident]["outcome"] = "MERGED"
+    (change,) = td.settle(tmp_path, items, state)
+    assert change["status"] == "ACTIVE"
+    assert change["blocker"].startswith("CHILD_LEVEL_NOT_QUALIFIED: t1")
+    assert td.active_parent_ids(tmp_path) == {request["id"]}
+    assert td.child_requests(tmp_path, REPO, "b" * 40, items, state) == []
+    assert state["items"][ident]["attempts"] == 1

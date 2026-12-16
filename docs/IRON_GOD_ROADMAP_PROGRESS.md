@@ -932,3 +932,35 @@ cases cover an uncovered criterion and a dropped owner, persisted reload
 and PARTIAL settlement after verified sibling delivery. No new queue,
 approval or completion claim. Q4 identity binding remains open.
 Local tests deferred below 25 GiB; exact-head remote qualification pending.
+
+## Q4c - report persisted child qualification holds (candidate, 2026-12-15)
+
+The existing child request and sibling DAG paths refuse unqualified replay,
+but settlement previously counted an unqualified NEW/FAILED child as
+reachable and could leave the parent ACTIVE without a durable blocker.
+Settlement now records a CHILD_LEVEL_NOT_QUALIFIED hold after all
+independent qualified progress is exhausted. Pending and verified DONE
+children retain their existing evidence and ownership; the original
+coverage, residual, subtasks and attempt budgets are unchanged. An ACTIVE
+parent fence is retained rather than releasing the plan for offload.
+Regression fixtures cover malformed/narrowed ceilings, dependency waits,
+independent qualified work, an admitted pending child and replay without
+repeated writes. No runtime activation or new queue. Q4 legacy identity
+binding remains unresolved; no numbered tick. Local tests deferred below
+25 GiB; exact-head CI/preflight and current-main qualification pending.
+
+## Q5c - preserve canonical recovery holds (candidate, 2026-12-15)
+
+The generic advisory recovery selector could treat an existing failed/spent
+exclusion relabelled IMPLEMENTATION_ALREADY_ON_MAIN, or a canonical
+dependency/model/test-environment cooldown, as a decomposable request merely
+because a fresh planning counter was zero. Preserve those seven holds in
+the existing selector; an independently eligible approved alternative may
+still be selected, otherwise report the parent blocked. This neither
+marks work complete nor spends, resets, or grants attempts. No new recovery
+queue, authority, cooldown or dispatch path. Regression cases cover each
+hold, repeated selection, absence of alternatives, owner pause and memory
+floor. Local verification deferred under the 25 GiB rule; exact-head
+CI/preflight and current-main compatibility remain required. Q5 remains
+partial; evidence-bound changed-method/decomposition and caller integration
+remain open. No numbered milestone tick.
