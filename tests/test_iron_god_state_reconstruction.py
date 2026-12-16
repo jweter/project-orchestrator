@@ -3,6 +3,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from project_orchestrator.iron_god_candidate_refs import set_candidate
 from project_orchestrator.iron_god_milestone_refs import create_milestone
 from project_orchestrator.iron_god_state_reconstruction import (
@@ -158,3 +160,60 @@ def test_broken_ref_is_ambiguous(tmp_path):
     ref.parent.mkdir(parents=True)
     ref.write_text("a" * 40 + "\n", encoding="ascii")
     assert reconstruct_slice_state(repo, "IG-100", "M-100").status == AMBIGUOUS
+
+@pytest.mark.parametrize("failure", ["warning", "timeout", "missing-git"])
+def test_reconstruction_transport_uncertainty_quarantines(tmp_path, monkeypatch, failure):
+    repo = _init_repo(tmp_path / "repo")
+    head = _git(repo, "rev-parse", "HEAD")
+    create_milestone(repo, "M-100", head)
+    real_run = subprocess.run
+
+    def observed_run(args, **kwargs):
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(args, 30)
+        if failure == "missing-git":
+            raise FileNotFoundError("git")
+        result = real_run(args, **kwargs)
+        return subprocess.CompletedProcess(args, result.returncode, result.stdout,
+                                           "warning: uncertain Git observation\n")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", observed_run)
+        result = reconstruct_slice_state(repo, "IG-100", "M-100")
+    assert result.status == AMBIGUOUS
+    assert result.candidate_sha is None
+    assert result.milestone_sha is None
+    # A clean later observation recovers without rewriting the protected ref.
+    assert reconstruct_slice_state(repo, "IG-100", "M-100").milestone_sha == head
+
+
+def test_bare_repository_is_not_worktree_identity(tmp_path):
+    repo = tmp_path / "bare"
+    repo.mkdir()
+    _git(repo, "init", "--bare", "-q")
+    result = reconstruct_slice_state(repo, "IG-100", "M-100")
+    assert result.status == AMBIGUOUS
+    assert result.candidate_sha is result.milestone_sha is None
+
+
+@pytest.mark.parametrize("slice_id,milestone_id", [("bad..ref", "M-100"), ("IG-100", "bad.lock")])
+def test_invalid_ref_identity_is_not_missing_work(tmp_path, slice_id, milestone_id):
+    repo = _init_repo(tmp_path / "repo")
+    result = reconstruct_slice_state(repo, slice_id, milestone_id)
+    assert result.status == AMBIGUOUS
+    assert result.candidate_sha is result.milestone_sha is None
+
+
+def test_annotated_tag_is_not_milestone_commit(tmp_path):
+    from project_orchestrator.iron_god_milestone_refs import milestone_ref_name
+
+    repo = _init_repo(tmp_path / "repo")
+    _git(repo, "tag", "-a", "fixture", "-m", "annotated fixture")
+    tag = _git(repo, "rev-parse", "refs/tags/fixture")
+    assert _git(repo, "cat-file", "-t", tag) == "tag"
+    ref = milestone_ref_name("M-100")
+    _git(repo, "update-ref", ref, tag)
+    result = reconstruct_slice_state(repo, "IG-100", "M-100")
+    assert result.status == AMBIGUOUS
+    assert result.candidate_sha is result.milestone_sha is None
+    assert _git(repo, "rev-parse", ref) == tag
