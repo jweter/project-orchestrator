@@ -1176,7 +1176,10 @@ def commissioning_products(
             # Portfolio rotation: it always handles revocation, harvest and
             # publications; it dispatches only when commissioning is idle.
             from .iron_god_local_first_binding import bind_for_lane
+            from .iron_god_local_first_runner import report_supervisor_dormancy
             from .iron_god_product_lane import advance_product_lane
+            # Q12: report (never run) why the local-first cycle is dormant.
+            report_supervisor_dormancy(state_root)
             # Q1.1: bind the durable local-first ledger as read-only evidence
             # when (and only when) it exists and is admitted; otherwise {}.
             product = advance_product_lane(
