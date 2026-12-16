@@ -152,3 +152,19 @@ def test_q5_canonical_hold_cannot_be_reopened_by_fresh_planning_counter(reason):
     }
     assert check(LARGE, reason=reason, attempts=0, authorized=False)["action"] == "PAUSE"
     assert check(LARGE, reason=reason, attempts=0, memory=False)["action"] == "WAIT"
+
+@pytest.mark.parametrize("duplicate_ids", [("B", "B-r1"), ("B-r1", "B-r2"), (" B-r1 ", "B-r2")])
+@pytest.mark.parametrize("second_eligible", [True, False])
+def test_q5_alternate_revisions_are_one_ambiguous_lineage(duplicate_ids, second_eligible):
+    candidates = [
+        {"id": duplicate_ids[0], "eligible": True, "owner_approved": True},
+        {"id": duplicate_ids[1], "eligible": second_eligible, "owner_approved": True},
+        {"id": "C-r2", "eligible": True, "owner_approved": True},
+    ]
+    expected = {"action": "CONTINUE_OTHER_LOCAL", "request_id": "C-r2",
+                "blocked_request_id": "A", "reason": "ATTEMPTS_EXHAUSTED"}
+    for rows in (candidates, list(reversed(candidates))):
+        assert check(reason="ATTEMPTS_EXHAUSTED", alternatives=rows) == expected
+    assert check(reason="ATTEMPTS_EXHAUSTED", alternatives=candidates[:-1])["action"] == "BLOCK"
+    # A single independently eligible repaired revision remains usable.
+    assert check(reason="ATTEMPTS_EXHAUSTED", alternatives=candidates[-1:]) == expected

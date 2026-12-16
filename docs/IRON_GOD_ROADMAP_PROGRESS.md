@@ -1002,3 +1002,17 @@ blobs are already present via #1100; its updated head reports zero
 changed files. Do not count it as an additional delivered slice.
 Q4 legacy identity binding and Q5 category-specific recovery remain
 open. No numbered milestone newly qualified.
+
+## Q5d - ambiguous alternate revision lineages (candidate, 2026-12-16 UTC)
+
+The advisory recovery selector previously rejected duplicate exact IDs but
+could select one of several revisions of the same independent alternative,
+including conflicting eligibility or noncanonical whitespace variants.
+Count observations using the existing backlog lineage_base normalization;
+retain exact approved/eligible ID validation and return the unchanged
+canonical request ID only for an unambiguous lineage. A separate eligible
+lineage can still proceed; otherwise block the parent. Six regression cases
+exercise both input orders, conflicting eligibility, whitespace aliases,
+no safe alternative and a lone valid revision. Five failed on the old
+selector; all pass after the change. No new authority, queue, budget or
+completion claim. Q5 remains partial; no numbered milestone tick.

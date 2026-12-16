@@ -65,15 +65,15 @@ def recovery_decision(
             and task_decomposer.decomposable(request)):
         return {"action": "DECOMPOSE_LOCAL", "request_id": ident, "reason": reason}
     # Revisions of a failed task are not genuinely independent alternatives.
-    # Duplicate identities cannot be trusted as one authoritative eligibility
+    # Duplicate lineages cannot be trusted as one authoritative eligibility
     # observation (even if the first row appears approved).
-    counts = Counter(candidate["id"].strip() for candidate in eligible_alternatives
+    counts = Counter(backlog.lineage_base(candidate["id"].strip()) for candidate in eligible_alternatives
                      if isinstance(candidate, dict) and isinstance(candidate.get("id"), str))
     lineage = backlog.lineage_base(ident)
     for candidate in eligible_alternatives:
         if (isinstance(candidate, dict) and isinstance(candidate.get("id"), str)
                 and candidate["id"].strip() and candidate["id"] == candidate["id"].strip()
-                and backlog.lineage_base(candidate["id"]) and counts[candidate["id"]] == 1
+                and backlog.lineage_base(candidate["id"]) and counts[backlog.lineage_base(candidate["id"])] == 1
                 and backlog.lineage_base(candidate["id"]) != lineage
                 and candidate.get("eligible") is True
                 and candidate.get("owner_approved") is True):
