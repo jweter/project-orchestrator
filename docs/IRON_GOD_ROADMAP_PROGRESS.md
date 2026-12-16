@@ -76,6 +76,26 @@ has CI 49608228534 success; full-preflight 49610692077 was in progress
 at its 18:15:05 UTC merge. The run subsequently failed (2400.047s test timeout, no failed test nodes); this head remains unqualified.
 Historical owner-gated IG-002/061/065/066 remain unticked.
 
+## Additional merged-head receipts (2026-12-16 UTC)
+
+These exact PR heads passed aggregate CI and full preflight before the
+observed merge sweep. This records candidate qualification, not independent
+proof of current-main compatibility at every merge.
+
+| PR | Exact head | CI | Full preflight | Squash |
+|---|---|---|---|---|
+| #1102 Q4d | 06227419e8f32d47060887b9e74535054f37a834 | 49656966840 | 49656986448 | d57aa97eeda45c1a2957213f45c0c273a3a4a18f |
+| #1081 Q1.1h | 6b3c61a0ebdd9a4816e6eb143f190f9291b19fb8 | 49655931270 | 49655975493 | 2f5dc74a2c5b6a1e34c63c0ec61111eb60272a9f |
+| #1096 Q10b | fd110233c4c8384d6bcd9939e7517b96a3f431d4 | 49655524035 | 49655575646 | 1b5789aef66c855a6890318f10ce59c975d39e0b |
+| #1097 Q7c | 6188d7dc28e6a43e54fd8455fe71c3f137b6484b | 49648929679 | 49648991467 | 2ad15695e349bebf1d7b5fc55b12219544e5adac |
+| #1098 evidence | 666390978da845c059f54c35b9d713d42a25490c | 49652429540 | 49652423907 | 14c0d24efe11c42ab359f25e1fc4903c710cc954 |
+| #1099 evidence | 99e3926c2c50af95d910bfb7d42398ddde0d755e | 49654297446 | 49654322125 | 2db6f22bce0265bd3f656a723d48e9fa500f80f8 |
+
+Q1.1 production composition and Q4 legacy requirement binding remain
+unresolved. Q10 fault matrix and Q7 real-slice coverage remain partial.
+No numbered milestone newly qualified. Earlier candidate headings are
+historical descriptions; these receipts supersede their pending labels.
+
 ## Phase 0 — Authority and safety specification
 
 | ID | Status | PR | CI | Full preflight |
