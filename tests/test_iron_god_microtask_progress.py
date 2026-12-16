@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from project_orchestrator import iron_god_microtask_progress as progress
 from project_orchestrator import iron_god_roadmap_refill as refill
@@ -228,6 +231,64 @@ def test_partial_checkpoint_preserves_every_residual_requirement(tmp_path: Path)
     assert progress.record_checkpoints(tmp_path, REPO, "b" * 40, items, state) == []
     assert path.read_bytes() == saved
 
+
+def test_large_residual_checkpoint_round_trip_retains_receipts(tmp_path: Path) -> None:
+    active = plan(tmp_path, second=False)
+    active["status"] = "PARTIAL"
+    active["residual"] = [f"requirement {i}: " + "boundary " * 45 for i in range(170)]
+    atomic_json(tmp_path / "decompositions" / f"{PARENT}.json", active)
+    t1 = PARENT + "-t1"
+    items = [item(t1)]
+    state = {"items": {t1: {"outcome": "MERGED"}}}
+    path = progress.checkpoint_path(tmp_path, active)
+    assert progress.record_checkpoints(tmp_path, REPO, "b" * 40, items, state) == [PARENT]
+    assert progress.checkpoint_replay_conflicts(tmp_path, active, items, state) == []
+    assert path.stat().st_size <= 60_000
+    first = json.loads(path.read_bytes())
+    (brief,) = first["repair_candidates"]
+    ref = brief["remaining_requirements_ref"]
+    residual_path = path.parent / ref["file"]
+    payload = residual_path.read_bytes()
+    assert hashlib.sha256(payload).hexdigest() == ref["sha256"]
+    assert ref["count"] == len(active["residual"])
+    assert json.loads(payload)["remaining_requirements"] == active["residual"]
+    assert brief["dispatchable"] is False
+    assert brief["requires_new_authorization"] is True
+    assert brief["attempt_budget_reset"] is False
+    assert progress.record_checkpoints(tmp_path, REPO, "c" * 40, items, state) == [PARENT]
+    second = json.loads(path.read_bytes())
+    assert second["observed_repository_head"] == "c" * 40
+    assert second["receipts"] == first["receipts"]
+    assert second["repair_candidates"] == first["repair_candidates"]
+    saved = path.read_bytes()
+    assert progress.record_checkpoints(tmp_path, REPO, "c" * 40, items, state) == []
+    assert path.read_bytes() == saved
+    assert residual_path.read_bytes() == payload
+    assert progress.checkpoint_replay_conflicts(tmp_path, active, [], {}) == ["t1"]
+
+def test_corrupt_large_residual_does_not_replace_checkpoint(tmp_path: Path) -> None:
+    active = plan(tmp_path, second=False)
+    active["status"] = "PARTIAL"
+    active["residual"] = ["é" * 400 for _ in range(170)]
+    atomic_json(tmp_path / "decompositions" / f"{PARENT}.json", active)
+    t1 = PARENT + "-t1"
+    items = [item(t1)]
+    state = {"items": {t1: {"outcome": "MERGED"}}}
+    assert progress.record_checkpoints(tmp_path, REPO, "b" * 40, items, state) == [PARENT]
+    path = progress.checkpoint_path(tmp_path, active)
+    saved = path.read_bytes()
+    ref = json.loads(saved)["repair_candidates"][0]["remaining_requirements_ref"]
+    sidecar = path.parent / ref["file"]
+    original = sidecar.read_bytes()
+    # Equal-size corruption must not be mistaken for the original residual.
+    corrupt = b"x" + original[1:]
+    sidecar.write_bytes(corrupt)
+    with pytest.raises(ValueError, match="CHECKPOINT_RESIDUAL_IDENTITY_UNVERIFIED"):
+        progress.record_checkpoints(tmp_path, REPO, "c" * 40, items, state)
+    assert path.read_bytes() == saved
+    assert sidecar.read_bytes() == corrupt
+    # The replay gate remains independent of non-authoritative residual data.
+    assert progress.checkpoint_replay_conflicts(tmp_path, active, [], {}) == ["t1"]
 
 def test_healthy_plan_generates_no_repair_proposals(tmp_path: Path) -> None:
     active = plan(tmp_path)

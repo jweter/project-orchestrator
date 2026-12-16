@@ -836,7 +836,12 @@ verification gates are unchanged. Q10 remains partial; no numbered tick.
 The merged Q4d change preserves the full durable residual, but the existing
 microtask checkpoint still projected only five entries and 300 characters
 per entry. Preserve the entire residual in the advisory checkpoint so that
-all outstanding parent requirements remain visible. No new authorization,
+all outstanding parent requirements remain visible. Oversized residuals are
+stored in an immutable content-addressed advisory sidecar, published before
+its digest/count reference. The existing 60,000-byte checkpoint replay
+limit is unchanged; oversized non-residual checkpoint data is refused
+rather than persisted as self-invalidating evidence. Existing mismatched
+sidecars are preserved and reported, not overwritten. No new authorization,
 execution, attempt reset, or completion claim. The existing exhausted-child
 repair advisor is unchanged. Regression covers seven long requirements,
 verified sibling evidence, and idempotent checkpoint replay. Q4 legacy
