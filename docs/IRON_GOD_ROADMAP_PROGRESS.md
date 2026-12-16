@@ -1067,3 +1067,21 @@ owner controls, ref rules or gates change. Junction/subst alias testing is
 not included (requires a separately controlled Windows fixture).
 Ruff and all 19 reconstruction tests passed. Q10 remains partial; no numbered
 milestone tick, physical reboot or live execution.
+/^>>>>>>> c3cd82cf/d
+## Q1.1i - automatic supervisor binding of the durable store (candidate, 2026-12-16 UTC)
+
+Q1-TRACE-001 stayed open through eight adjacent patches because no production
+caller supplied the durable store to the legacy product lane. The supervisor now
+discovers the single canonical ledger path, admits it with the dispatcher's
+existing read-only schema/integrity probe (extracted as
+`verify_acceptance_state_db`, behaviour of the original function unchanged), and
+passes it with the roadmap release observer. It binds nothing when the ledger is
+absent, never creates or migrates it, and reports status to
+`iron-god-products/local-first-binding.json`. Fifteen hermetic cases cover
+absent, bound, non-mutation, wrong schema, old schema (not migrated), garbage,
+symlinked file and directory, Windows junction, unwritable root, locked open, and the supervisor seam including a
+binding crash. No owner control, authorisation flag or live activation changes;
+nothing calls the local-first cycle in production. Q1-TRACE-001's strict xfail on
+the unbound refill path is retained. Q12 (activation runner) is owner-gated.
+No numbered milestone tick. Qualification pending.
+>>>>>>> c3cd82cf (Q1.1i: bind the durable local-first ledger from the supervisor)
