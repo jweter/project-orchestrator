@@ -384,7 +384,16 @@ unticked; Q1-TRACE-001 and production exit gates remain open.
   qualification, not compliance with the required merge order.
   No additional numbered milestone is accepted.
 
-## Q6b - mixed-work-type rotation characterization (2026-12-15, candidate)
+## Q6b - mixed-work-type rotation characterization (2026-12-15, merged)
+
+PR #1093 exact head `01aeac085adcafdf9005cf24c40f0b1f7fe285ea` passed
+aggregate CI `49641156842` and full preflight `49641226859` before squash
+`587a8133998c0af58648bc4f00247f42094bd204` at 21:18:11 UTC.
+The merged tree differs from the PR head tree; the exact-head checks are
+verified, but a pre-merge current-main compatibility receipt was not
+independently located in this tick. Retrospective current-main verification
+at `83482d16c3648ad91eeeb270cbec2e9730e34752`: 5 relevant tests passed.
+This is not evidence of pre-merge compatibility or complete Q6.
 
 The existing ProductLane repository cursor and canonical backlog selector
 are exercised together over six fixture turns, reopening both persisted
@@ -742,7 +751,13 @@ uncommitted tested boundary, changed receipt bytes and owner takeover
 fail closed; the original accepted/protected commits are preserved.
 The fixture restores the exact receipt and finishes once, with duplicate
 dispatch rejected. Four process-loss boundaries are now covered in the
-candidate. Storage, transport and the full cross-boundary stress matrix
+merged harness. PR #1092 exact head `15683bd5a70026cd3d8f08b236ea0b672de36dd3`
+passed aggregate CI `49642707329` and full preflight `49642690387` before
+head-pinned squash `83482d16c3648ad91eeeb270cbec2e9730e34752` at 21:27:34 UTC.
+Current-main compatibility at `587a8133998c0af58648bc4f00247f42094bd204`:
+Ruff passed; 22 tests passed. Tested and merged tree
+`1f95b80e0353ef284e3875f6272ae0bbe713eec3` matched; zero open review threads.
+Storage, transport and the full cross-boundary stress matrix
 remain open. No real reboot, live activation or authority modification.
 
 ## Q8a ? two-milestone outage and post-squash boundary (candidate)
