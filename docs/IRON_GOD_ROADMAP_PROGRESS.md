@@ -1052,3 +1052,18 @@ exercise both input orders, conflicting eligibility, whitespace aliases,
 no safe alternative and a lone valid revision. Five failed on the old
 selector; all pass after the change. No new authority, queue, budget or
 completion claim. Q5 remains partial; no numbered milestone tick.
+
+## Q10c - reconstruction evidence failure characterization (candidate, 2026-12-16 UTC)
+
+Extend #1008 read-only reconstruction coverage with seven hermetic cases:
+Git warning on success, subprocess timeout, missing Git, bare repository,
+invalid candidate or milestone ref identity, and annotated-tag object at a
+milestone ref. All preserve AMBIGUOUS quarantine without claiming lost work;
+a subsequent clean observation recovers the original protected commit.
+The existing stderr refusal is deliberately retained: a successful return
+code does not establish unambiguous Git evidence in the presence of a warning.
+A bare repository is not a verified worktree identity. No production code,
+owner controls, ref rules or gates change. Junction/subst alias testing is
+not included (requires a separately controlled Windows fixture).
+Ruff and all 19 reconstruction tests passed. Q10 remains partial; no numbered
+milestone tick, physical reboot or live execution.
