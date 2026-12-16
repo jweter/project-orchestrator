@@ -964,3 +964,21 @@ floor. Local verification deferred under the 25 GiB rule; exact-head
 CI/preflight and current-main compatibility remain required. Q5 remains
 partial; evidence-bound changed-method/decomposition and caller integration
 remain open. No numbered milestone tick.
+
+## Q4c/Q5c retrospective exact-head receipt (2026-12-16 UTC)
+
+The combined PR #1100 includes both decomposition settlement (Q4c)
+and canonical recovery holds (Q5c), including their regression tests.
+Its exact head b92a1d979315b1c94f5abca75df86562c2633f77 passed
+aggregate CI 49698688713 and full preflight 49698697894. The squash
+a37c77a65ff0fecfba6f87bf2a0aaaa4a7b0ba25 at 02:22:57 UTC has the
+identical tree dce586b29e48350f543a2ac2aa7ae3bc3d26ad1d, with parent
+2db6f22bce0265bd3f656a723d48e9fa500f80f8.
+
+Full preflight completed at 02:36:28 UTC, AFTER the observed concurrent
+merge. This is retrospective exact-tree qualification, not evidence
+that preflight was green before merge. PR #1101's former code and test
+blobs are already present via #1100; its updated head reports zero
+changed files. Do not count it as an additional delivered slice.
+Q4 legacy identity binding and Q5 category-specific recovery remain
+open. No numbered milestone newly qualified.
