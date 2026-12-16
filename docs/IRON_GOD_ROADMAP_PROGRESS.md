@@ -96,6 +96,26 @@ unresolved. Q10 fault matrix and Q7 real-slice coverage remain partial.
 No numbered milestone newly qualified. Earlier candidate headings are
 historical descriptions; these receipts supersede their pending labels.
 
+## Ledger reconciliation receipts (2026-12-16 UTC)
+
+- #1103: exact head `222574e52ad1d98863f7c29a9c9b022e1bc46a52`,
+  aggregate CI 49698920601 attempt 3 passed at 02:50:57 UTC;
+  full-preflight 49698958194 passed at 02:51:08 UTC. Squash
+  `c4b4b1ae7d51d0e5feac35890c40fd39d49e42f9` occurred at 02:51:01 UTC.
+  Preflight therefore completed seven seconds AFTER merge; retrospective
+  exact-head qualification only, not a compliant pre-merge receipt.
+- #1104: exact head `84ac5ea0b6eb0ad6070a0d519da7f7f85a35cd19`,
+  aggregate CI 49703271616 passed at 02:54:14 UTC and full-preflight
+  49703289191 passed at 03:13:22 UTC, before squash
+  `3fd831294ad33e6b884eabca4877344177be3213` at 05:46:17 UTC.
+  Integration ledger regression passed; tested and merged tree
+  `8b73dd1992fa307f768de6bb7b08af39284d2e01` matched. Zero unresolved
+  review threads at merge. Both PRs are evidence-only, no new milestone tick.
+
+Rechecked #1077 and #1079: #1077 still has no exact-head preflight;
+#1079's only exact-head preflight remains failed. Do not count either as
+qualified. Historical IG-002/061/065/066 remain owner-gated.
+
 ## Phase 0 — Authority and safety specification
 
 | ID | Status | PR | CI | Full preflight |
