@@ -1108,3 +1108,27 @@ binding crash. No owner control, authorisation flag or live activation changes;
 nothing calls the local-first cycle in production. Q1-TRACE-001's strict xfail on
 the unbound refill path is retained. Q12 (activation runner) is owner-gated.
 No numbered milestone tick. Qualification pending.
+
+
+## Q12 - dormant owner-gated local-first cycle runner (candidate, 2026-12-16 UTC)
+
+Adds `iron_god_local_first_runner`: the single door to `run_continuous_development_cycle`,
+shut by default. Readiness reuses the dispatcher's own gate unchanged
+(`require_existing_dispatch_authority`: owner Take-the-Wheel, candidate mode plus
+candidate flag, admitted ledger) and adds only read-only checks: ledger not
+redirected, repository in the authorised set, protected baseline ref present.
+It never creates a ledger, never calls `bootstrap_accepted`, never writes a ref.
+Orchestration authorization is an independent, explicit grant carried in
+`RunnerInputs` (default `False`); the runner never derives it from owner control,
+candidate mode or any other gate, and reports `ORCHESTRATION_NOT_GRANTED` while it
+is absent (review finding on the first head, fixed). `run_if_ready` runs at most
+five cycles, passes the caller's grant through only after every gate held on that
+call, stops at the first blocker and reports instead of raising. The supervisor calls only `report_supervisor_dormancy`, which
+publishes `iron-god-products/local-first-runner.json` (`DORMANT` plus reason) and
+executes nothing. Seventeen hermetic cases cover each closed gate including the
+missing and non-`True` orchestration grant, no-bootstrap, read-only evaluation,
+clamped bounds, failure containment and the supervisor seam; removing the
+baseline gate fails the matching test. The resident-wake subprocess test needs
+`PYTHONPATH=src` on this host and passes with it. No production inputs
+factory, owner control, flag or baseline is created: activation still needs an
+owner-approved baseline. No numbered milestone tick.
