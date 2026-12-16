@@ -119,3 +119,21 @@ unbound case remains strict xfail Q1-TRACE-001: the existing legacy product
 lane does not yet supply a canonical durable store. Q1.1d supplies the
 historical evidence boundary; preventing legacy redispatch of already
 delivered items across passes and production caller composition remain open. This is not a live runtime proof.
+
+### Q1.1i - production binding now exists (2026-12-16)
+
+`supervisor_runtime.commissioning_products` now calls
+`iron_god_local_first_binding.bind_for_lane`, which passes the durable store and
+release observer to `advance_product_lane` when, and only when, the canonical
+store `<state_root>/local-first/acceptance-state.sqlite` exists and passes the
+dispatcher's read-only schema and integrity admission. Absent, unreadable,
+corrupt, symlinked, old-schema or locked stores leave the lane unbound, exactly
+as before. The binding never creates or migrates a database and carries no
+owner control or dispatch right; its status is published to
+`iron-god-products/local-first-binding.json`.
+
+This closes the missing production caller for the refill-level bridge. The
+`unbound` xfail above still describes calling the refill without a store and is
+kept deliberately. It does not make the local-first cycle run live: nothing in
+production calls `run_continuous_development_cycle` yet (see Q12 in the build
+queue), and the bootstrap that creates the first ledger remains owner-gated.

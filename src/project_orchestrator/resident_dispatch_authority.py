@@ -39,11 +39,33 @@ def require_existing_dispatch_authority(
         or controller.get("candidate_execution_authorized") is not True
     ):
         raise ResidentDispatchBlocked("CANDIDATE_EXECUTION_NOT_AUTHORIZED")
+    db = _require_state_file(state_db)
+    if not Path(repo).is_dir():
+        raise ResidentDispatchBlocked("REPOSITORY_NOT_FOUND")
+    _verify_state_schema(db)
+
+
+def verify_acceptance_state_db(state_db: Path) -> Path:
+    """Read-only structural admission of an existing acceptance database.
+
+    Performs the same file, schema and integrity checks the dispatcher runs
+    before opening writable state, without owner or controller authority.
+    Admitting a store here grants no execution authority; it only proves the
+    file is the real, uncorrupted acceptance ledger. Never creates or migrates.
+    """
+    db = _require_state_file(state_db)
+    _verify_state_schema(db)
+    return db
+
+
+def _require_state_file(state_db: Path) -> Path:
     db = Path(state_db)
     if not db.is_file() or db.is_symlink():
         raise ResidentDispatchBlocked("ACCEPTANCE_STATE_DB_MISSING_OR_UNTRUSTED")
-    if not Path(repo).is_dir():
-        raise ResidentDispatchBlocked("REPOSITORY_NOT_FOUND")
+    return db
+
+
+def _verify_state_schema(db: Path) -> None:
     # mode=ro ensures the probe cannot create or migrate a database.
     try:
         # sqlite3.Connection's context manager commits/rolls back but does

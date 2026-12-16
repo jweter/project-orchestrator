@@ -1175,10 +1175,14 @@ def commissioning_products(
         if advance is None:
             # Portfolio rotation: it always handles revocation, harvest and
             # publications; it dispatches only when commissioning is idle.
+            from .iron_god_local_first_binding import bind_for_lane
             from .iron_god_product_lane import advance_product_lane
+            # Q1.1: bind the durable local-first ledger as read-only evidence
+            # when (and only when) it exists and is admitted; otherwise {}.
             product = advance_product_lane(
                 state_root, repo_root, supervisor=supervisor, release_sha=release_sha or "",
-                allow_dispatch=(canon or {}).get("status") == "IDLE_NO_READY_SLICE")
+                allow_dispatch=(canon or {}).get("status") == "IDLE_NO_READY_SLICE",
+                **bind_for_lane(state_root))
             status = (product or {}).get("status")
             if (status in {"ACCEPTED_LOCAL", "REPAIR_ACCEPTED"}
                     or (not draining and status == "DISPATCHED" and product.get("parallel_refill_hint") is True)):
