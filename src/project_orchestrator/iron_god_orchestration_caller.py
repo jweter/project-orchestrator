@@ -430,13 +430,19 @@ def run_continuous_development_cycle(
                 f"worktree was provisioned: {exc}",
                 outcomes=outcomes,
             ) from exc
-        worktree = provision_candidate_worktree(
-            repo,
-            worktree_root=worktree_root,
-            worktree_name=packet["worktree_name"],
-            branch=packet["branch"],
-            base_sha=packet["exact_base_sha"],
-        )
+        try:
+            worktree = provision_candidate_worktree(
+                repo,
+                worktree_root=worktree_root,
+                worktree_name=packet["worktree_name"],
+                branch=packet["branch"],
+                base_sha=packet["exact_base_sha"],
+            )
+        except OrchestrationBlockedError as exc:
+            # Provisioning is fail-closed, but earlier durable acceptances
+            # must remain visible to the caller even if a later allocation
+            # is refused.
+            raise OrchestrationBlockedError(str(exc), outcomes=outcomes) from exc
 
         # Second, packet-level layer of the same boundary: reuses the
         # existing, independently-tested scoped_worker_executor rather than

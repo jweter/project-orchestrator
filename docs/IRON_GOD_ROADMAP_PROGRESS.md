@@ -790,6 +790,17 @@ workflow_dispatch, push or pull_request run listings. Full qualification
 is not established; historical dispatch is deferred for owner decision.
 Neither receipt adds a numbered milestone. Q8 remains unfinished.
 
+## Q10b - preserve completed outcomes on storage refusal (2026-12-15, candidate)
+
+The Q9a consecutive-slice fixture injects 24 GiB free after two accepted
+milestones, exercising the real allocation decision before the third Git
+worktree. Previously the allocation error discarded the caller's two
+completed outcomes even though their protected commits survived. Preserve
+those outcomes when propagating the existing refusal. The third worktree,
+branch, milestone and dispatch claim are absent; both earlier commits and
+claims remain intact. The storage threshold, owner authority, and
+verification gates are unchanged. Q10 remains partial; no numbered tick.
+
 ## Q4 legacy-row reconciliation baseline (2026-12-15, candidate)
 
 The 12:30:18 UTC read-only eligibility projection still reports sixteen
