@@ -43,6 +43,30 @@ open: the full numbered roadmap inventory, valid SliceSpecs and measured
 routing evidence have not been established. Q6 metadata is qualifying in
 #1087; Q1.1/Q4/Q5 remain blocked or in qualification. No numbered tick.
 
+## Additional exact-head qualification receipts (2026-12-16 UTC)
+
+GitHub aggregate `test` and `full-preflight` jobs were independently
+checked on these exact merged PR heads. Both workflow completion
+observations preceded the respective merge timestamps.
+
+| PR / slice | Exact head | CI | Full preflight | Squash |
+|---|---|---:|---:|---|
+| #1105 Q4e | 9cd03fb23a78daa9a40b49f9eb1e50806958868c | 49737047859 | 49737093083 | cd6773b64e65a50e129fddf10e604b5d0f0c02fd |
+| #1106 evidence | f35f0b8510e45e1b46658e235bd87c0816a040da | 49732923122 | 49732919147 | 498d9e9cf649cba267d1b78456b606165ea26e61 |
+| #1108 Q5d | 9275924047409826cf41c07855c85ac17304d7e3 | 49737223702 | 49737218269 | 75920d5c7d861e08b12a5442969cec92195137e0 |
+| #1107 Q10c | 68c80581eda63acc56ad52131dcf1541016bc24f | 49765831746 | 49765820304 | 2e3e613442ae5063406c8bd5407cd91e5c534237 |
+| #1109 Q1.1i | 197c27a43d1830586b3aba34f318fdd75c133123 | 49789594322 | 49789580827 | 079dd82128f51ab64f979c7e355b5ec22a2c7280 |
+
+These qualify the named engineering slices only. Current-main combined
+local-test evidence at each historical merge was not independently
+established in this audit. Q1.1i binds the read-only durable ledger but
+does not populate it or close Q1-TRACE-001; Q4/Q5/Q10 remain partial.
+No numbered milestone is newly ticked; 68/72 remains the ledger count.
+Q12 #1110 is not a qualified merge; its independent orchestration grant
+and exact-head checks must remain mandatory. Production activation,
+bootstrap authority, historical IG-002/061/065/066 preflights, physical
+reboot and live/paid demonstrations remain owner-gated.
+
 ## Status legend
 
 - \`[x]\`: implementation exists in local candidate, full orchestrator preflight
