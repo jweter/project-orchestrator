@@ -594,6 +594,24 @@ remain excluded. This recognizes already authenticated delivery, not
 new admission, authority or a production caller binding. No numbered
 milestone is newly qualified.
 
+## Q1.1h ? explicit product-turn binding and late replay veto (candidate)
+
+Pass the caller's existing durable store/observer through
+advance_product_lane into refill_from_roadmaps. Hold runtime-admitted
+canonical revisions with a durable acceptance intent before selection;
+the MVE and already-admitted coding paths retain the same veto. Report
+reconciliation rather than idle for held work. Re-read the selected
+admission and acceptance facts at the existing final backlog admission
+boundary. A sibling revision omitted from the selection view must still
+veto replay; unavailable intent reads do not grant authority. Preserve
+the transient verified done projection and static backlog behavior.
+Four regressions reproduce the missing binding and omitted-sibling gap.
+This is an explicit API seam with hermetic tests, not proof that an
+installed supervisor provides its authoritative store, and not an
+atomic cross-process reservation or late execution guarantee.
+No owner-control files, live database paths or activation changed.
+Q1-TRACE-001 remains strict on the unbound path.
+
 ## Q1.1g ? explicit legacy caller binding (candidate)
 
 The existing refill_from_roadmaps selection now accepts an explicit

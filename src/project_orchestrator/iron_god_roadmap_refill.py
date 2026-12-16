@@ -145,14 +145,18 @@ def publication_replay_holds(lane_root: Path, items: list[dict[str, Any]],
     for item in admitted_items(lane_root):
         auth = item["authorization"]
         source, capability, slice_id = (auth.get(k) for k in ("authority", "capability", "slice"))
-        if (item not in items or not all(isinstance(v, str) and v for v in (source, capability, slice_id))
+        if (not all(isinstance(v, str) and v for v in (source, capability, slice_id))
                 or item["roadmap_ref"] != f"{source}#{capability}/{slice_id}"
                 or revision_key(item_id(item["repository"], capability, slice_id), item["id"]) is None):
             continue
         admitted.append(item)
+    selected = [item for item in admitted if item in items]
+    relevant_refs = {(item["repository"], item["roadmap_ref"]) for item in selected}
     held_refs: set[tuple[str, str]] = set()
     for item in admitted:
         key = (item["repository"], item["roadmap_ref"])
+        if key not in relevant_refs or key in held_refs:
+            continue
         try:
             intent = publication_state.acceptance_intent(item["id"])
         except (LocalStateError, sqlite3.Error, OSError):
@@ -160,7 +164,7 @@ def publication_replay_holds(lane_root: Path, items: list[dict[str, Any]],
         else:
             if intent is not None:
                 held_refs.add(key)
-    return frozenset(item["id"] for item in admitted
+    return frozenset(item["id"] for item in selected
                      if (item["repository"], item["roadmap_ref"]) in held_refs)
 
 
