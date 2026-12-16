@@ -1132,3 +1132,14 @@ baseline gate fails the matching test. The resident-wake subprocess test needs
 `PYTHONPATH=src` on this host and passes with it. No production inputs
 factory, owner control, flag or baseline is created: activation still needs an
 owner-approved baseline. No numbered milestone tick.
+
+## Q4f - empty persisted plan settlement (candidate, 2026-12-16 UTC)
+
+An ACTIVE decomposition record with a lost/empty child list previously
+settled as DONE (or PARTIAL with residual criteria), because all() over
+zero child observations is vacuously true. Retain the ACTIVE parent fence,
+original coverage, acceptance text and residual; report EMPTY_PERSISTED_PLAN
+without repeated writes. Two fixture regressions reproduce both erroneous
+terminal states. No legacy requirement mapping, new dispatch authority,
+attempt reset or numbered milestone tick. Q4 remains partial; exact-head
+CI/preflight and current-main compatibility are pending.
