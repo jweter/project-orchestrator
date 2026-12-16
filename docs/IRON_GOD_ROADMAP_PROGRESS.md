@@ -831,6 +831,17 @@ branch, milestone and dispatch claim are absent; both earlier commits and
 claims remain intact. The storage threshold, owner authority, and
 verification gates are unchanged. Q10 remains partial; no numbered tick.
 
+## Q4e - complete residual checkpoint evidence (candidate, 2026-12-16 UTC)
+
+The merged Q4d change preserves the full durable residual, but the existing
+microtask checkpoint still projected only five entries and 300 characters
+per entry. Preserve the entire residual in the advisory checkpoint so that
+all outstanding parent requirements remain visible. No new authorization,
+execution, attempt reset, or completion claim. The existing exhausted-child
+repair advisor is unchanged. Regression covers seven long requirements,
+verified sibling evidence, and idempotent checkpoint replay. Q4 legacy
+identity binding remains open; no numbered tick. Qualification pending.
+
 ## Q4 legacy-row reconciliation baseline (2026-12-15, candidate)
 
 The 12:30:18 UTC read-only eligibility projection still reports sixteen

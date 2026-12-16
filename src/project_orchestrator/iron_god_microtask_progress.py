@@ -291,7 +291,7 @@ def repair_candidates(
         candidates.append(
             {
                 "kind": "UNDELIVERED_RESIDUAL",
-                "remaining_requirements": [str(r)[:300] for r in plan["residual"][:5]],
+                "remaining_requirements": list(plan["residual"]),
                 "already_completed_keys": completed,
                 "proposed_action": "PROPOSE_RESIDUAL_ROADMAP_SLICE_FOR_OWNER_APPROVAL",
                 "requires_new_authorization": True,

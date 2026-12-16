@@ -205,6 +205,30 @@ def test_partial_plan_retains_residual_without_claiming_product_completion(
     assert data["product_acceptance"] == "UNVERIFIED_BY_THIS_CHECKPOINT"
 
 
+def test_partial_checkpoint_preserves_every_residual_requirement(tmp_path: Path) -> None:
+    active = plan(tmp_path, second=False)
+    active["status"] = "PARTIAL"
+    active["residual"] = ["requirement " + str(i) + ": " + "boundary " * 40 + "final condition"
+                          for i in range(7)]
+    atomic_json(tmp_path / "decompositions" / f"{PARENT}.json", active)
+    t1 = PARENT + "-t1"
+    items = [item(t1)]
+    state = {"items": {t1: {"outcome": "MERGED"}}}
+    assert progress.record_checkpoints(tmp_path, REPO, "b" * 40, items, state) == [PARENT]
+    path = progress.checkpoint_path(tmp_path, active)
+    saved = path.read_bytes()
+    data = json.loads(saved)
+    (brief,) = data["repair_candidates"]
+    assert brief["remaining_requirements"] == active["residual"]
+    assert brief["already_completed_keys"] == ["t1"]
+    assert brief["requires_new_authorization"] is True
+    assert brief["dispatchable"] is False
+    assert brief["attempt_budget_reset"] is False
+    assert data["product_acceptance"] == "UNVERIFIED_BY_THIS_CHECKPOINT"
+    assert progress.record_checkpoints(tmp_path, REPO, "b" * 40, items, state) == []
+    assert path.read_bytes() == saved
+
+
 def test_healthy_plan_generates_no_repair_proposals(tmp_path: Path) -> None:
     active = plan(tmp_path)
     progress.record_checkpoints(tmp_path, REPO, "b" * 40, [], {})
