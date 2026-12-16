@@ -19,6 +19,7 @@ from .state_io import atomic_json
 
 PROGRESS_DIR = "microtask-progress"
 SCHEMA_VERSION = 1
+MAX_CHECKPOINT_BYTES = 60_000
 
 
 def _now() -> str:
@@ -68,7 +69,7 @@ def checkpoint_replay_conflicts(
     if not path.exists():
         return []
     try:
-        if not path.is_file() or path.stat().st_size > 60_000:
+        if not path.is_file() or path.stat().st_size > MAX_CHECKPOINT_BYTES:
             return ["CHECKPOINT_INVALID_FILE"]
         saved = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
@@ -291,7 +292,7 @@ def repair_candidates(
         candidates.append(
             {
                 "kind": "UNDELIVERED_RESIDUAL",
-                "remaining_requirements": [str(r)[:300] for r in plan["residual"][:5]],
+                "remaining_requirements": list(plan["residual"]),
                 "already_completed_keys": completed,
                 "proposed_action": "PROPOSE_RESIDUAL_ROADMAP_SLICE_FOR_OWNER_APPROVAL",
                 "requires_new_authorization": True,
@@ -301,6 +302,48 @@ def repair_candidates(
         )
     return candidates
 
+
+def _encoded_json(payload: dict[str, Any]) -> bytes:
+    # Match state_io.atomic_json's on-disk representation, including escaping.
+    return (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+def _bounded_snapshot(path: Path, snapshot: dict[str, Any], stamp: str) -> None:
+    """Keep replay receipts bounded; preserve large advisory residuals separately.
+
+    Sidecars are immutable content-addressed diagnostics, not replay evidence.
+    Publish the sidecar before its reference, so interruption cannot publish
+    a reference to an unwritten residual. Existing bytes are never replaced.
+    """
+    def size() -> int:
+        return len(_encoded_json({**snapshot, "checkpointed_at_utc": stamp}))
+
+    if size() <= MAX_CHECKPOINT_BYTES:
+        return
+    for candidate in snapshot["repair_candidates"]:
+        if candidate.get("kind") != "UNDELIVERED_RESIDUAL":
+            continue
+        requirements = candidate.pop("remaining_requirements")
+        payload = {"remaining_requirements": requirements}
+        encoded = _encoded_json(payload)
+        digest = hashlib.sha256(encoded).hexdigest()
+        sidecar = path.parent / f"residual-{digest}.json"
+        if sidecar.is_symlink() or getattr(sidecar, "is_junction", lambda: False)():
+            raise ValueError("CHECKPOINT_RESIDUAL_LINK_PROTECTED")
+        if sidecar.exists():
+            if not sidecar.is_file() or sidecar.stat().st_size != len(encoded):
+                raise ValueError("CHECKPOINT_RESIDUAL_IDENTITY_UNVERIFIED")
+            with sidecar.open("rb") as handle:
+                if handle.read(len(encoded) + 1) != encoded:
+                    raise ValueError("CHECKPOINT_RESIDUAL_IDENTITY_UNVERIFIED")
+        else:
+            atomic_json(sidecar, payload)
+        candidate["remaining_requirements_ref"] = {
+            "file": sidecar.name, "sha256": digest, "count": len(requirements),
+        }
+    if size() > MAX_CHECKPOINT_BYTES:
+        # Never knowingly publish a checkpoint the existing replay gate rejects.
+        raise ValueError("CHECKPOINT_SIZE_LIMIT_EXCEEDED")
 
 def _record_checkpoints_unlocked(
     lane_root: Path,
@@ -378,12 +421,14 @@ def _record_checkpoints_unlocked(
             "repair_candidates": repair_candidates(plan, rows),
             "receipts": receipts,
         }
+        stamp = _now()
+        _bounded_snapshot(path, snapshot, stamp)
         if (
             all(previous.get(key) == value for key, value in snapshot.items())
             and previous
         ):
             continue
-        atomic_json(path, {**snapshot, "checkpointed_at_utc": _now()})
+        atomic_json(path, {**snapshot, "checkpointed_at_utc": stamp})
         changed.append(plan["parent_id"])
     return changed
 
