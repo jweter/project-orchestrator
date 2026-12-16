@@ -38,7 +38,8 @@ class Sentinel:
         raise AssertionError("worker must not run")
 
 
-def _inputs(tmp: Path, *, controller=None, worker=None, handoffs=None) -> runner.RunnerInputs:
+def _inputs(tmp: Path, *, controller=None, worker=None, handoffs=None,
+            granted: bool = True) -> runner.RunnerInputs:
     state_root = tmp / "state"
     flow = tmp / "flow"
     repo = tmp / "repo"
@@ -60,6 +61,7 @@ def _inputs(tmp: Path, *, controller=None, worker=None, handoffs=None) -> runner
         claims_path=tmp / "claims.sqlite", lease_path=tmp / "leases.sqlite",
         worktree_root=tmp / "wts", worker_executor=worker or Sentinel(),
         next_milestone_id_fn=lambda i: f"M-{i + 1}",
+        orchestration_authorized=granted,
     )
 
 
@@ -180,7 +182,44 @@ def test_ready_runner_with_no_planned_slice_stops_loudly_without_building(tmp_pa
     assert _status(inputs)["status"] == runner.STOPPED
 
 
-def test_authorization_is_set_only_after_gates_and_cycles_are_clamped(tmp_path: Path, monkeypatch) -> None:
+def test_the_grant_is_explicit_defaults_closed_and_is_never_manufactured(tmp_path: Path) -> None:
+    assert runner.RunnerInputs.__dataclass_fields__["orchestration_authorized"].default is False
+    inputs = _inputs(tmp_path, granted=False)
+    _make_ledger(inputs)
+    grant_owner_authority(inputs.owner_state_root)
+    _bootstrap_baseline(inputs)
+    # Owner control, candidate mode, ledger and baseline all hold; still dormant.
+    result = runner.report_runner_status(inputs)
+    assert (result.status, result.reason) == (runner.DORMANT, "ORCHESTRATION_NOT_GRANTED")
+    assert not result.ready
+
+
+def test_a_truthy_non_true_grant_is_not_a_grant(tmp_path: Path) -> None:
+    inputs = _inputs(tmp_path)
+    _make_ledger(inputs)
+    grant_owner_authority(inputs.owner_state_root)
+    _bootstrap_baseline(inputs)
+    for bogus in (1, "yes", object()):
+        loose = runner.RunnerInputs(**{**inputs.__dict__, "orchestration_authorized": bogus})
+        assert runner.evaluate_runner_gates(loose).reason == "ORCHESTRATION_NOT_GRANTED"
+
+
+def test_without_the_grant_the_cycle_function_is_never_called(tmp_path: Path, monkeypatch) -> None:
+    from project_orchestrator import iron_god_orchestration_caller as caller
+
+    seen: list[dict] = []
+    monkeypatch.setattr(caller, "run_continuous_development_cycle",
+                        lambda **kw: seen.append(kw) or [])
+    inputs = _inputs(tmp_path, granted=False)
+    _make_ledger(inputs)
+    grant_owner_authority(inputs.owner_state_root)
+    _bootstrap_baseline(inputs)
+    result = runner.run_if_ready(inputs)
+    assert result.reason == "ORCHESTRATION_NOT_GRANTED" and seen == []
+    assert _status(inputs)["reason"] == "ORCHESTRATION_NOT_GRANTED"
+
+
+def test_gates_gate_the_call_and_cycles_are_clamped(tmp_path: Path, monkeypatch) -> None:
     from project_orchestrator import iron_god_orchestration_caller as caller
 
     seen: list[dict] = []
@@ -188,14 +227,14 @@ def test_authorization_is_set_only_after_gates_and_cycles_are_clamped(tmp_path: 
                         lambda **kw: seen.append(kw) or [])
     dormant = _inputs(tmp_path)
     runner.run_if_ready(dormant, max_cycles=3)
-    assert seen == []  # gates closed: the cycle function is never even called
+    assert seen == []  # owner gates closed: the cycle function is never even called
 
     _make_ledger(dormant)
     grant_owner_authority(dormant.owner_state_root)
     _bootstrap_baseline(dormant)
     runner.run_if_ready(dormant, max_cycles=99)
     (kwargs,) = seen
-    assert kwargs["orchestration_authorized"] is True
+    assert kwargs["orchestration_authorized"] is True  # the caller's grant, passed through
     assert kwargs["max_cycles"] == 5
     runner.run_if_ready(dormant, max_cycles=0)
     assert seen[-1]["max_cycles"] == 1

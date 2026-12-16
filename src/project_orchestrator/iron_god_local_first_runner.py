@@ -19,8 +19,11 @@ Design rules (each one is pinned by a test):
   ``max_cycles`` cycles, stops at the first blocker (the cycle already refuses
   to retry through another route), never raises into the supervisor, and always
   leaves a status record saying what happened and why.
-* **Never defaults authorization.** ``orchestration_authorized`` is only set by
-  ``run_if_ready`` after every gate above has passed on this very call.
+* **Never manufactures authorization.** ``orchestration_authorized`` is an
+  independent, explicit grant carried in ``RunnerInputs`` (default ``False``).
+  The runner never sets it from owner control, candidate mode or any other
+  gate; without it the runner reports ``ORCHESTRATION_NOT_GRANTED`` and stays
+  dormant.
 """
 from __future__ import annotations
 
@@ -70,6 +73,9 @@ class RunnerInputs:
     handoff_planner_fn: Callable[..., None] | None = None
     product_reality_adapter: Any = None
     product_reality_required: bool = False
+    # The independent orchestration grant. It is NOT derived from owner control,
+    # candidate mode or any other gate; absent (the default) the runner is dormant.
+    orchestration_authorized: bool = False
 
 
 @dataclass(frozen=True)
@@ -115,6 +121,10 @@ def evaluate_runner_gates(inputs: RunnerInputs) -> RunnerReadiness:
         refs = LocalGitRefs(Path(inputs.repo), owner_state_root=Path(inputs.owner_state_root))
         if refs.accepted() is None:
             return _dormant("ACCEPTED_BASELINE_MISSING")
+        # Candidate execution is not orchestration. The repeating cycle needs its
+        # own explicit grant, which this module can only read, never manufacture.
+        if inputs.orchestration_authorized is not True:
+            return _dormant("ORCHESTRATION_NOT_GRANTED")
     except ResidentDispatchBlocked as exc:
         return _dormant(str(exc))
     except Exception as exc:  # noqa: BLE001 - an unreadable gate is a closed gate
@@ -186,7 +196,9 @@ def run_if_ready(inputs: RunnerInputs, *, max_cycles: int = DEFAULT_MAX_CYCLES) 
     try:
         db = canonical_state_db(inputs.state_root)
         outcomes = run_continuous_development_cycle(
-            orchestration_authorized=True,  # set here, after the gates passed, never defaulted
+            # Passed through from the caller's explicit grant; the gate above has
+            # already refused to reach here unless it is exactly True.
+            orchestration_authorized=inputs.orchestration_authorized,
             dispatch_fn=inputs.dispatch_fn or dispatch_existing_accepted_event,
             worker_executor=inputs.worker_executor,
             state=LocalFirstState(db),
