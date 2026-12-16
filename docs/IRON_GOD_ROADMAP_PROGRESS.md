@@ -859,3 +859,17 @@ so this slice deliberately avoids retagging previously approved,
 done, or retired records. Untagged old items remain valid. Dynamic
 item tagging and fair repository/type rotation are still unfinished.
 This is candidate evidence, not a numbered milestone tick.
+
+
+## Q4d - preserve full outstanding parent criteria (candidate, 2026-12-15)
+
+The existing salvage path retained only the first 300 characters of
+uncovered or partially lost parent criteria in the durable residual.
+The parent acceptance list remained intact, but downstream residual
+consumers could receive incomplete requirements. Preserve the original
+criterion verbatim in the stored residual; display excerpts and all
+validation, attempt and dispatch gates are unchanged. Two regression
+cases cover an uncovered criterion and a dropped owner, persisted reload
+and PARTIAL settlement after verified sibling delivery. No new queue,
+approval or completion claim. Q4 identity binding remains open.
+Local tests deferred below 25 GiB; exact-head remote qualification pending.
