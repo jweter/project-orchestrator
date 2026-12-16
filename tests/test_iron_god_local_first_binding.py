@@ -106,7 +106,36 @@ def test_symlinked_store_is_rejected(tmp_path: Path) -> None:
     except (OSError, NotImplementedError):
         pytest.skip("symlink creation not permitted on this host")
     assert binding.bind_for_lane(tmp_path) == {}
-    assert _status(tmp_path)["reason"] == "ACCEPTANCE_STATE_DB_MISSING_OR_UNTRUSTED"
+    assert _status(tmp_path)["reason"] == "STATE_DB_PATH_REDIRECTED"
+
+
+def test_symlinked_ledger_directory_is_rejected(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    external = tmp_path / "other-state" / "local-first"
+    LocalFirstState(external / "acceptance-state.sqlite")
+    try:
+        (state / "local-first").symlink_to(external, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink creation not permitted on this host")
+    assert binding.bind_for_lane(state) == {}
+    assert _status(state)["reason"] == "STATE_DB_PATH_REDIRECTED"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions are Windows-only")
+def test_junctioned_ledger_directory_is_rejected(tmp_path: Path) -> None:
+    import subprocess
+
+    state = tmp_path / "state"
+    state.mkdir()
+    external = tmp_path / "other-state" / "local-first"
+    LocalFirstState(external / "acceptance-state.sqlite")
+    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(state / "local-first"), str(external)],
+                          capture_output=True, text=True)
+    if made.returncode != 0:
+        pytest.skip("junction creation unavailable")
+    assert binding.bind_for_lane(state) == {}
+    assert _status(state)["reason"] == "STATE_DB_PATH_REDIRECTED"
 
 
 def test_unwritable_state_root_never_raises(tmp_path: Path) -> None:

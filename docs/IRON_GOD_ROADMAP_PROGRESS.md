@@ -1067,7 +1067,7 @@ owner controls, ref rules or gates change. Junction/subst alias testing is
 not included (requires a separately controlled Windows fixture).
 Ruff and all 19 reconstruction tests passed. Q10 remains partial; no numbered
 milestone tick, physical reboot or live execution.
-/^>>>>>>> c3cd82cf/d
+
 ## Q1.1i - automatic supervisor binding of the durable store (candidate, 2026-12-16 UTC)
 
 Q1-TRACE-001 stayed open through eight adjacent patches because no production
@@ -1084,4 +1084,3 @@ binding crash. No owner control, authorisation flag or live activation changes;
 nothing calls the local-first cycle in production. Q1-TRACE-001's strict xfail on
 the unbound refill path is retained. Q12 (activation runner) is owner-gated.
 No numbered milestone tick. Qualification pending.
->>>>>>> c3cd82cf (Q1.1i: bind the durable local-first ledger from the supervisor)

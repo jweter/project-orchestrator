@@ -66,12 +66,28 @@ def canonical_state_db(state_root: Path) -> Path:
     return Path(state_root) / STATE_DB_RELATIVE
 
 
+def _redirected(state_root: Path, db: Path) -> bool:
+    """True if any component below the state root is a link or junction.
+
+    The canonical store must live physically under this engine's state root;
+    a symlinked or junctioned ``local-first`` directory could expose another
+    state root's acceptance records to replay suppression.
+    """
+    for part in (db.parent, db):
+        if part.is_symlink() or getattr(part, "is_junction", lambda: False)():
+            return True
+    expected = state_root.resolve() / STATE_DB_RELATIVE
+    return db.resolve() != expected
+
+
 def discover_publication_binding(state_root: Path) -> PublicationBinding:
     """Bind the durable store if, and only if, it exists and is admitted."""
     db = canonical_state_db(state_root)
     try:
         if not db.parent.is_dir() or not (db.exists() or db.is_symlink()):
             return PublicationBinding(ABSENT, "STATE_DB_NOT_PRESENT")
+        if _redirected(Path(state_root), db):
+            return PublicationBinding(REJECTED, "STATE_DB_PATH_REDIRECTED")
         verify_acceptance_state_db(db)
     except ResidentDispatchBlocked as exc:
         return PublicationBinding(REJECTED, str(exc))
