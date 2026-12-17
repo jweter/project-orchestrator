@@ -1173,3 +1173,21 @@ CI/preflight and current-main compatibility are pending.
 No numbered milestone tick. IG-002/061/065/066 historical preflights,
 IG-001/006 contract changes, bootstrap/cutover, physical reboot and live/paid
 acceptance demonstrations remain owner-only.
+
+
+## Q8c - fresh post-squash successor verification (candidate, 2026-12-17 UTC)
+
+Compose the existing read-only successor-tree observer with the existing
+exact-head native preflight verifier. Require the same repository, a clean
+checkout at the proposed successor identity, current owner authority, and
+a matching full green receipt. Repeat both observations; refuse changed
+receipt bytes or changed release/tree evidence. The old accepted commit's
+receipt does not verify a different commit with identical content.
+Product Reality requirements remain enforced by the existing verifier.
+The returned evidence explicitly cannot publish; no original acceptance,
+ref, publication contract or SQLite row is rewritten. Extend the two-
+milestone outage fixture to exercise stale, fresh, wrong-policy, red,
+required-Product-Reality and changed-receipt observations. Fixture receipts
+are synthetic, not live preflight or Product Reality demonstrations.
+Durable adoption of the verified distinct identity and ordered second
+publication remain open. No numbered milestone tick or authority change.
