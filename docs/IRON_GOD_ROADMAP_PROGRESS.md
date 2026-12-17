@@ -1196,3 +1196,22 @@ No open review threads at audit time. Q4f is qualified; Q1.1j is
 retrospectively qualified. Neither establishes completion of the entire
 queue item, production composition or a live milestone. Numbered count
 remains 68/72. Historical IG-002/061/065/066 preflights remain owner-gated.
+
+
+## Q5e - canonical recovery alternative recheck (candidate, 2026-12-17 UTC)
+
+The real failed-worker diversion selector trusted cross-repository choices
+without binding them back to the supplied canonical backlog. Recheck
+unique exact item identity, repository, canonical eligibility and current
+scope before interpreting the choice; keep sibling and repository
+preference, independent lineage and the existing failure-packet diversion
+receipt. Apply the same check to same-repository alternatives rather than
+performing their eligibility check twice. Five red-before cases cover
+withdrawn approval, exhausted budget, absent and duplicate rows, and a
+changed canonical payload. No attempt reset, new approval, lease reclaim
+or execution grant. This closes a caller-side selection defect, not all
+category-specific Q5 recovery. Qualification pending; no numbered tick.
+
+The #1114 exact-head full-preflight 50028084180 succeeded at 10:35:28 UTC,
+after the squash at 10:27:04 UTC. Exact head and squash share tree
+5d1440823d29d21aedf9bd218e993cbdd7e959fb. Retrospective qualification only.
