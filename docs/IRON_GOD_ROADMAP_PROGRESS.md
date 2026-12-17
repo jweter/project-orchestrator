@@ -1236,6 +1236,23 @@ was still running at audit time, after the merge; do not represent it
 as pre-merge qualification.
 
 
+## Q2 follow-up - quantified repeated eligibility decisions (2026-12-17 UTC)
+
+The Q2 call graph now includes a reproducible synthetic benchmark at
+1340b7ba241a35687b708f3a717f41cbf50fed47. Selection and diagnostics
+evaluate 192 decisions across 126 unique items; 66 repeat at the same
+fixture generation. Six further final checks are deliberately retained.
+Five batches of 100 iterations measured both wall and process CPU time.
+This is not a full tick or production throughput measurement. No behavior
+change, authority change or numbered milestone tick.
+
+#1114 exact-head full-preflight 50028084180 passed at 10:35:28 UTC after
+the 10:27:04 UTC merge. Aggregate CI 50028071662 passed before merge.
+Tested head 4589eaf8fd3e8072e0f54557030616465c08e35a and squash
+1340b7ba241a35687b708f3a717f41cbf50fed47 share tree
+5d1440823d29d21aedf9bd218e993cbdd7e959fb. Retrospective qualification only.
+
+
 ## Q8c - fresh post-squash successor verification (candidate, 2026-12-17 UTC)
 
 Compose the existing read-only successor-tree observer with the existing
@@ -1262,7 +1279,8 @@ aggregate test CI 50031758328 passed 10:45:18 UTC; full-preflight
 1d8519fe27be1169ca07e091a607abe2e11dec55 at 11:02:55 UTC.
 Tested and merged tree 6904a50fb62f86cde3e89d7c52836e142d6b65c9
 identical, tested base 1340b7ba, no unresolved review threads.
-Q3b qualified, not entire Q3 or production throughput. Count 68/72.
+Q3b qualified, not entire Q3 or production throughput. No numbered milestone
+tick; count 68/72.
 
 ## Q5e - canonical recovery alternative recheck (candidate, 2026-12-17 UTC)
 
