@@ -160,9 +160,9 @@ class DurablePublicationRefillGap(AssertionError):
 @pytest.mark.parametrize("binding", [
     pytest.param("unbound", marks=pytest.mark.xfail(
         strict=True, raises=DurablePublicationRefillGap,
-        reason="Q1-TRACE-001: production caller does not bind durable store")),
+        reason="Q1-TRACE-001: direct refill without durable store remains unbound")),
     "verified", "wrong_tree", "wrong_head", "unadmitted", "missing_authorization",
-    "caller_verified", "caller_wrong_head",
+    "caller_verified", "caller_wrong_head", "supervisor_verified", "supervisor_wrong_head",
 ])
 def test_durable_publication_reaches_roadmap_refill(tmp_path: Path, binding: str, monkeypatch) -> None:
     """Probe the durable publication-to-legacy-refill boundary, not a fake done set."""
@@ -207,7 +207,11 @@ def test_durable_publication_reaches_roadmap_refill(tmp_path: Path, binding: str
         "results": [{"name": name, "returncode": 0, "timed_out": False, "interrupted": False}
                     for name in ("format", "tests")],
     }), encoding="utf-8")
-    store = LocalFirstState(tmp_path / "trace.sqlite")
+    from project_orchestrator import iron_god_local_first_binding as canonical_binding
+
+    state_root = tmp_path / "flow-state"
+    store = LocalFirstState(canonical_binding.canonical_state_db(state_root)
+                            if binding.startswith("supervisor_") else tmp_path / "trace.sqlite")
     policy = VerificationPolicy(repository=REPOSITORY, required_checks=("format", "tests"),
                                 product_reality_required=False)
     prepare_verified_acceptance(repo=clone, state=store, refs=refs, milestone_id=ident,
@@ -258,7 +262,7 @@ def test_durable_publication_reaches_roadmap_refill(tmp_path: Path, binding: str
                     "commit": {"tree": {"sha": "f" * 40 if binding == "wrong_tree" else tree}}}
         if endpoint == root + "/git/ref/heads/main":
             return {"ref": "refs/heads/main", "object": {"type": "commit",
-                    "sha": base if binding in {"wrong_head", "caller_wrong_head"} else released}}
+                    "sha": base if binding in {"wrong_head", "caller_wrong_head", "supervisor_wrong_head"} else released}}
         raise AssertionError(endpoint)
 
     before = store.snapshot()
@@ -274,11 +278,11 @@ def test_durable_publication_reaches_roadmap_refill(tmp_path: Path, binding: str
         del saved["items"][0]["authorization"]["capability"]
         refill.store_path(lane).write_text(json.dumps(saved), encoding="utf-8")
         item = saved["items"][0]
-    if binding.startswith("caller_"):
+    if binding.startswith(("caller_", "supervisor_")):
         from types import SimpleNamespace
         from project_orchestrator import iron_god_product_lane as pl
 
-        fixture_lane = SimpleNamespace(root=lane, state_root=tmp_path / "flow-state")
+        fixture_lane = SimpleNamespace(root=lane, state_root=state_root)
         for name in ("clean_finished_worktrees", "harvest_existing_planning_jobs",
                      "hand_to_capable_builder", "build_native_requests", "build_godot_requests",
                      "admit_capable_requests"):
@@ -299,15 +303,46 @@ def test_durable_publication_reaches_roadmap_refill(tmp_path: Path, binding: str
             ident, repair["id"]}
         legacy = backlog.load_state(lane)
         assert backlog.next_item(original_items, legacy, REPOSITORY, max_level=2) == item
-        projected = pl.refill_from_roadmaps(
-            fixture_lane, [REPOSITORY], set(), [], legacy, 2,
-            lambda *_: (clone, released), lambda *_: [], **kw)
+        def project(**binding_kwargs):
+            return pl.refill_from_roadmaps(
+                fixture_lane, [REPOSITORY], set(), [], legacy, 2,
+                lambda *_: (clone, released), lambda *_: [], **binding_kwargs)
+
+        if binding.startswith("supervisor_"):
+            from project_orchestrator import iron_god_canon_lane, supervisor_runtime
+
+            # Keep the real supervisor binding and refill projection. Substitute
+            # only the transport and the dispatch-capable portion of the lane.
+            monkeypatch.setattr(canonical_binding, "RoadmapReleaseObserver",
+                                lambda: RoadmapReleaseObserver(api))
+            monkeypatch.setattr(iron_god_canon_lane, "load_policy", lambda _: {})
+            monkeypatch.setattr(iron_god_canon_lane, "advance_commissioning_lane",
+                                lambda *a, **k: {"status": "IDLE_NO_READY_SLICE"})
+            projections = []
+
+            def product_boundary(root, repo_root, **kwargs):
+                assert root == state_root and repo_root == clone
+                assert kwargs["publication_state"].path == store.path
+                projections.append(project(publication_state=kwargs["publication_state"],
+                                           publication_observer=kwargs["publication_observer"]))
+                return {}
+
+            monkeypatch.setattr(pl, "advance_product_lane", product_boundary)
+            supervisor_runtime.commissioning_products(
+                state_root, clone, [], supervisor={}, release_sha=released)
+            projected, = projections
+            status = json.loads((state_root / canonical_binding.STATUS_FILE).read_text("utf-8"))
+            assert status["status"] == canonical_binding.BOUND
+            assert status["authority"] == "READ_ONLY_EVIDENCE_NO_EXECUTION_RIGHT"
+        else:
+            projected = project(**kw)
         assert calls
         assert backlog.next_item(projected, legacy, REPOSITORY, max_level=2) is None
         expected = refill.item_id(REPOSITORY, "cap-cache", "s2")
-        assert (lane / refill.REQUESTS / (expected + ".json")).exists() == (binding == "caller_verified")
+        verified = binding in {"caller_verified", "supervisor_verified"}
+        assert (lane / refill.REQUESTS / (expected + ".json")).exists() == verified
         assert [x["id"] for x in projected if x["status"] == "done"] == (
-            [ident] if binding == "caller_verified" else [])
+            [ident] if verified else [])
         assert refill.admitted_items(lane) == original_items
         assert backlog.load_state(lane) == legacy
         assert store.snapshot() == before

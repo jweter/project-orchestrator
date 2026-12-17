@@ -1132,3 +1132,16 @@ baseline gate fails the matching test. The resident-wake subprocess test needs
 `PYTHONPATH=src` on this host and passes with it. No production inputs
 factory, owner control, flag or baseline is created: activation still needs an
 owner-approved baseline. No numbered milestone tick.
+
+
+## Q1.1j - canonical supervisor-to-refill trace (candidate, 2026-12-17 UTC)
+
+Two hermetic trace cases link the actual commissioning supervisor binding
+to the actual legacy refill projection, using a disposable canonical
+SQLite store, actual Git objects, simulated authenticated GitHub reads
+and a dispatch-free product-lane boundary. Correct publication evidence
+advances the successor; a wrong observed head does not. Both preserve
+the repair-lineage replay hold and original durable and legacy state.
+The existing unbound strict xfail remains. This is test coverage only,
+not an implemented production inputs factory or a full live cycle.
+No numbered milestone tick; exact-head CI and preflight pending.
