@@ -1173,3 +1173,19 @@ CI/preflight and current-main compatibility are pending.
 No numbered milestone tick. IG-002/061/065/066 historical preflights,
 IG-001/006 contract changes, bootstrap/cutover, physical reboot and live/paid
 acceptance demonstrations remain owner-only.
+
+
+## Q4g - persisted duplicate child identity (candidate, 2026-12-17 UTC)
+
+A damaged ACTIVE decomposition record could collapse two distinct child
+steps onto the same key, replay duplicate requests, or treat one merged
+receipt as the delivery of both steps. The existing replay-veto boundary
+now rejects duplicate persisted keys before reading or refreshing checkpoint
+evidence. Withhold existing approved child/revision identities of that
+parent, including a key replaced by the duplicate; independent work stays
+eligible. The readiness projection reports the blocked plan without duplicate
+nodes. Settlement retains the ACTIVE parent fence and original criteria,
+coverage and residual with an idempotent explicit blocker. Regression
+covers new and merged child evidence. This does not repair a corrupted
+plan, change attempts, confer authority or resolve legacy requirement
+identity binding. Exact-head qualification pending; no numbered tick.
