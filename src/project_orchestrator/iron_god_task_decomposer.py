@@ -1207,7 +1207,14 @@ def settle(
                 elif drafting_exhausted(lane_root, ident, directed=sub.get("kind") == "edit"):
                     status = "EXHAUSTED"
             statuses[key] = status
-        if all(v == "DONE" for v in statuses.values()) and plan.get("residual"):
+        if not statuses:
+            # A damaged persisted plan is not evidence of child delivery.
+            # Retain the active parent fence and its original criteria.
+            blocker = "EMPTY_PERSISTED_PLAN: no child evidence; parent retained"
+            if plan.get("blocker") == blocker:
+                continue
+            plan["blocker"] = blocker
+        elif all(v == "DONE" for v in statuses.values()) and plan.get("residual"):
             plan.update(
                 status="PARTIAL",
                 blocker="PARTIAL_PLAN_DELIVERED: every local step merged; the residual returns to the stronger builder: "

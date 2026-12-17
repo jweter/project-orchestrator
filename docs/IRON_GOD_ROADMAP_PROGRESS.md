@@ -1132,3 +1132,32 @@ baseline gate fails the matching test. The resident-wake subprocess test needs
 `PYTHONPATH=src` on this host and passes with it. No production inputs
 factory, owner control, flag or baseline is created: activation still needs an
 owner-approved baseline. No numbered milestone tick.
+
+## Q4f - empty persisted plan settlement (candidate, 2026-12-16 UTC)
+
+An ACTIVE decomposition record with a lost/empty child list previously
+settled as DONE (or PARTIAL with residual criteria), because all() over
+zero child observations is vacuously true. Retain the ACTIVE parent fence,
+original coverage, acceptance text and residual; report EMPTY_PERSISTED_PLAN
+without repeated writes. Two fixture regressions reproduce both erroneous
+terminal states. No legacy requirement mapping, new dispatch authority,
+attempt reset or numbered milestone tick. Q4 remains partial; exact-head
+CI/preflight and current-main compatibility are pending.
+
+## Q12 and evidence-PR merge audit (2026-12-16 UTC)
+
+- #1110 exact head `1d628d4b06c1400722769f55c23d8ad106e267c8`:
+  CI 49917536194 succeeded before squash `b4567a40f02bf91f8a1551c3e8c8ccc5cb331d27`
+  at 22:23:00 UTC. Full-preflight 49917549076 passed at 22:43:15 UTC,
+  AFTER merge. Retrospective candidate qualification only; not a compliant
+  pre-merge receipt. Q12 production input composition and owner-approved
+  bootstrap remain outstanding; the supervisor stays dormant.
+- #1111 docs-only exact merged head `f07ef987cf117d4c459394a5e33d4f2134be0fa7`:
+  aggregate CI 49931834226 passed at 23:45:08 UTC, before squash
+  `6ae403904dd5f7a466d0b3ce2e15b4a8d6f54e3e` at 23:45:12 UTC.
+  No exact-head workflow_dispatch preflight was found at audit time;
+  the earlier branch head is not interchangeable. This is not full qualification.
+
+No numbered milestone tick. IG-002/061/065/066 historical preflights,
+IG-001/006 contract changes, bootstrap/cutover, physical reboot and live/paid
+acceptance demonstrations remain owner-only.
