@@ -815,6 +815,13 @@ def load_plans(lane_root: Path) -> list[dict[str, Any]]:
     return plans
 
 
+def duplicate_persisted_child_keys(plan: dict[str, Any]) -> bool:
+    """A single child receipt cannot prove delivery of two persisted steps."""
+    keys = [sub.get("key") for sub in plan.get("subtasks", [])
+            if isinstance(sub, dict) and isinstance(sub.get("key"), str)]
+    return len(keys) != len(set(keys))
+
+
 def active_parent_ids(lane_root: Path) -> frozenset[str]:
     """Parents held by a live local plan: no stronger builder is dispatched for them while subtasks are in flight."""
     return frozenset(
@@ -1066,6 +1073,18 @@ def ready_sibling_dag(
     for plan in load_plans(lane_root):
         if plan.get("status") != "ACTIVE" or plan.get("repository") != repository:
             continue
+        if duplicate_persisted_child_keys(plan):
+            projection.append({
+                "parent_id": plan["parent_id"],
+                "slice": plan.get("slice", ""),
+                "roadmap_ref": plan.get("roadmap_ref", ""),
+                "planned_at_head": plan.get("planned_at_head", ""),
+                "created_at": str(plan.get("created_at") or ""),
+                "replay_vetoed": True,
+                "blocker": "DUPLICATE_PERSISTED_CHILD_KEY",
+                "nodes": [],
+            })
+            continue
         vetoed = bool(progress.checkpoint_replay_conflicts(lane_root, plan, items, state))
         status_of = {}
         for sub in plan["subtasks"]:
@@ -1193,11 +1212,12 @@ def settle(
     for plan in load_plans(lane_root):
         if plan.get("status") != "ACTIVE":
             continue
-        rows = {
+        duplicate_keys = duplicate_persisted_child_keys(plan)
+        rows = {} if duplicate_keys else {
             s["key"]: child_slice_status(f"{plan['parent_id']}-{s['key']}", items, state)
             for s in plan["subtasks"]
         }
-        subtasks = {s["key"]: s for s in plan["subtasks"]}
+        subtasks = {} if duplicate_keys else {s["key"]: s for s in plan["subtasks"]}
         statuses = {}
         for key, (status, ident) in rows.items():
             sub = subtasks[key]
@@ -1210,7 +1230,10 @@ def settle(
         if not statuses:
             # A damaged persisted plan is not evidence of child delivery.
             # Retain the active parent fence and its original criteria.
-            blocker = "EMPTY_PERSISTED_PLAN: no child evidence; parent retained"
+            blocker = (
+                "DUPLICATE_PERSISTED_CHILD_KEY: ambiguous child evidence; parent retained"
+                if duplicate_keys else "EMPTY_PERSISTED_PLAN: no child evidence; parent retained"
+            )
             if plan.get("blocker") == blocker:
                 continue
             plan["blocker"] = blocker
