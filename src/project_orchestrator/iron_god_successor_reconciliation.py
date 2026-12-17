@@ -13,6 +13,7 @@ import re
 from .iron_god_post_merge_sync import PostMergeSyncError, ReleaseSyncObserver
 from .iron_god_publication_job import PublicationJob
 from .iron_god_state_reconstruction import _git_read, _observe_refs
+from .local_verification import VerificationError, VerificationPolicy, VerifiedPreflight, verify_preflight
 
 
 @dataclass(frozen=True)
@@ -103,3 +104,52 @@ def observe_successor_tree(
         merged.repository, merged.milestone_id, successor.milestone_id,
         successor.accepted_sha, evidence[0], candidate_sha, evidence[1],
     )
+
+
+@dataclass(frozen=True)
+class VerifiedSuccessorCandidate:
+    """Reconciliation evidence only; never an adopted or publishable identity."""
+
+    tree: SuccessorTreeEvidence
+    preflight: VerifiedPreflight
+    can_publish: bool = False
+
+
+def verify_successor_candidate(
+    clone: Path,
+    merged: PublicationJob,
+    pr_number: int,
+    successor: PublicationJob,
+    candidate_sha: str,
+    *,
+    observer: ReleaseSyncObserver,
+    evidence_path: Path,
+    policy: VerificationPolicy,
+    owner_state_root: Path,
+) -> VerifiedSuccessorCandidate:
+    """Bind a fresh native receipt to a stable, observed successor candidate.
+
+    The clone must be clean and checked out at the proposed commit. Neither
+    the old receipt nor tree equality is evidence of an exact-head preflight.
+    This function does not adopt a new identity, write refs or mutate SQLite.
+    """
+    if policy.repository != successor.repository:
+        raise PostMergeSyncError("SUCCESSOR_POLICY_REPOSITORY_MISMATCH")
+
+    before = observe_successor_tree(clone, merged, pr_number, successor,
+                                    candidate_sha, observer=observer)
+
+    def verify() -> VerifiedPreflight:
+        try:
+            return verify_preflight(repo=clone, expected_sha=candidate_sha,
+                                    evidence_path=evidence_path, policy=policy,
+                                    owner_state_root=owner_state_root)
+        except VerificationError as exc:
+            raise PostMergeSyncError(f"SUCCESSOR_PREFLIGHT_FAILED:{exc}") from exc
+
+    receipt = verify()
+    after = observe_successor_tree(clone, merged, pr_number, successor,
+                                   candidate_sha, observer=observer)
+    if before != after or verify() != receipt:
+        raise PostMergeSyncError("SUCCESSOR_VERIFICATION_CHANGED")
+    return VerifiedSuccessorCandidate(before, receipt)

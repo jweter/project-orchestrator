@@ -16,7 +16,9 @@ import pytest
 from project_orchestrator import iron_god_accepted_publication_transport as transport
 from project_orchestrator import local_first_state as local
 from project_orchestrator.iron_god_post_merge_sync import PostMergeSyncError, ReleaseSyncObserver
-from project_orchestrator.iron_god_successor_reconciliation import observe_successor_tree
+from project_orchestrator.iron_god_successor_reconciliation import (
+    observe_successor_tree, verify_successor_candidate,
+)
 from project_orchestrator.iron_god_publication_job import PublicationJob
 from project_orchestrator.iron_god_publication_lane import decide_active_publication
 from project_orchestrator.local_acceptance import (
@@ -281,6 +283,66 @@ def test_two_local_acceptances_survive_outage_and_first_squash_without_duplicate
     with pytest.raises(PostMergeSyncError, match="REMOTE_DEFAULT_BRANCH_MOVED"):
         observe_successor_tree(repo, a, 1, b, candidate, observer=observer)
     remote.heads["main"] = released
+    assert git(repo, "for-each-ref", "--format=%(refname) %(objectname)") == before_refs
+    assert store.snapshot()["milestones"] == accepted
+    assert store.publication_job("feature-B") == b
+    assert remote.writes == [("push", a.publication_branch), ("pr", a.publication_branch)]
+
+
+    # Q8c: fresh native verification binds the proposed identity, not the
+    # protected original B receipt. The candidate is deliberately not adopted.
+    git(repo, "checkout", "--detach", candidate)
+    evidence_path = tmp_path / "feature-B.json"
+    fresh_args = dict(observer=observer, evidence_path=evidence_path, policy=policy,
+                      owner_state_root=owner)
+
+    def verify_successor(**overrides):
+        return verify_successor_candidate(repo, a, 1, b, candidate,
+                                          **{**fresh_args, **overrides})
+
+    with pytest.raises(PostMergeSyncError, match="NOT_EXACT_GREEN_NATIVE_PREFLIGHT"):
+        verify_successor()
+    stale_receipt = evidence_path.read_bytes()
+    fresh_path = tmp_path / "reconciled-B.json"
+    fresh = json.loads(stale_receipt)
+    fresh["head_sha"] = candidate
+    fresh_path.write_text(json.dumps(fresh), encoding="utf-8")
+    fresh_args["evidence_path"] = fresh_path
+    qualified = verify_successor()
+    assert qualified.tree == evidence
+    assert qualified.preflight.head_sha == candidate
+    assert qualified.preflight.repository == REPO
+    assert qualified.preflight.evidence_sha256 != b.verification_receipt_ref
+    assert not qualified.can_publish and not qualified.tree.can_publish
+    assert verify_successor() == qualified
+    with pytest.raises(PostMergeSyncError, match="SUCCESSOR_POLICY_REPOSITORY_MISMATCH"):
+        verify_successor(policy=replace(policy, repository="fixture/other"))
+    with pytest.raises(PostMergeSyncError, match="PRODUCT_REALITY_ADAPTER_REQUIRED"):
+        verify_successor(policy=replace(policy, product_reality_required=True))
+    fresh["status"] = "RED"
+    fresh_path.write_text(json.dumps(fresh), encoding="utf-8")
+    with pytest.raises(PostMergeSyncError, match="NOT_EXACT_GREEN_NATIVE_PREFLIGHT"):
+        verify_successor()
+    fresh["status"] = "GREEN"
+    fresh_path.write_text(json.dumps(fresh), encoding="utf-8")
+
+    # A later receipt observation must match the first byte-for-byte.
+    from project_orchestrator import iron_god_successor_reconciliation as reconciliation
+    real_verify = reconciliation.verify_preflight
+    calls = []
+
+    def changed_receipt(**kwargs):
+        result = real_verify(**kwargs)
+        if not calls:
+            fresh_path.write_text(json.dumps(fresh, indent=2), encoding="utf-8")
+        calls.append(result)
+        return result
+
+    monkeypatch.setattr(reconciliation, "verify_preflight", changed_receipt)
+    with pytest.raises(PostMergeSyncError, match="SUCCESSOR_VERIFICATION_CHANGED"):
+        verify_successor()
+    assert len(calls) == 2
+    assert evidence_path.read_bytes() == stale_receipt
     assert git(repo, "for-each-ref", "--format=%(refname) %(objectname)") == before_refs
     assert store.snapshot()["milestones"] == accepted
     assert store.publication_job("feature-B") == b
