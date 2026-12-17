@@ -1173,3 +1173,26 @@ CI/preflight and current-main compatibility are pending.
 No numbered milestone tick. IG-002/061/065/066 historical preflights,
 IG-001/006 contract changes, bootstrap/cutover, physical reboot and live/paid
 acceptance demonstrations remain owner-only.
+
+
+## Q4f and Q1.1j qualification receipts (2026-12-17 UTC)
+
+- #1112 Q4f exact head `30dd70fc594955c34e8dfe0d0ce63ca7aad6c18d`:
+  aggregate test CI 49936738656 passed at 00:12:15 UTC and full-preflight
+  49936747311 passed at 00:39:45 UTC, before squash
+  `b5c6369a7a1ee61bd81b6b9b1d7669540ff702d3` at 01:19:41 UTC.
+  Exact tested and merged tree `ada123f9d91cec17ff7b8163cefbd6e394e1d20b`
+  matches; squash parent was the PR's tested base.
+- #1113 Q1.1j exact final head `b92d0912a22de9c25a71de3d5bec06db5f2fe75b`:
+  aggregate test CI 49950685782 passed at 01:39:43 UTC; squash
+  `4005bcdaa6ee165bd35321494606760227af30bc` at 01:39:50 UTC.
+  Full-preflight 49950692846 passed at 02:09:02 UTC, AFTER merge.
+  The final head and squash share tree `1e6d3a0547a7726ce7520d890144c7e5021153cd`;
+  this is retrospective exact-tree qualification, not compliant pre-merge
+  evidence. The earlier bb9b3844 head's local results are not interchangeable
+  with final-head verification.
+
+No open review threads at audit time. Q4f is qualified; Q1.1j is
+retrospectively qualified. Neither establishes completion of the entire
+queue item, production composition or a live milestone. Numbered count
+remains 68/72. Historical IG-002/061/065/066 preflights remain owner-gated.
