@@ -1173,3 +1173,21 @@ CI/preflight and current-main compatibility are pending.
 No numbered milestone tick. IG-002/061/065/066 historical preflights,
 IG-001/006 contract changes, bootstrap/cutover, physical reboot and live/paid
 acceptance demonstrations remain owner-only.
+
+
+## Q3a - shared merge-train scope comparison (candidate, 2026-12-17 UTC)
+
+The advisory merge-train allocator duplicated exact-token and ancestry
+comparison. It now consumes the existing conservative path-scope and
+explicit shared-contract comparison functions, retaining repository-local
+path conflicts and portfolio-wide shared-contract conflicts. Candidate
+and active paths containing ASCII control characters fail closed. A
+bracket-bearing path is conservatively held against a sibling under the
+same literal prefix (the shared comparator's existing glob policy);
+disjoint prefixes and repositories remain independent. Four regression
+cases failed before the fix and passed afterward; 69 related tests passed.
+No execution authority, resource counts, owner controls or merge gates
+changed. The allocator currently has no production caller identified by
+the importer search; this is a bounded Q3 consolidation, not proof of
+end-to-end resident eligibility parity. Exact-head qualification pending;
+no numbered milestone tick.
