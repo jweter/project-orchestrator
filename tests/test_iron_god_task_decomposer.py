@@ -1933,3 +1933,28 @@ def test_q4_settle_preserves_qualified_independent_sibling_before_hold(tmp_path)
     assert td.active_parent_ids(tmp_path) == {request["id"]}
     assert td.child_requests(tmp_path, REPO, "b" * 40, items, state) == []
     assert state["items"][ident]["attempts"] == 1
+
+
+@pytest.mark.parametrize("residual", [[], ["Unfinished parent criterion"]])
+def test_q4_empty_persisted_plan_cannot_settle_parent(tmp_path, residual):
+    from project_orchestrator.state_io import atomic_json
+
+    plan, problems = td.validate_plan(GOOD, PARENT, exists=lambda _: False)
+    assert plan is not None and not problems
+    record = td.write_plan(tmp_path, PARENT, plan, planner="fixture")
+    record["subtasks"] = []
+    record["residual"] = residual
+    atomic_json(td.plan_path(tmp_path, PARENT["id"]), record)
+
+    (change,) = td.settle(tmp_path, [], {})
+    assert change["status"] == "ACTIVE"
+    assert change["blocker"] == "EMPTY_PERSISTED_PLAN: no child evidence; parent retained"
+    stored, = td.load_plans(tmp_path)
+    assert stored["slice_acceptance"] == record["slice_acceptance"]
+    assert stored["coverage"] == record["coverage"]
+    assert stored["residual"] == residual
+    assert td.active_parent_ids(tmp_path) == {PARENT["id"]}
+    assert not td.done_parent_ids(tmp_path)
+    before = _tree(tmp_path)
+    assert td.settle(tmp_path, [], {}) == []
+    assert _tree(tmp_path) == before
