@@ -1286,3 +1286,47 @@ Q5e local wide verification on 22c2ff4b0d978b8dc57098c64dd4c36dfdb0ee97:
 56-file importer manifest, 1589 passed, 1 xfailed in 2137.57s, exit 0.
 Current-main integration retains Q5e source and tests; exact-head
 remote qualification required.
+
+## Q4g - persisted duplicate child identity (candidate, 2026-12-17 UTC)
+
+A damaged ACTIVE decomposition record could collapse two distinct child
+steps onto the same key, replay duplicate requests, or treat one merged
+receipt as the delivery of both steps. The existing replay-veto boundary
+now rejects duplicate persisted keys before reading or refreshing checkpoint
+evidence. Withhold existing approved child/revision identities of that
+parent, including a key replaced by the duplicate; independent work stays
+eligible. The readiness projection reports the blocked plan without duplicate
+nodes. Settlement retains the ACTIVE parent fence and original criteria,
+coverage and residual with an idempotent explicit blocker. Regression
+covers new and merged child evidence. This does not repair a corrupted
+plan, change attempts, confer authority or resolve legacy requirement
+identity binding. Exact-head qualification pending; no numbered tick.
+
+Q4g local verification on 37bf859653198309aea4356d4c2c1f3d383b8a15:
+60-file importer manifest, 2074 passed, 1 xfailed in 2462.64s.
+Exit 0. Current-main integration changes only this ledger relative to
+that tested source and test tree. Exact-head CI and preflight pending.
+
+## Q3a and Q8c merge audit (2026-12-17 UTC)
+
+#1115 exact merged head 57de1778d4cf5dd5d532db1869cf32793fc36e0b:
+CI 50043207155 success; squash adc3f11d57b3c6458986d122f50ce10b7ec99a21
+at 11:45:57 UTC; matching tree de4608068be7840eb6dfe464517e19d24268c0a0.
+#1116 exact merged head 822d82870553145cc531af5f2a62b02bd34ad76b:
+CI 50045481863 success; squash 609157a136d03ffa9329fe06e07d9ece28f11aa2
+at 12:03:06 UTC; matching tree ba2ff9c44d42d1b4895ef13193e276689d4f8ff1.
+No exact-final-head workflow_dispatch preflight found for either at
+audit time. Earlier head receipts are not interchangeable. Both source
+changes are on main but not fully qualified under the current merge rule.
+No numbered milestone tick.
+
+
+## Q5e qualification receipt (2026-12-17 UTC)
+
+#1120 exact head 669fe62de9a171f494e6e9060483dfb0acc86477:
+aggregate CI 50066315772 passed 13:57:56 UTC; full-preflight
+50066333665 passed 14:11:18 UTC, both before pinned squash
+5ce36d9528c1dac9d7f994bb199ef71dd0176a43 at 14:13:38 UTC.
+Tested and merged tree 55b145e137e607d958b749be98e54ffaf8f74a86
+identical, current-main integration 107 tests passed; no unresolved
+review threads. Q5e qualified, not all Q5. No numbered milestone tick.

@@ -61,6 +61,10 @@ def checkpoint_replay_conflicts(
     Caller must leave the plan ACTIVE for reconciliation: do not reset lineage
     budgets, create a new queue or infer a live owner/lease from this history.
     """
+    from . import iron_god_task_decomposer as decomposer
+
+    if decomposer.duplicate_persisted_child_keys(plan):
+        return ["CHECKPOINT_PLAN_DUPLICATE_CHILD_KEY"]
     path = checkpoint_path(lane_root, plan)
     # A dangling symlink is not "no checkpoint": never overwrite its unknown
     # historical target with a fresh empty snapshot during a refill pass.
@@ -143,6 +147,17 @@ def filter_replay_conflicted_items(
         ):
             continue
         repo = plan.get("repository")
+        if decomposer.duplicate_persisted_child_keys(plan):
+            # A damaged key may have replaced an original child. Veto all
+            # exact child/revision identities of this parent in this repo,
+            # not just the duplicate keys still present in the plan.
+            pattern = re.compile(re.escape(plan["parent_id"]) + r"-t[1-9](?:-r[0-9]+)?")
+            blocked_ids.update(
+                item["id"] for item in approved
+                if isinstance(item, dict) and item.get("repository") == repo
+                and isinstance(item.get("id"), str) and pattern.fullmatch(item["id"])
+            )
+            continue
         for sub in plan["subtasks"]:
             if not isinstance(sub, dict) or not isinstance(sub.get("key"), str):
                 continue
