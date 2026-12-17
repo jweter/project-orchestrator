@@ -1175,6 +1175,24 @@ IG-001/006 contract changes, bootstrap/cutover, physical reboot and live/paid
 acceptance demonstrations remain owner-only.
 
 
+## Q3a - shared merge-train scope comparison (candidate, 2026-12-17 UTC)
+
+The advisory merge-train allocator duplicated exact-token and ancestry
+comparison. It now consumes the existing conservative path-scope and
+explicit shared-contract comparison functions, retaining repository-local
+path conflicts and portfolio-wide shared-contract conflicts. Candidate
+and active paths containing ASCII control characters fail closed. A
+bracket-bearing path is conservatively held against a sibling under the
+same literal prefix (the shared comparator's existing glob policy);
+disjoint prefixes and repositories remain independent. Four regression
+cases failed before the fix and passed afterward; 69 related tests passed.
+No execution authority, resource counts, owner controls or merge gates
+changed. The allocator currently has no production caller identified by
+the importer search; this is a bounded Q3 consolidation, not proof of
+end-to-end resident eligibility parity. Exact-head qualification pending;
+no numbered milestone tick.
+
+
 ## Q4f and Q1.1j qualification receipts (2026-12-17 UTC)
 
 - #1112 Q4f exact head `30dd70fc594955c34e8dfe0d0ce63ca7aad6c18d`:
@@ -1198,6 +1216,54 @@ queue item, production composition or a live milestone. Numbered count
 remains 68/72. Historical IG-002/061/065/066 preflights remain owner-gated.
 
 
+## Q3b - advisory scheduling explanation identity (candidate, 2026-12-17 UTC)
+
+The Rocksmith per-candidate explanation accepted a scheduling decision for
+a different slice, including SELECTED, and could therefore claim the wrong
+candidate had passed the scheduling checks. Bind a supplied decision to
+the exact candidate identity before interpreting its status. Earlier
+ownership, dependency and resource refusals retain precedence; optional
+absent evidence retains the existing advisory contract. Three red-before
+regressions now pass; 31 related tests passed. No production caller was
+identified by static importer search. No execution grant, resource limit,
+or numbered milestone tick. Exact-head qualification pending.
+
+The #1114 ledger-only PR merged at 10:27:04 UTC as
+1340b7ba241a35687b708f3a717f41cbf50fed47, exact head
+4589eaf8fd3e8072e0f54557030616465c08e35a; aggregate test
+50028071662 passed at 10:24:25 UTC. Full preflight 50028084180
+was still running at audit time, after the merge; do not represent it
+as pre-merge qualification.
+
+
+## Q8c - fresh post-squash successor verification (candidate, 2026-12-17 UTC)
+
+Compose the existing read-only successor-tree observer with the existing
+exact-head native preflight verifier. Require the same repository, a clean
+checkout at the proposed successor identity, current owner authority, and
+a matching full green receipt. Repeat both observations; refuse changed
+receipt bytes or changed release/tree evidence. The old accepted commit's
+receipt does not verify a different commit with identical content.
+Product Reality requirements remain enforced by the existing verifier.
+The returned evidence explicitly cannot publish; no original acceptance,
+ref, publication contract or SQLite row is rewritten. Extend the two-
+milestone outage fixture to exercise stale, fresh, wrong-policy, red,
+required-Product-Reality and changed-receipt observations. Fixture receipts
+are synthetic, not live preflight or Product Reality demonstrations.
+Durable adoption of the verified distinct identity and ordered second
+publication remain open. No numbered milestone tick or authority change.
+
+
+## Q3b qualification receipt (2026-12-17 UTC)
+
+#1117 exact head a92a941327c0b6813c1aa1bdadfdceaddf62f597,
+aggregate test CI 50031758328 passed 10:45:18 UTC; full-preflight
+50031772948 passed 11:01:50 UTC. Both preceded pinned squash
+1d8519fe27be1169ca07e091a607abe2e11dec55 at 11:02:55 UTC.
+Tested and merged tree 6904a50fb62f86cde3e89d7c52836e142d6b65c9
+identical, tested base 1340b7ba, no unresolved review threads.
+Q3b qualified, not entire Q3 or production throughput. Count 68/72.
+
 ## Q5e - canonical recovery alternative recheck (candidate, 2026-12-17 UTC)
 
 The real failed-worker diversion selector trusted cross-repository choices
@@ -1215,3 +1281,8 @@ category-specific Q5 recovery. Qualification pending; no numbered tick.
 The #1114 exact-head full-preflight 50028084180 succeeded at 10:35:28 UTC,
 after the squash at 10:27:04 UTC. Exact head and squash share tree
 5d1440823d29d21aedf9bd218e993cbdd7e959fb. Retrospective qualification only.
+
+Q5e local wide verification on 22c2ff4b0d978b8dc57098c64dd4c36dfdb0ee97:
+56-file importer manifest, 1589 passed, 1 xfailed in 2137.57s, exit 0.
+Current-main integration retains Q5e source and tests; exact-head
+remote qualification required.
