@@ -337,3 +337,103 @@ late ownership and capacity checks. No production behavior changed.
 
 No new numbered IG milestone, live behavior, or deployment is qualified
 by this document.
+
+
+## Q2 follow-up: repeated decision measurement (2026-12-17 UTC)
+
+Baseline source 1340b7ba241a35687b708f3a717f41cbf50fed47, Azathoth,
+Python in isolated checkout, no live engine. Six fictional repositories,
+each with 20 approved Iron God items, first ten DISPATCHED, and one
+other-developer reservation of src/19.py. All levels 1. Expected diagnostic
+totals verified: 60 IN_FLIGHT, 54 ELIGIBLE, 6 FILES_RESERVED_BY_OTHER_DEVELOPER,
+6 ASSIGNED_ELSEWHERE. Selection returns item 10 for every repo; all six
+final eligibility checks pass.
+
+Wrapped the real backlog.exclusion in a counter, retaining its behavior.
+Median per operation over five batches of 100 iterations (perf_counter
+wall and process_time CPU); background local importer tests were running,
+so timings are descriptive, not controlled capacity estimates.
+
+| Operation | Calls | Unique item IDs | Repeated calls | Median wall ms | Median CPU ms |
+|---|---:|---:|---:|---:|---:|
+| Six next_item selections | 66 | 66 | 0 | 1.765 | 1.719 |
+| explain_candidates | 126 | 126 | 0 | 6.946 | 6.719 |
+| Selection + diagnostics | 192 | 126 | 66 | 14.321 | 13.750 |
+| Combined + final checks | 198 | 126 | 72 | 15.509 | 14.375 |
+
+Earlier five single-iteration samples returned wall medians 2.086,
+6.568, 8.421, 8.753 ms respectively; CPU timer resolution was too coarse.
+Do not subtract medians of separate measurements as measured savings.
+
+Call sites at this baseline: backlog.py:853 next_item, :863
+explain_candidates; iron_god_product_lane.py:2621 selection, :2628
+configured-level fallback, :2705 diagnostics, :3162 final_backlog_exclusion
+(backlog.py here means iron_god_backlog.py). The benchmark composes these
+helpers, not a replay of the complete tick; actual diagnostics may use a
+different inventory and the fallback uses a different capability ceiling.
+Only an identical input generation permits reuse. The six final checks
+remain required and must not be cached. A future consolidation must
+preserve scope, input ordering, outcome/cooldown changes, and final
+owner/lease/resource checks. No live throughput or speedup is established.
+
+Reproduction (from repo root with PYTHONPATH=src):
+
+```python
+import collections
+import statistics
+import time
+from unittest.mock import patch
+from project_orchestrator import iron_god_backlog as b
+from project_orchestrator import iron_god_product_lane as lane
+
+repos = [f"fixture/repo-{i}" for i in range(6)]
+items, state = [], {"items": {}}
+for repo in repos:
+    for i in range(20):
+        ident = f"{repo}-item-{i}"
+        items.append(dict(id=ident, repository=repo, status="approved",
+                          assignee=b.AGENT_ID, level=1, depends_on=[],
+                          interfaces=[f"src/{i}.py"]))
+        if i < 10:
+            state["items"][ident] = {"outcome": "DISPATCHED", "attempts": 1}
+    items.append(dict(id=f"{repo}-held", repository=repo, status="approved",
+                      assignee="other", level=1, depends_on=[],
+                      interfaces=["src/19.py"]))
+
+def selection():
+    return [b.next_item(items, state, r, max_level=1) for r in repos]
+def diagnostic():
+    return b.explain_candidates(items, state, max_level=1)
+chosen = selection()
+def final():
+    return [lane.final_backlog_exclusion(item, items, state, max_level=1)
+            for item in chosen]
+def same_snapshot():
+    return selection(), diagnostic()
+def with_final():
+    return selection(), diagnostic(), final()
+assert all(x is not None and x["id"].endswith("-item-10") for x in chosen)
+assert final() == [None]*6
+assert collections.Counter(x["reason"] for x in diagnostic()) == {
+    "IN_FLIGHT": 60, "ELIGIBLE": 54, "FILES_RESERVED_BY_OTHER_DEVELOPER": 6,
+    "ASSIGNED_ELSEWHERE": 6}
+original = b.exclusion
+for fn in (selection, diagnostic, same_snapshot, with_final):
+    samples = []
+    for _ in range(5):
+        count = collections.Counter()
+        def counted(item, *args, **kwargs):
+            count[item["id"]] += 1
+            return original(item, *args, **kwargs)
+        with patch.object(b, "exclusion", counted):
+            t, c = time.perf_counter(), time.process_time()
+            for _ in range(100):
+                fn()
+            samples.append(((time.perf_counter()-t)*10,
+                            (time.process_time()-c)*10,
+                            sum(count.values())//100, len(count)))
+    assert len({x[2:] for x in samples}) == 1
+    print(fn.__name__, "median_wall_ms", round(statistics.median(x[0] for x in samples),3),
+          "median_cpu_ms", round(statistics.median(x[1] for x in samples),3),
+          "calls unique", samples[0][2:])
+```

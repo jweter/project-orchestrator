@@ -1958,3 +1958,61 @@ def test_q4_empty_persisted_plan_cannot_settle_parent(tmp_path, residual):
     before = _tree(tmp_path)
     assert td.settle(tmp_path, [], {}) == []
     assert _tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("outcome", ["NEW", "MERGED"])
+def test_q4_duplicate_persisted_child_keys_hold_parent_and_replay(tmp_path, outcome):
+    from project_orchestrator import iron_god_microtask_progress as micro
+    from project_orchestrator.state_io import atomic_json
+
+    plan, problems = td.validate_plan(GOOD, PARENT, exists=lambda _: False)
+    assert plan is not None and not problems
+    record = td.write_plan(tmp_path, PARENT, plan, planner="fixture")
+    record["subtasks"][1]["key"] = "t1"
+    record["subtasks"][1]["depends_on"] = []
+    atomic_json(td.plan_path(tmp_path, PARENT["id"]), record)
+    ident = PARENT["id"] + "-t1"
+    lost = PARENT["id"] + "-t2-r1"
+    other = "independent-t1"
+    approved = [{"id": x, "repository": REPO, "status": "approved"} for x in (ident, lost, other)]
+    items = approved if outcome == "MERGED" else []
+    state = {"items": {ident: {"outcome": "MERGED", "attempts": 1}}} if items else {}
+
+    assert td.child_requests(tmp_path, REPO, "b" * 40, items, state) == []
+    projection, = td.ready_sibling_dag(tmp_path, REPO, items, state)
+    assert projection["replay_vetoed"] and projection["nodes"] == []
+    assert projection["blocker"] == "DUPLICATE_PERSISTED_CHILD_KEY"
+    eligible, blocked = micro.filter_replay_conflicted_items(tmp_path, approved, state)
+    assert [x["id"] for x in eligible] == [other]
+    assert blocked == sorted([ident, lost])
+    (change,) = td.settle(tmp_path, items, state)
+    assert change["status"] == "ACTIVE"
+    assert change["blocker"].startswith("DUPLICATE_PERSISTED_CHILD_KEY")
+    stored, = td.load_plans(tmp_path)
+    assert stored["subtasks"] == record["subtasks"]
+    assert stored["coverage"] == record["coverage"]
+    assert stored["slice_acceptance"] == record["slice_acceptance"]
+    assert td.active_parent_ids(tmp_path) == {PARENT["id"]}
+    assert not td.done_parent_ids(tmp_path)
+    before = _tree(tmp_path)
+    assert td.settle(tmp_path, items, state) == []
+    assert _tree(tmp_path) == before
+    assert micro.record_checkpoints(tmp_path, REPO, "b" * 40, items, state) == []
+    assert not micro.checkpoint_path(tmp_path, record).exists()
+
+
+def test_q4_single_merged_receipt_cannot_settle_duplicate_child_keys(tmp_path):
+    from project_orchestrator.state_io import atomic_json
+
+    plan, problems = td.validate_plan(GOOD, PARENT, exists=lambda _: False)
+    assert plan is not None and not problems
+    record = td.write_plan(tmp_path, PARENT, plan, planner="fixture")
+    record["subtasks"][1]["key"] = "t1"
+    atomic_json(td.plan_path(tmp_path, PARENT["id"]), record)
+    ident = PARENT["id"] + "-t1"
+    items = [{"id": ident, "repository": REPO, "status": "approved"}]
+    state = {"items": {ident: {"outcome": "MERGED", "attempts": 1}}}
+    (change,) = td.settle(tmp_path, items, state)
+    assert change["status"] == "ACTIVE"
+    assert change["blocker"].startswith("DUPLICATE_PERSISTED_CHILD_KEY")
+    assert not td.done_parent_ids(tmp_path)
