@@ -1264,6 +1264,29 @@ Tested and merged tree 6904a50fb62f86cde3e89d7c52836e142d6b65c9
 identical, tested base 1340b7ba, no unresolved review threads.
 Q3b qualified, not entire Q3 or production throughput. Count 68/72.
 
+## Q5e - canonical recovery alternative recheck (candidate, 2026-12-17 UTC)
+
+The real failed-worker diversion selector trusted cross-repository choices
+without binding them back to the supplied canonical backlog. Recheck
+unique exact item identity, repository, canonical eligibility and current
+scope before interpreting the choice; keep sibling and repository
+preference, independent lineage and the existing failure-packet diversion
+receipt. Apply the same check to same-repository alternatives rather than
+performing their eligibility check twice. Five red-before cases cover
+withdrawn approval, exhausted budget, absent and duplicate rows, and a
+changed canonical payload. No attempt reset, new approval, lease reclaim
+or execution grant. This closes a caller-side selection defect, not all
+category-specific Q5 recovery. Qualification pending; no numbered tick.
+
+The #1114 exact-head full-preflight 50028084180 succeeded at 10:35:28 UTC,
+after the squash at 10:27:04 UTC. Exact head and squash share tree
+5d1440823d29d21aedf9bd218e993cbdd7e959fb. Retrospective qualification only.
+
+Q5e local wide verification on 22c2ff4b0d978b8dc57098c64dd4c36dfdb0ee97:
+56-file importer manifest, 1589 passed, 1 xfailed in 2137.57s, exit 0.
+Current-main integration retains Q5e source and tests; exact-head
+remote qualification required.
+
 
 ## Q5f - bind retry guidance to current failure (candidate, 2026-12-17 UTC)
 
@@ -1278,3 +1301,8 @@ Two red-before regressions, 23 focused tests passed, Ruff clean.
 No budget changes, new authority, invalidation records, or live retries.
 This is a bounded Q5 evidence-integrity fix, not completion of VoiceStudio
 existing-file reconciliation or the Q11 contract. No numbered tick.
+
+Q5f original commit fe286c1891998a4e82fda4007656896e6eb617ef:
+50-file direct/reverse importer batch, 1367 passed, 1 xfailed
+in 1843.93s, exit 0. Current-main integration includes Q5e; fresh
+exact-head CI and preflight required.

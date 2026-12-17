@@ -3137,10 +3137,17 @@ def choose_failed_worker_alternative(
     candidates.extend(
         (selected_repo, item) for item in approved
         if item["repository"] == selected_repo and item["id"] != first["id"]
-        and backlog.exclusion(item, state, items=approved, done=done, max_level=max_level) is None
     )
     for repository, alternative in candidates:
+        # A preselected alternative is only a hint. Bind it to one exact
+        # current canonical row, including its repository and eligibility.
+        matches = [item for item in approved if item["id"] == alternative["id"]]
+        if len(matches) != 1 or matches[0]["repository"] != repository:
+            continue
+        alternative = matches[0]
         if backlog.lineage_base(alternative["id"]) == lineage:
+            continue
+        if backlog.exclusion(alternative, state, items=approved, done=done, max_level=max_level) is not None:
             continue
         if routable is not None and not routable(alternative):
             continue
