@@ -1263,3 +1263,18 @@ aggregate test CI 50031758328 passed 10:45:18 UTC; full-preflight
 Tested and merged tree 6904a50fb62f86cde3e89d7c52836e142d6b65c9
 identical, tested base 1340b7ba, no unresolved review threads.
 Q3b qualified, not entire Q3 or production throughput. Count 68/72.
+
+
+## Q5f - bind retry guidance to current failure (candidate, 2026-12-17 UTC)
+
+A durable memory row classified a previous build failure correctly, but
+the recovery selector only compared FAIL prefixes, allowing a different
+canonical failure outcome to borrow that old strategy. It also accepted
+a latest packet already invalidated by the existing fixed-defect registry.
+Require the exact current outcome to match the immutable observation and
+decline guidance from an invalidated packet. Existing static diagnostics
+may still refine the classification of a matching test-failure outcome.
+Two red-before regressions, 23 focused tests passed, Ruff clean.
+No budget changes, new authority, invalidation records, or live retries.
+This is a bounded Q5 evidence-integrity fix, not completion of VoiceStudio
+existing-file reconciliation or the Q11 contract. No numbered tick.
