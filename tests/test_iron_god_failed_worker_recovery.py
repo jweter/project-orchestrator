@@ -1,6 +1,8 @@
 """Regression for recovery after failed worker packets, not owner pauses or CI waits."""
 from __future__ import annotations
 
+import pytest
+
 from project_orchestrator import iron_god_backlog as backlog
 from project_orchestrator import iron_god_product_lane as lane
 
@@ -327,3 +329,28 @@ def test_disjoint_milestone_batch_refuses_unknown_or_unsafe_scope():
         assert lane.disjoint_milestone_candidates(
             [("repo-a", task)], reserved_paths=set(), capacity=19
         ) == []
+
+@pytest.mark.parametrize("kind", ["stale_approval", "spent", "missing", "duplicate"])
+def test_recovery_rechecks_cross_repo_choice_against_canonical_backlog(kind):
+    a, b, c = item("A", "repo-a"), item("B", "repo-b"), item("C", "repo-a")
+    ledger = state()
+    chosen = {"repo-a": a, "repo-b": b}
+    canonical = [a, b, c]
+    if kind == "stale_approval":
+        canonical = [a, {**b, "status": "proposed"}, c]
+    elif kind == "spent":
+        ledger["items"]["B"] = {"outcome": "FAIL: SLICE_TESTS_FAILED",
+                                "attempts": backlog.MAX_ITEM_ATTEMPTS}
+    elif kind == "missing":
+        canonical = [a, c]
+    else:
+        canonical = [a, b, dict(b), c]
+    assert select(ledger, chosen=chosen, approved=canonical) == ("repo-a", c, "PACKET-A")
+    assert select(ledger, chosen=chosen, approved=canonical[:-1]) is None
+
+
+def test_recovery_uses_canonical_candidate_not_stale_selected_payload():
+    a, b = item("A", "repo-a"), item("B", "repo-b")
+    current = {**b, "interfaces": ["src/current.py"]}
+    assert select(state(), chosen={"repo-a": a, "repo-b": b},
+                  approved=[a, current]) == ("repo-b", current, "PACKET-A")
