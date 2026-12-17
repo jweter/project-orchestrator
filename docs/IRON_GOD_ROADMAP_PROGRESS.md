@@ -1286,3 +1286,17 @@ Q5e local wide verification on 22c2ff4b0d978b8dc57098c64dd4c36dfdb0ee97:
 56-file importer manifest, 1589 passed, 1 xfailed in 2137.57s, exit 0.
 Current-main integration retains Q5e source and tests; exact-head
 remote qualification required.
+
+
+## Q10d - process loss plus native receipt loss (candidate, 2026-12-17 UTC)
+
+Extend the existing actual abrupt subprocess-exit acceptance fixture:
+after a crash at protected-ref creation, missing native evidence refuses
+preparation. At all three uncommitted boundaries, missing or torn JSON
+evidence refuses recovery without changing the SQLite snapshot or either
+protected/accepted ref. Restoring the original receipt permits the
+existing recovery and single successor claim; changed valid receipt bytes
+remain refused. The four process-loss cases passed (26.61s), Ruff and
+git diff --check clean. Test-only change; synthetic fixture receipts and
+no live run, physical reboot, or numbered milestone tick. Exact-head
+qualification pending.

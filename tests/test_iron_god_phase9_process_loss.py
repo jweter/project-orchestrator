@@ -109,6 +109,14 @@ def test_phase9_process_loss_and_recovery(demo, boundary):
         assert refs.get("milestone", "feature-A") == sha
         assert refs.accepted() == base
         grant_owner_authority(owner)
+        original_evidence = evidence.read_bytes()
+        evidence.unlink()
+        with pytest.raises(AcceptanceError, match="VERIFICATION_FAILED:EVIDENCE_FILE_UNSAFE"):
+            prepare_verified_acceptance(**recover_args, accepted_base_sha=base, target_sha=sha)
+        assert reopened.snapshot() == before
+        assert refs.get("milestone", "feature-A") == sha
+        assert refs.accepted() == base
+        evidence.write_bytes(original_evidence)
         # Explicit evidence revalidation may prepare the same protected
         # commit; never infer an intent from the surviving ref.
         prepare_verified_acceptance(**recover_args, accepted_base_sha=base, target_sha=sha)
@@ -132,6 +140,21 @@ def test_phase9_process_loss_and_recovery(demo, boundary):
         # Even valid JSON with changed bytes cannot finalize the pinned
         # intent. Keep the protected commit and the exact pre-crash state.
         original_evidence = evidence.read_bytes()
+        # Simulated post-crash receipt loss and torn JSON are distinct from
+        # valid-but-changed bytes. Neither may advance the pending intent.
+        evidence.unlink()
+        with pytest.raises(AcceptanceError, match="VERIFICATION_FAILED:EVIDENCE_FILE_UNSAFE"):
+            commit_or_recover_prepared_acceptance(**recover_args)
+        assert reopened.snapshot() == before
+        expected_ref = base if boundary in ("protected", "prepared") else sha
+        assert refs.accepted() == expected_ref
+        assert refs.get("milestone", "feature-A") == sha
+        evidence.write_bytes(b'{"schema_version":')
+        with pytest.raises(AcceptanceError, match="VERIFICATION_FAILED:EVIDENCE_UNREADABLE"):
+            commit_or_recover_prepared_acceptance(**recover_args)
+        assert reopened.snapshot() == before
+        assert refs.accepted() == expected_ref
+        assert refs.get("milestone", "feature-A") == sha
         evidence.write_bytes(original_evidence + b"\n")
         with pytest.raises(AcceptanceError, match="VERIFICATION_RECEIPT_CHANGED"):
             commit_or_recover_prepared_acceptance(**recover_args)
