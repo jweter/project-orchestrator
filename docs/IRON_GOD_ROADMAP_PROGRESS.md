@@ -1198,6 +1198,26 @@ queue item, production composition or a live milestone. Numbered count
 remains 68/72. Historical IG-002/061/065/066 preflights remain owner-gated.
 
 
+## Q3b - advisory scheduling explanation identity (candidate, 2026-12-17 UTC)
+
+The Rocksmith per-candidate explanation accepted a scheduling decision for
+a different slice, including SELECTED, and could therefore claim the wrong
+candidate had passed the scheduling checks. Bind a supplied decision to
+the exact candidate identity before interpreting its status. Earlier
+ownership, dependency and resource refusals retain precedence; optional
+absent evidence retains the existing advisory contract. Three red-before
+regressions now pass; 31 related tests passed. No production caller was
+identified by static importer search. No execution grant, resource limit,
+or numbered milestone tick. Exact-head qualification pending.
+
+The #1114 ledger-only PR merged at 10:27:04 UTC as
+1340b7ba241a35687b708f3a717f41cbf50fed47, exact head
+4589eaf8fd3e8072e0f54557030616465c08e35a; aggregate test
+50028071662 passed at 10:24:25 UTC. Full preflight 50028084180
+was still running at audit time, after the merge; do not represent it
+as pre-merge qualification.
+
+
 ## Q8c - fresh post-squash successor verification (candidate, 2026-12-17 UTC)
 
 Compose the existing read-only successor-tree observer with the existing
@@ -1214,3 +1234,14 @@ required-Product-Reality and changed-receipt observations. Fixture receipts
 are synthetic, not live preflight or Product Reality demonstrations.
 Durable adoption of the verified distinct identity and ordered second
 publication remain open. No numbered milestone tick or authority change.
+
+
+## Q3b qualification receipt (2026-12-17 UTC)
+
+#1117 exact head a92a941327c0b6813c1aa1bdadfdceaddf62f597,
+aggregate test CI 50031758328 passed 10:45:18 UTC; full-preflight
+50031772948 passed 11:01:50 UTC. Both preceded pinned squash
+1d8519fe27be1169ca07e091a607abe2e11dec55 at 11:02:55 UTC.
+Tested and merged tree 6904a50fb62f86cde3e89d7c52836e142d6b65c9
+identical, tested base 1340b7ba, no unresolved review threads.
+Q3b qualified, not entire Q3 or production throughput. Count 68/72.
