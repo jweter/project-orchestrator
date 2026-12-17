@@ -137,3 +137,20 @@ This closes the missing production caller for the refill-level bridge. The
 kept deliberately. It does not make the local-first cycle run live: nothing in
 production calls `run_continuous_development_cycle` yet (see Q12 in the build
 queue), and the bootstrap that creates the first ledger remains owner-gated.
+
+
+### Q1.1j - canonical supervisor binding to real refill projection (candidate)
+
+Two additional trace cases put the fixture's already committed acceptance and
+MERGED publication at the canonical supervisor ledger location. The real
+commissioning_products function discovers and binds that store, and a
+dispatch-free product-lane test boundary forwards its actual arguments into
+the real refill_from_roadmaps projection. GitHub reads are synthetic and
+all Git, SQLite and lane state is disposable. Correct authenticated evidence
+projects the delivered request as done and releases its successor; an
+incorrect observed main head releases nothing. Both retain the replay hold
+on the original and repair revision without changing legacy or durable
+completion state. The existing unbound strict xfail is retained with a
+description of the direct unbound call, not the now-implemented supervisor
+binding. The test does not exercise the full dispatch-capable product-lane
+turn, live activation, or production input composition (Q12).
