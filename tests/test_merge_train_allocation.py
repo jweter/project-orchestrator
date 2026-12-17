@@ -106,3 +106,23 @@ def test_shared_contract_conflicts_across_repositories():
 def test_unknown_footprint_is_not_independence():
     a = replace(work(1, "a"), complete=False)
     assert allocate([a], frontier(a), [], LIMIT, Z)[0].status == "BLOCK_INCOMPLETE_SCOPE"
+
+
+@pytest.mark.parametrize("path", ["src/a\x01.cpp", "src/a\t.cpp", "src/a\n.cpp"])
+def test_control_characters_cannot_describe_candidate_or_active_scope(path):
+    a, b = work(1, path), work(2, "other.cpp", repository=O)
+    assert allocate([a], frontier(a), [], LIMIT, Z)[0].status == "BLOCK_INCOMPLETE_SCOPE"
+    assert allocate([b], frontier(b), [a], LIMIT, a.demand)[0].status == "BLOCK_ACTIVE_SCOPE_UNKNOWN"
+
+
+def test_scope_comparison_agrees_with_conservative_shared_prefix_policy():
+    a = work(1, "src/[variant].cpp")
+    b = work(2, "src/normal.cpp")
+    c = work(3, "other/normal.cpp")
+    d = work(4, "src/normal.cpp", repository=O)
+    result = allocate([a, b, c, d], frontier(a, b, c, d), [], LIMIT, Z)
+    assert [r.status for r in result] == [
+        "SELECTED_FOR_EXISTING_ADMISSION", "WAIT_CONFLICT",
+        "SELECTED_FOR_EXISTING_ADMISSION", "SELECTED_FOR_EXISTING_ADMISSION",
+    ]
+    assert result[1].blockers == (a.key,)

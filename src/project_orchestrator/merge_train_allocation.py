@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import re
 
 from .iron_god_capacity_model import ResourceCapacity, available_resources, can_admit_resources
-from .iron_god_conflict_detector import detect_conflict, footprint
+from .iron_god_conflict_detector import mutation_scopes_conflict, shared_contracts_conflict
 from .iron_god_portfolio_merger import PORTFOLIO_REPOS
 from .merge_train import Frontier
 
@@ -43,6 +43,7 @@ class Decision:
 def _valid_path(path: str) -> bool:
     return (isinstance(path, str) and bool(path)
             and not any(c in path for c in ("\\", ":", "\x00", "*", "?"))
+            and not any(ord(c) < 32 for c in path)
             and all(p not in ("", ".", "..") and p == p.strip()
                     and not p.endswith(".") for p in path.split("/")))
 
@@ -59,27 +60,17 @@ def _valid(work: Work) -> bool:
     )
 
 
-def _tokens(work: Work):
-    # Case-fold conservatively for Windows checkouts. Explicit shared contracts
-    # are portfolio-wide rather than namespaced by repository.
-    return footprint(work.key, [
-        *(f"path:{work.repository.casefold()}:{p.casefold()}" for p in work.paths),
-        *(f"contract:{c.casefold()}" for c in work.contracts),
-    ])
-
-
 def _conflict(a: Work, b: Work) -> bool:
     if a.key == b.key:
         return True
-    if detect_conflict(_tokens(a), _tokens(b)).conflicts:
+    # Explicit contracts are portfolio-wide; path scopes are repository-local.
+    if shared_contracts_conflict(
+        {"shared_contracts": list(a.contracts)}, {"shared_contracts": list(b.contracts)}
+    ):
         return True
-    if a.repository == b.repository:
-        return any(
-            x.casefold().startswith(y.casefold() + "/")
-            or y.casefold().startswith(x.casefold() + "/")
-            for x in a.paths for y in b.paths
-        )
-    return False
+    return a.repository == b.repository and mutation_scopes_conflict(
+        {"allowed_paths": list(a.paths)}, {"allowed_paths": list(b.paths)}
+    )
 
 
 def allocate(
