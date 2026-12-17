@@ -29,6 +29,7 @@ RECOMMENDED = "RECOMMENDED"
 REJECTED_OWNED = "REJECTED_OWNED"
 REJECTED_DEPENDENCY_BLOCKED = "REJECTED_DEPENDENCY_BLOCKED"
 REJECTED_RESOURCE_INCOMPATIBLE = "REJECTED_RESOURCE_INCOMPATIBLE"
+REJECTED_SCHEDULING_IDENTITY = "REJECTED_SCHEDULING_IDENTITY"
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,13 @@ def explain_candidate(
             slice_id=slice_id,
             status=REJECTED_RESOURCE_INCOMPATIBLE,
             reason="declared resource/runner requirements are not currently satisfiable",
+        )
+
+    if scheduling_decision is not None and scheduling_decision.slice_id != slice_id:
+        return CandidateExplanation(
+            slice_id=slice_id,
+            status=REJECTED_SCHEDULING_IDENTITY,
+            reason=f"scheduling evidence belongs to a different slice: {scheduling_decision.slice_id}",
         )
 
     if scheduling_decision is not None and scheduling_decision.status != SELECTED:

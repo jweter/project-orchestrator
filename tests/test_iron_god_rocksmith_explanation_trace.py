@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from project_orchestrator.iron_god_ambiguity_detector import AmbiguityCheck
 from project_orchestrator.iron_god_conflict_aware_scheduling import SchedulingDecision
 from project_orchestrator.iron_god_rocksmith_explanation_trace import (
@@ -125,3 +127,27 @@ def test_batch_explains_every_candidate_in_order():
 
 def test_empty_batch_yields_empty_result():
     assert explain_candidates(()) == ()
+
+@pytest.mark.parametrize("status", ["SELECTED", "REJECTED_CAPACITY", "REJECTED_CONFLICT"])
+def test_other_slice_scheduling_decision_is_not_evidence_for_this_candidate(status):
+    result = explain_candidate(
+        "SLICE-1",
+        is_owned=False,
+        ambiguity_check=_ambiguity(status="CLEAR"),
+        resource_compatible=True,
+        scheduling_decision=_scheduling(slice_id="SLICE-2", status=status),
+    )
+    assert result.slice_id == "SLICE-1"
+    assert result.status == "REJECTED_SCHEDULING_IDENTITY"
+    assert "SLICE-2" in result.reason
+
+
+def test_mismatched_scheduling_does_not_mask_earlier_owner_hold():
+    result = explain_candidate(
+        "SLICE-1",
+        is_owned=True,
+        ambiguity_check=None,
+        resource_compatible=True,
+        scheduling_decision=_scheduling(slice_id="SLICE-2"),
+    )
+    assert result.status == REJECTED_OWNED
