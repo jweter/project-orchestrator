@@ -1264,6 +1264,29 @@ Tested and merged tree 6904a50fb62f86cde3e89d7c52836e142d6b65c9
 identical, tested base 1340b7ba, no unresolved review threads.
 Q3b qualified, not entire Q3 or production throughput. Count 68/72.
 
+## Q5e - canonical recovery alternative recheck (candidate, 2026-12-17 UTC)
+
+The real failed-worker diversion selector trusted cross-repository choices
+without binding them back to the supplied canonical backlog. Recheck
+unique exact item identity, repository, canonical eligibility and current
+scope before interpreting the choice; keep sibling and repository
+preference, independent lineage and the existing failure-packet diversion
+receipt. Apply the same check to same-repository alternatives rather than
+performing their eligibility check twice. Five red-before cases cover
+withdrawn approval, exhausted budget, absent and duplicate rows, and a
+changed canonical payload. No attempt reset, new approval, lease reclaim
+or execution grant. This closes a caller-side selection defect, not all
+category-specific Q5 recovery. Qualification pending; no numbered tick.
+
+The #1114 exact-head full-preflight 50028084180 succeeded at 10:35:28 UTC,
+after the squash at 10:27:04 UTC. Exact head and squash share tree
+5d1440823d29d21aedf9bd218e993cbdd7e959fb. Retrospective qualification only.
+
+Q5e local wide verification on 22c2ff4b0d978b8dc57098c64dd4c36dfdb0ee97:
+56-file importer manifest, 1589 passed, 1 xfailed in 2137.57s, exit 0.
+Current-main integration retains Q5e source and tests; exact-head
+remote qualification required.
+
 ## Q4g - persisted duplicate child identity (candidate, 2026-12-17 UTC)
 
 A damaged ACTIVE decomposition record could collapse two distinct child
@@ -1296,3 +1319,14 @@ No exact-final-head workflow_dispatch preflight found for either at
 audit time. Earlier head receipts are not interchangeable. Both source
 changes are on main but not fully qualified under the current merge rule.
 No numbered milestone tick.
+
+
+## Q5e qualification receipt (2026-12-17 UTC)
+
+#1120 exact head 669fe62de9a171f494e6e9060483dfb0acc86477:
+aggregate CI 50066315772 passed 13:57:56 UTC; full-preflight
+50066333665 passed 14:11:18 UTC, both before pinned squash
+5ce36d9528c1dac9d7f994bb199ef71dd0176a43 at 14:13:38 UTC.
+Tested and merged tree 55b145e137e607d958b749be98e54ffaf8f74a86
+identical, current-main integration 107 tests passed; no unresolved
+review threads. Q5e qualified, not all Q5. No numbered milestone tick.
