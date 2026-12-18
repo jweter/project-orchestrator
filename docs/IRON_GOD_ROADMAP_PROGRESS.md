@@ -1349,6 +1349,19 @@ Tested and merged tree 55b145e137e607d958b749be98e54ffaf8f74a86
 identical, current-main integration 107 tests passed; no unresolved
 review threads. Q5e qualified, not all Q5. No numbered milestone tick.
 
+## Q10d - process loss plus native receipt loss (candidate, 2026-12-17 UTC)
+
+Extend the existing actual abrupt subprocess-exit acceptance fixture:
+after a crash at protected-ref creation, missing native evidence refuses
+preparation. At all three uncommitted boundaries, missing or torn JSON
+evidence refuses recovery without changing the SQLite snapshot or either
+protected/accepted ref. Restoring the original receipt permits the
+existing recovery and single successor claim; changed valid receipt bytes
+remain refused. The four process-loss cases passed (26.61s), Ruff and
+git diff --check clean. Test-only change; synthetic fixture receipts and
+no live run, physical reboot, or numbered milestone tick. Exact-head
+qualification pending.
+
 ## Q5f - bind retry guidance to current failure (candidate, 2026-12-17 UTC)
 
 A durable memory row classified a previous build failure correctly, but
