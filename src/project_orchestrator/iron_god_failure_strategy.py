@@ -59,6 +59,7 @@ def recovery_strategy(lane_root: Path, item: dict[str, Any], row: dict[str, Any]
     if (not isinstance(packet_ids, list) or not packet_ids
             or not isinstance(packet_ids[-1], str) or not packet_ids[-1]
             or type(attempts) is not int or not 1 <= attempts <= 2
+            or packet_ids[-1] in backlog.invalidated_packets(row)
             or backlog.repeated_failed_source(row)):
         return None
     outcome = str(row.get("outcome") or "")
@@ -78,7 +79,7 @@ def recovery_strategy(lane_root: Path, item: dict[str, Any], row: dict[str, Any]
     except (sqlite3.Error, OSError, ValueError):
         return None
     if (fact is None or fact[0] != item.get("id") or fact[1] != item.get("repository")
-            or fact[2] not in STRATEGIES or not str(fact[3]).startswith("FAIL")):
+            or fact[2] not in STRATEGIES or fact[3] != outcome):
         return None
     return {
         "schema_version": 1, "strategy": fact[2], "revision": attempts,

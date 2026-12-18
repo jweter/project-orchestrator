@@ -203,3 +203,20 @@ def test_local_builder_warns_that_formatter_will_not_wrap_docstrings(tmp_path):
     assert any("100" in rule for rule in guidance)
     assert any("Ruff format does NOT reflow" in rule for rule in guidance)
     assert any("triple-quoted prose" in rule for rule in guidance)
+
+def test_current_failure_must_match_durable_outcome_not_just_fail_prefix(tmp_path):
+    write_failure(tmp_path)
+    assert strategy.recovery_strategy(tmp_path, ITEM, row()) is not None
+    assert strategy.recovery_strategy(
+        tmp_path, ITEM, row(outcome="FAIL: BACKLOG_SLICE_INVALID: PLAN_WOULD_EDIT_EXISTING_FILE")
+    ) is None
+
+
+def test_invalidated_failure_cannot_supply_retry_guidance(tmp_path):
+    write_failure(tmp_path, "PACKET-1")
+    write_failure(tmp_path, "PACKET-2")
+    current = row(["PACKET-1", "PACKET-2"], attempts=1)
+    current["invalidated_packets"] = {
+        "PACKET-2": {"defect_id": "fixture-fixed-defect", "evidence_sha256": "a" * 64},
+    }
+    assert strategy.recovery_strategy(tmp_path, ITEM, current) is None
