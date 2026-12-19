@@ -11,6 +11,9 @@ def verified_snapshot(
     snapshot = inputs.copy()
     if not expected or expected.keys() != snapshot.keys():
         return None
+    # A single pinned Git tree has one storage object format.
+    if len({len(value) for value in expected.values() if type(value) is str}) != 1:
+        return None
     for name, oid in expected.items():
         data = snapshot[name]
         if type(name) is not str or not name.strip() or type(data) is not bytes:
