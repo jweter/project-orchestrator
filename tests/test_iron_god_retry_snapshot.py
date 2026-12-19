@@ -19,3 +19,11 @@ def test_verified_snapshot() -> None:
     assert verified_snapshot({"b": empty}, inputs) is None
     assert verified_snapshot({"a": empty[:12]}, inputs) is None
     assert verified_snapshot({}, {}) is None
+
+
+def test_reject_mixed_tree_formats() -> None:
+    inputs = {"a": b"", "b": b""}
+    short = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+    long = hashlib.sha256(b"blob 0\0").hexdigest()
+    assert verified_snapshot({"a": short, "b": long}, inputs) is None
+    assert verified_snapshot({"a": long, "b": long}, inputs) == inputs
