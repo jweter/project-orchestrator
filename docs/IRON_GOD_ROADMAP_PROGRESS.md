@@ -1380,3 +1380,18 @@ Q5f original commit fe286c1891998a4e82fda4007656896e6eb617ef:
 50-file direct/reverse importer batch, 1367 passed, 1 xfailed
 in 1843.93s, exit 0. Current-main integration includes Q5e; fresh
 exact-head CI and preflight required.
+
+
+## Q3c - consolidate post-fetch idle eligibility diagnostics (candidate, 2026-12-18 CST)
+
+The resident idle report previously evaluated canonical exclusion to identify
+repositories to inspect, again to annotate every item in fetched repositories,
+and again to explain the annotated backlog. Re-evaluate the canonical
+exclusions once after repository I/O, at the actual selection ceiling, then
+relabel only an existing failed exclusion with observed file-presence evidence.
+The initial configured-level fetch filter is retained, as are all selection,
+late dispatch, lease, owner and resource checks. The report cannot complete or
+admit work, and failed/unknown fetches preserve canonical reasons. Regression
+fixtures count calls, compare both capability levels with the prior report,
+and change state during repository fetch. No numbered tick or live activation;
+exact-head qualification pending.
