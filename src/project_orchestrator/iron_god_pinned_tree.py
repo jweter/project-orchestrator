@@ -1,5 +1,6 @@
 """Check supplied retry inputs against an authorized local commit."""
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -17,10 +18,14 @@ def pinned_snapshot(
     if not scoped or any(not name or "\0" in name for name in scoped):
         return None
     git = ["git", "--no-replace-objects", "--literal-pathspecs"]
+    env = os.environ.copy()
+    for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+        env.pop(key, None)
     try:
         def read(*args: str) -> bytes:
             return subprocess.check_output(
-                [*git, *args], cwd=repo, timeout=10, stderr=subprocess.PIPE
+                [*git, *args], cwd=repo, env=env, timeout=10, stderr=subprocess.PIPE
             )
 
         if read("rev-parse", "--verify", commit + "^{commit}").strip() != commit.encode():
