@@ -27,3 +27,14 @@ def test_reject_mixed_tree_formats() -> None:
     long = hashlib.sha256(b"blob 0\0").hexdigest()
     assert verified_snapshot({"a": short, "b": long}, inputs) is None
     assert verified_snapshot({"a": long, "b": long}, inputs) == inputs
+
+
+def test_tree_snapshot() -> None:
+    from project_orchestrator.iron_god_retry_snapshot import snapshot_from_tree
+
+    row = b"100644 blob e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\td/a b\0"
+    inputs = {"d/a b": b""}
+    assert snapshot_from_tree(row, inputs) == inputs
+    assert snapshot_from_tree(row, {"d/a b": b"changed"}) is None
+    for bad in (row[:-1], row + row, row.replace(b"100644", b"120000"), b"\0"):
+        assert snapshot_from_tree(bad, inputs) is None

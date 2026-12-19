@@ -26,3 +26,28 @@ def verified_snapshot(
         if digest.hexdigest() != oid:
             return None
     return snapshot
+
+
+def snapshot_from_tree(
+    records: bytes, inputs: dict[str, bytes]
+) -> dict[str, bytes] | None:
+    """Consume scoped git ls-tree -z output from a caller-pinned commit."""
+    if not records.endswith(b"\0"):
+        return None
+    manifest: dict[str, str] = {}
+    for record in records[:-1].split(b"\0"):
+        header, sep, raw = record.partition(b"\t")
+        fields = header.split(b" ")
+        if not sep or len(fields) != 3 or fields[1] != b"blob":
+            return None
+        if fields[0] not in (b"100644", b"100755"):
+            return None
+        try:
+            name = raw.decode("utf-8")
+            oid = fields[2].decode("ascii")
+        except UnicodeDecodeError:
+            return None
+        if name in manifest or any(p in ("", ".", "..") for p in name.split("/")):
+            return None
+        manifest[name] = oid
+    return verified_snapshot(manifest, inputs)
