@@ -114,3 +114,25 @@ def repositories_to_check(
     return {item["repository"] for item in items
             if (verdict := backlog.exclusion(item, state, items=items, done=done, max_level=max_level)) is not None
             and verdict[0] in backlog.FAILED_REASONS}
+
+def explain_failed_slices(
+    items: list[dict[str, Any]], state: dict[str, Any],
+    head_files: Mapping[str, frozenset[str] | set[str]], *, max_level: int,
+) -> list[dict[str, Any]]:
+    """Explain the current snapshot once, then relabel failed rows from observed main trees.
+
+    The canonical exclusion remains the only eligibility decision. Presence is
+    diagnostic evidence only: it cannot admit, complete or modify an item.
+    """
+    from . import iron_god_backlog as backlog
+
+    rows = backlog.explain_candidates(items, state, max_level=max_level)
+    for item, row in zip(items, rows, strict=True):
+        files = head_files.get(item["repository"])
+        if files is None or row["reason"] not in backlog.FAILED_REASONS:
+            continue
+        found = already_on_main(deliverable_request(item), files.__contains__)
+        if found:
+            row["reason"], row["detail"] = backlog._failed_reason(
+                {**item, "main_presence": {"detail": found[1]}}, row["reason"], row["detail"])
+    return rows

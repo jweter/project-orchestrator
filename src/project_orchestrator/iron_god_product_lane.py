@@ -2701,8 +2701,8 @@ def advance_product_lane(
             # Presence only relabels an already excluded slice. Fetching its
             # repository cannot help claim ready work, so do it only for the
             # idle report and keep the canonical backlog untouched.
-            diagnostics = annotate_main_presence(lane, approved, state, sync, max_level=level)
-            explained = backlog.explain_candidates(diagnostics, state, max_level=select_level)
+            explained = explain_idle_backlog(lane, approved, state, sync,
+                                            max_level=level, select_level=select_level)
         return _report(lane, {"status": idle, "publications": published, **idle_diagnostics(lane, explained, rejected)})
     recovery_context = None
     if mve is None and config.get("planning") == "backlog" and repo in items:
@@ -3895,10 +3895,10 @@ def harvest_existing_planning_jobs(lane: ProductLane, *, release: tuple[Path, st
                                   blocker=f"{type(exc).__name__}: {str(exc)[:200]}")
 
 
-def annotate_main_presence(lane: ProductLane, approved: list[dict[str, Any]], state: dict[str, Any],
-                           sync: Callable[[ProductLane, str], tuple[Path, str]], *, max_level: int,
+def explain_idle_backlog(lane: ProductLane, approved: list[dict[str, Any]], state: dict[str, Any],
+                           sync: Callable[[ProductLane, str], tuple[Path, str]], *, max_level: int, select_level: int,
                            ) -> list[dict[str, Any]]:
-    """Make spent/failed exclusions truthful: say so when the slice's module and test are already on main.
+    """Report current exclusions with best-effort fetched main-presence evidence.
 
     Best effort and read-only: a repository that cannot be fetched keeps its original reason. It never
     marks work complete, restores attempts or dispatches anything.
@@ -3906,7 +3906,7 @@ def annotate_main_presence(lane: ProductLane, approved: list[dict[str, Any]], st
     try:
         wanted = main_presence.repositories_to_check(approved, state, max_level=max_level)
     except Exception:  # an odd backlog row must not stop the lane
-        return approved
+        return backlog.explain_candidates(approved, state, max_level=select_level)
     head_files: dict[str, frozenset[str]] = {}
     for name in sorted(wanted):
         try:
@@ -3918,8 +3918,10 @@ def annotate_main_presence(lane: ProductLane, approved: list[dict[str, Any]], st
             working_memory.record(lane.state_root, name, "MAIN_PRESENCE_CHECK_FAILED", outcome="SKIPPED",
                                   blocker=f"{type(exc).__name__}: {str(exc)[:200]}")
     if not head_files:
-        return approved
-    return main_presence.annotate_failed_slices(approved, state, head_files, max_level=max_level)
+        return backlog.explain_candidates(approved, state, max_level=select_level)
+    # The fetch can take time. Re-evaluate the current snapshot once, at the actual
+    # selection ceiling; do not reuse a pre-fetch decision or check it twice.
+    return main_presence.explain_failed_slices(approved, state, head_files, max_level=select_level)
 
 
 def refill_from_roadmaps(lane: ProductLane, repos: list[str], busy: set[str], static: list[dict[str, Any]],

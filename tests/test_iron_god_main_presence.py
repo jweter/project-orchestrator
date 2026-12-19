@@ -96,7 +96,7 @@ def test_deliverable_is_the_slices_module_and_test_not_its_interfaces():
     assert presence.deliverable_request({"build": None}) == {"allowed_paths": []}
 
 
-def test_lane_step_annotates_from_the_fetched_tree_and_survives_a_failed_fetch(tmp_path, monkeypatch):
+def test_lane_step_explains_from_the_fetched_tree_and_survives_a_failed_fetch(tmp_path, monkeypatch):
     import subprocess
     from types import SimpleNamespace
 
@@ -107,14 +107,15 @@ def test_lane_step_annotates_from_the_fetched_tree_and_survives_a_failed_fetch(t
         a, 0, stdout=f"{IMPL}\n{TEST}\n", stderr=""))
     monkeypatch.setattr(lane_mod.working_memory, "record", lambda *a, **k: None)
     item, state = _spent_item(), _state()
-    out = lane_mod.annotate_main_presence(lane, [item], state, lambda ln, name: (tmp_path, "a" * 40), max_level=1)
-    assert out[0].get("main_presence")
+    out = lane_mod.explain_idle_backlog(lane, [item], state, lambda ln, name: (tmp_path, "a" * 40),
+                                        max_level=1, select_level=1)
+    assert out[0]["reason"] == backlog.MAIN_PRESENCE and not out[0]["eligible"]
 
     def broken(ln, name):
         raise RuntimeError("PRODUCT_FETCH_FAILED")
 
-    kept = lane_mod.annotate_main_presence(lane, [item], state, broken, max_level=1)
-    assert kept == [item]
+    kept = lane_mod.explain_idle_backlog(lane, [item], state, broken, max_level=1, select_level=1)
+    assert kept == backlog.explain_candidates([item], state, max_level=1)
 
 
 def test_level_one_test_path_in_top_level_tests_counts_as_the_deliverable_test():
@@ -175,3 +176,52 @@ def test_dispatch_does_not_fetch_unrelated_history_and_idle_still_explains_it(tm
     assert dispatched["status"] == "DISPATCHED", dispatched
     assert dispatched["backlog_item"] == ready["id"]
     assert fetches == [ready_repo] and len(launched) == 1
+
+
+def test_idle_diagnostics_rechecks_once_after_fetch_without_reusing_selection(tmp_path, monkeypatch):
+    import subprocess
+    from collections import Counter
+    from types import SimpleNamespace
+
+    from project_orchestrator import iron_god_product_lane as lane_mod
+
+    items = [_spent_item("spent"), _spent_item("flight"), _spent_item("high", level=2),
+             _spent_item("done-later"), _spent_item("ready")]
+    state = {"items": {**_state("spent")["items"], **_state("high")["items"],
+                       **_state("done-later")["items"],
+                       "flight": {"attempts": 1, "outcome": "DISPATCHED"}}}
+    original = backlog.exclusion
+    calls = Counter()
+
+    def counted(item, *args, **kwargs):
+        calls[item["id"]] += 1
+        return original(item, *args, **kwargs)
+
+    def sync(_lane, _name):
+        # Evidence can change while fetching. Never reuse the pre-fetch decision.
+        state["items"]["done-later"]["outcome"] = "MERGED"
+        return tmp_path, "a" * 40
+
+    monkeypatch.setattr(backlog, "exclusion", counted)
+    monkeypatch.setattr(lane_mod, "_git", lambda clone, *a, **k: subprocess.CompletedProcess(
+        a, 0, stdout=f"{IMPL}\n{TEST}\n", stderr=""))
+    rows = lane_mod.explain_idle_backlog(SimpleNamespace(state_root=tmp_path), items, state, sync,
+                                         max_level=2, select_level=1)
+    assert calls == Counter({item["id"]: 2 for item in items})
+    assert [row["reason"] for row in rows] == [
+        backlog.MAIN_PRESENCE, "IN_FLIGHT", "LEVEL_ABOVE_MEASURED_CAPABILITY", "ALREADY_COMPLETE", "ELIGIBLE"]
+    assert all("main_presence" not in item for item in items)
+    assert rows[0]["eligible"] is False
+    assert rows[0]["attempts"] == backlog.MAX_ITEM_ATTEMPTS
+
+
+def test_idle_explanation_matches_existing_annotation_at_each_level():
+    items = [_spent_item("spent"), _spent_item("high", level=2), _spent_item("ready"),
+             _spent_item("missing", repository="unknown")]
+    state = {"items": {**_state("spent")["items"], **_state("high")["items"], **_state("missing")["items"]}}
+    heads = {"repo": frozenset({IMPL, TEST})}
+    for level in (1, 2):
+        expected = backlog.explain_candidates(
+            presence.annotate_failed_slices(items, state, heads, max_level=2),
+            state, max_level=level)
+        assert presence.explain_failed_slices(items, state, heads, max_level=level) == expected
