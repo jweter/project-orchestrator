@@ -91,6 +91,7 @@ def annotate_failed_slices(
     """
     from . import iron_god_backlog as backlog  # local import: backlog does not depend on this module
 
+    items = _without_snapshot_evidence(items)
     done = {item["id"] for item in items if backlog.is_done(item, state)}
     out: list[dict[str, Any]] = []
     for item in items:
@@ -110,6 +111,7 @@ def repositories_to_check(
     """Repositories holding at least one spent/failed slice (only those need a fetched main)."""
     from . import iron_god_backlog as backlog
 
+    items = _without_snapshot_evidence(items)
     done = {item["id"] for item in items if backlog.is_done(item, state)}
     return {item["repository"] for item in items
             if (verdict := backlog.exclusion(item, state, items=items, done=done, max_level=max_level)) is not None
@@ -126,6 +128,7 @@ def explain_failed_slices(
     """
     from . import iron_god_backlog as backlog
 
+    items = _without_snapshot_evidence(items)
     rows = backlog.explain_candidates(items, state, max_level=max_level)
     for item, row in zip(items, rows, strict=True):
         files = head_files.get(item["repository"])
@@ -136,3 +139,9 @@ def explain_failed_slices(
             row["reason"], row["detail"] = backlog._failed_reason(
                 {**item, "main_presence": {"detail": found[1]}}, row["reason"], row["detail"])
     return rows
+
+
+def _without_snapshot_evidence(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # A previous tree is not evidence for this fetch. Preserve attempt history.
+    return [{k: v for k, v in item.items() if k != "main_presence"}
+            if "main_presence" in item else item for item in items]

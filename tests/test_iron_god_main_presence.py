@@ -225,3 +225,15 @@ def test_idle_explanation_matches_existing_annotation_at_each_level():
             presence.annotate_failed_slices(items, state, heads, max_level=2),
             state, max_level=level)
         assert presence.explain_failed_slices(items, state, heads, max_level=level) == expected
+
+
+def test_previous_tree_cannot_mask_spent_reason_after_removal():
+    items = [_spent_item("spent")]
+    state = _state("spent")
+    stale = presence.annotate_failed_slices(items, state, {"repo": {IMPL, TEST}}, max_level=2)
+    assert "main_presence" in stale[0]
+    for heads in ({}, {"repo": {TEST}}):
+        assert presence.annotate_failed_slices(stale, state, heads, max_level=2) == items
+        assert presence.explain_failed_slices(stale, state, heads, max_level=2) == backlog.explain_candidates(
+            items, state, max_level=2)
+    assert "main_presence" in stale[0]
