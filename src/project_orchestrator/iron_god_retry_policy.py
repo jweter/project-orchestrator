@@ -113,3 +113,24 @@ def retry_eligibility(
     if not math.isfinite(deadline) or deadline <= failed_at:
         raise ValueError("retry deadline cannot be represented")
     return RetryEligibility(decision, now >= deadline, deadline)
+
+
+def changed_context_eligible(
+    prior_attempts: int,
+    *,
+    failed_at: float,
+    now: float,
+    failed_digest: bytes,
+    current_digest: bytes,
+) -> bool:
+    """Filter retries using verified SHA-256 snapshots of the same scoped inputs.
+
+    Caller owns provenance, atomic reservation and all authorization checks.
+    Changed evidence never replenishes the durable attempt budget.
+    """
+    for digest in (failed_digest, current_digest):
+        if type(digest) is not bytes or len(digest) != 32:
+            return False
+    return failed_digest != current_digest and retry_eligibility(
+        prior_attempts, failed_at=failed_at, now=now
+    ).eligible
