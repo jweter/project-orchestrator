@@ -120,3 +120,19 @@ def test_exact_large_clock_preserves_retry_boundary():
     assert not before.eligible
     assert due.eligible
     assert before.next_retry_at == due.next_retry_at == deadline
+
+
+def test_context_change_preserves_budget_and_backoff() -> None:
+    from project_orchestrator.iron_god_retry_policy import changed_context_eligible
+
+    def allowed(count: int, now: float, digest: bytes) -> bool:
+        return changed_context_eligible(
+            count, failed_at=0, now=now, failed_digest=b"a" * 32, current_digest=digest
+        )
+
+    changed = b"b" * 32
+    assert not allowed(0, BASE_DELAY_SECONDS, b"a" * 32)
+    assert not allowed(0, BASE_DELAY_SECONDS, b"")
+    assert not allowed(1, BASE_DELAY_SECONDS, changed)
+    assert allowed(1, next_retry_delay(2), changed)
+    assert not allowed(MAX_ATTEMPTS, MAX_DELAY_SECONDS, changed)
