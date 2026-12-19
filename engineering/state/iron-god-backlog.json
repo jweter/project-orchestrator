@@ -175,9 +175,9 @@
       ],
       "level": 3,
       "complexity": "medium",
-      "verification": "Owner/Claude review.",
+      "verification": "Merged knowledge-engine-core #558: docs/online_evidence_contract.md has a 'Corpus-dependent interfaces and their replacements' table and the data contract (source identity, citation provenance, retrieval errors, cache bounds); tests/test_online_evidence.py. Verified on main 2026-12-18.",
       "definition_of_done": "Contract merged as a doc; KEC-3 and KEA-4 reference it.",
-      "status": "proposed",
+      "status": "done",
       "implementer": "claude-or-owner"
     },
     {
@@ -290,9 +290,9 @@
       ],
       "level": 4,
       "complexity": "high",
-      "verification": "Repository preflight and CI.",
+      "verification": "Merged knowledge-engine-core #561 plus #575 and #585: online_retrieval.py with a bounded expiring cache and tests for citations, retrieval errors, cache cleanup, the byte budget and never touching files that are not the cache's own. Deviation recorded: KEC-2 was retired and the cache implements its own oldest-first eviction instead of calling select_cache_evictions. Verified on main 2026-12-18.",
       "definition_of_done": "Merged; KEC-2 becomes used product code.",
-      "status": "proposed",
+      "status": "done",
       "implementer": "claude-or-owner"
     },
     {
@@ -379,9 +379,9 @@
       ],
       "level": 3,
       "complexity": "medium",
-      "verification": "Owner/Claude review.",
+      "verification": "Merged knowledge-engine-ai #196: docs/roadmap/ai_corpus_ollama_dependency_audit.md with tests/test_corpus_ollama_dependency_audit.py pinning each hard dependency. Verified on main 2026-12-18.",
       "definition_of_done": "Merged as a doc referenced by KEA-4.",
-      "status": "proposed",
+      "status": "done",
       "implementer": "claude-or-owner"
     },
     {
@@ -470,9 +470,9 @@
       ],
       "level": 4,
       "complexity": "high",
-      "verification": "Repository preflight and CI.",
+      "verification": "Merged knowledge-engine-ai #197, #201, #208, #220, #228 (+ #253 complete cited provenance): a report is produced from online evidence only, with citations resolved against Core's real fixture server and certainty left unavailable; tests/test_online_report.py, test_online_evidence_adapter.py, test_online_evidence_core_fixture.py. Verified on main 2026-12-18.",
       "definition_of_done": "Merged; consumed by KEW-3.",
-      "status": "proposed",
+      "status": "done",
       "implementer": "claude-or-owner"
     },
     {
@@ -557,9 +557,9 @@
       ],
       "level": 3,
       "complexity": "low-medium",
-      "verification": "Owner/Claude review.",
+      "verification": "Merged knowledge-engine-web #227: docs/web_ask_report_dependency_audit.md with tests/test_report_dependency_characterization.py; replacements delivered by #230, #247. Verified on main 2026-12-18.",
       "definition_of_done": "Merged as a doc referenced by KEW-3.",
-      "status": "proposed",
+      "status": "done",
       "implementer": "claude-or-owner"
     },
     {
@@ -589,9 +589,9 @@
       ],
       "level": 4,
       "complexity": "high",
-      "verification": "Repository preflight, CI, and a browser check.",
+      "verification": "Merged knowledge-engine-web #230, #231, #236, #264: one-question page with live progress and per-claim citation links to the source card, covered by route tests and a real-Chromium end-to-end test (tests/test_online_evidence_browser_e2e.py). Verified on main 2026-12-18.",
       "definition_of_done": "Merged and verified in a browser.",
-      "status": "proposed",
+      "status": "done",
       "implementer": "claude-or-owner"
     },
     {
