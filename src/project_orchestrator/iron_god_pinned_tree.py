@@ -1,0 +1,31 @@
+"""Check supplied retry inputs against an authorized local commit."""
+
+import re
+import subprocess
+from pathlib import Path
+
+from .iron_god_retry_snapshot import snapshot_from_tree
+
+
+def pinned_snapshot(
+    repo: Path, commit: str, inputs: dict[str, bytes]
+) -> dict[str, bytes] | None:
+    """Caller supplies trusted repository, authorized commit and scope."""
+    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", commit):
+        return None
+    scoped = inputs.copy()
+    if not scoped or any(not name or "\0" in name for name in scoped):
+        return None
+    git = ["git", "--no-replace-objects", "--literal-pathspecs"]
+    try:
+        def read(*args: str) -> bytes:
+            return subprocess.check_output(
+                [*git, *args], cwd=repo, timeout=10, stderr=subprocess.PIPE
+            )
+
+        if read("rev-parse", "--verify", commit + "^{commit}").strip() != commit.encode():
+            return None
+        rows = read("ls-tree", "--full-tree", "-z", commit, "--", *scoped)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return snapshot_from_tree(rows, scoped)
