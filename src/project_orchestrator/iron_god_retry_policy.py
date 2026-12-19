@@ -134,3 +134,40 @@ def changed_context_eligible(
     return failed_digest != current_digest and retry_eligibility(
         prior_attempts, failed_at=failed_at, now=now
     ).eligible
+
+def scoped_retry_eligible(
+    prior_attempts: int,
+    *,
+    failed_at: float,
+    now: float,
+    failed: dict[str, bytes],
+    current: dict[str, bytes],
+) -> bool:
+    """Compare complete, caller-verified snapshots keyed by canonical input ID.
+
+    Reject scope drift and missing evidence. No lease or authority is granted.
+    """
+    import hashlib
+
+    snapshots = (failed.copy(), current.copy())
+    if not snapshots[0] or snapshots[0].keys() != snapshots[1].keys():
+        return False
+    for snapshot in snapshots:
+        for key, value in snapshot.items():
+            if type(key) is not str or not key.strip() or type(value) is not bytes:
+                return False
+
+    def digest(inputs: dict[str, bytes]) -> bytes:
+        result = hashlib.sha256()
+        for name, content in sorted(inputs.items()):
+            result.update(hashlib.sha256(name.encode("utf-8", "surrogatepass")).digest())
+            result.update(hashlib.sha256(content).digest())
+        return result.digest()
+
+    return changed_context_eligible(
+        prior_attempts,
+        failed_at=failed_at,
+        now=now,
+        failed_digest=digest(snapshots[0]),
+        current_digest=digest(snapshots[1]),
+    )

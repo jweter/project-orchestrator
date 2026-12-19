@@ -136,3 +136,23 @@ def test_context_change_preserves_budget_and_backoff() -> None:
     assert not allowed(1, BASE_DELAY_SECONDS, changed)
     assert allowed(1, next_retry_delay(2), changed)
     assert not allowed(MAX_ATTEMPTS, MAX_DELAY_SECONDS, changed)
+
+def test_scoped_retry_requires_identical_scope_and_changed_content() -> None:
+    from project_orchestrator.iron_god_retry_policy import scoped_retry_eligible
+
+    def allowed(current: dict[str, bytes], count: int = 0) -> bool:
+        return scoped_retry_eligible(
+            count,
+            failed_at=0,
+            now=BASE_DELAY_SECONDS,
+            failed={"a": b"ab", "b": b"c"},
+            current=current,
+        )
+
+    assert not allowed({"b": b"c", "a": b"ab"})
+    assert not allowed({"a": b"changed"})
+    assert not allowed({"a": b"a", "c": b"bc"})
+    changed = {"a": b"a", "b": b"bc"}
+    assert allowed(changed)
+    assert not allowed(changed, 1)
+    assert not allowed(changed, MAX_ATTEMPTS)
