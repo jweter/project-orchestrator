@@ -100,3 +100,23 @@ def test_invalid_timestamps_fail_closed(bad):
 def test_unrepresentable_deadline_fails_closed():
     with pytest.raises(ValueError, match="deadline"):
         retry_eligibility(0, failed_at=1e308, now=1e308)
+
+
+@pytest.mark.parametrize("field", ["failed_at", "now"])
+@pytest.mark.parametrize("offset", [1, 3])
+def test_lossy_persisted_clock_is_rejected(field, offset):
+    # Both rounding directions can invalidate a durable deadline.
+    clocks = {"failed_at": 0, "now": 0}
+    clocks[field] = 2**53 + offset
+    with pytest.raises(ValueError, match=field):
+        retry_eligibility(0, **clocks)
+
+
+def test_exact_large_clock_preserves_retry_boundary():
+    failure = 2**53
+    deadline = failure + int(BASE_DELAY_SECONDS)
+    before = retry_eligibility(0, failed_at=failure, now=deadline - 2)
+    due = retry_eligibility(0, failed_at=failure, now=deadline)
+    assert not before.eligible
+    assert due.eligible
+    assert before.next_retry_at == due.next_retry_at == deadline

@@ -82,7 +82,11 @@ def _timestamp(value: float, name: str) -> float:
         valid = False
     if not valid:
         raise ValueError(f"{name} must be a finite nonnegative UTC timestamp")
-    return float(value)
+    # Persisted integers must survive conversion without moving the clock.
+    timestamp = float(value)
+    if timestamp != value:
+        raise ValueError(f"{name} cannot be represented exactly")
+    return timestamp
 
 
 def retry_eligibility(
