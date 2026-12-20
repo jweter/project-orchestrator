@@ -201,7 +201,8 @@ def covers(defect: Defect, record: Mapping[str, Any]) -> bool:
 
 
 def _evidence_digest(packet_id: str, record: Mapping[str, Any]) -> str:
-    material = {"packet": packet_id, "outcome": record.get("outcome"), "tests": record.get("tests"),
+    material = {"packet": packet_id, "item_id": record.get("item_id"), "repository": record.get("repository"),
+                "outcome": record.get("outcome"), "tests": record.get("tests"),
                 "recorded_at_utc": record.get("recorded_at_utc")}
     return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
@@ -222,8 +223,8 @@ def plan(state: dict[str, Any], attempts: Mapping[str, Mapping[str, Any]], defec
             continue
         for packet, category in sorted(backlog.counted_engineering_packets(row).items()):
             record = attempts.get(packet)
-            if record is None:
-                continue
+            if record is None or record.get("item_id") != item_id:
+                continue  # immutable memory must identify this exact backlog row, not just its packet
             for defect in landed:
                 if defect.category == category and covers(defect, record):
                     planned.append({"item_id": item_id, "packet_id": packet, "defect_id": defect.id,
@@ -274,11 +275,12 @@ def read_attempts(path: Path) -> dict[str, dict[str, Any]]:
     try:
         with closing(sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)) as connection:
             rows = connection.execute(
-                "SELECT packet_id, repository, outcome, tests, recorded_at_utc FROM attempts").fetchall()
+                "SELECT packet_id, item_id, repository, outcome, tests, recorded_at_utc FROM attempts").fetchall()
     except (sqlite3.Error, OSError) as exc:
         raise ValueError(f"FIXED_DEFECT_ATTEMPTS_UNREADABLE: {type(exc).__name__}") from exc
-    return {packet: {"repository": repository, "outcome": outcome, "tests": tests, "recorded_at_utc": recorded}
-            for packet, repository, outcome, tests, recorded in rows}
+    return {packet: {"item_id": item, "repository": repository, "outcome": outcome, "tests": tests,
+                     "recorded_at_utc": recorded}
+            for packet, item, repository, outcome, tests, recorded in rows}
 
 
 def gh_fix_is_on_main(defect: Defect) -> bool:

@@ -150,11 +150,19 @@ def attempts_for(**by_packet: dict) -> dict[str, dict]:
     return by_packet
 
 
+def plan_fixture(state, attempts, defects, *, fix_on_main):
+    # Synthetic attempt mappings mirror the exact owner identity from the seeded
+    # backlog; explicit mismatches are retained for negative cases.
+    owners = {packet: ident for ident, row in state["items"].items() for packet in row["packets"]}
+    bound = {packet: {"item_id": owners.get(packet), **record} for packet, record in attempts.items()}
+    return fixed.plan(state, bound, defects, fix_on_main=fix_on_main)
+
+
 def test_plan_names_only_covered_counted_packets(tmp_path: Path) -> None:
     seed(tmp_path, LINEAGE_PLAN)
     attempts = attempts_for(P0=attempt(STRUCT, FLAKY), P1=attempt(STRUCT), P2=attempt(STRUCT), P3=attempt(STRUCT))
     state = backlog.load_state(tmp_path)
-    planned = fixed.plan(state, attempts, fixed.parse_registry(registry_text()), fix_on_main=on_main)
+    planned = plan_fixture(state, attempts, fixed.parse_registry(registry_text()), fix_on_main=on_main)
     assert sorted((p["item_id"][len(LINEAGE):], p["packet_id"]) for p in planned) == [
         ("-r1", "P1"), ("-r2", "P2"), ("-r3", "P3")]
     assert all(p["defect_id"] == "VS-STRUCTURE-COUNT" and len(p["evidence_sha256"]) == 64 for p in planned)
@@ -163,20 +171,20 @@ def test_plan_names_only_covered_counted_packets(tmp_path: Path) -> None:
 def test_nothing_is_planned_while_the_fix_is_not_on_remote_main(tmp_path: Path) -> None:
     seed(tmp_path, LINEAGE_PLAN)
     attempts = {p: attempt(STRUCT) for p in ("P0", "P1", "P2", "P3")}
-    planned = fixed.plan(backlog.load_state(tmp_path), attempts, fixed.parse_registry(registry_text()),
+    planned = plan_fixture(backlog.load_state(tmp_path), attempts, fixed.parse_registry(registry_text()),
                          fix_on_main=lambda _d: False)
     assert planned == []
 
 
 def test_a_packet_with_no_recorded_attempt_is_never_covered(tmp_path: Path) -> None:
     seed(tmp_path, LINEAGE_PLAN)
-    assert fixed.plan(backlog.load_state(tmp_path), {}, fixed.parse_registry(registry_text()),
+    assert plan_fixture(backlog.load_state(tmp_path), {}, fixed.parse_registry(registry_text()),
                       fix_on_main=on_main) == []
 
 
 def apply(tmp_path: Path, attempts: dict[str, dict]) -> int:
     defects = fixed.parse_registry(registry_text())
-    planned = fixed.plan(backlog.load_state(tmp_path), attempts, defects, fix_on_main=on_main)
+    planned = plan_fixture(backlog.load_state(tmp_path), attempts, defects, fix_on_main=on_main)
     return fixed.apply(tmp_path, planned, now=datetime(2026, 12, 14, 3, 0, tzinfo=UTC))
 
 
@@ -250,7 +258,7 @@ def test_finished_or_in_flight_rows_are_never_touched(tmp_path: Path, outcome: s
     state = json.loads(path.read_text(encoding="utf-8"))
     state["items"][item_id()]["outcome"] = outcome
     path.write_text(json.dumps(state), encoding="utf-8")
-    planned = fixed.plan(backlog.load_state(tmp_path), attempts_for(P0=attempt(STRUCT)),
+    planned = plan_fixture(backlog.load_state(tmp_path), attempts_for(P0=attempt(STRUCT)),
                          fixed.parse_registry(registry_text()), fix_on_main=on_main)
     assert planned == []
 
@@ -258,7 +266,7 @@ def test_finished_or_in_flight_rows_are_never_touched(tmp_path: Path, outcome: s
 def test_apply_revalidates_at_write_time(tmp_path: Path) -> None:
     """A plan made before a row merged must not rewrite that row."""
     seed(tmp_path, {"": ["P0"]})
-    planned = fixed.plan(backlog.load_state(tmp_path), attempts_for(P0=attempt(STRUCT)),
+    planned = plan_fixture(backlog.load_state(tmp_path), attempts_for(P0=attempt(STRUCT)),
                          fixed.parse_registry(registry_text()), fix_on_main=on_main)
     assert planned
     backlog.record_item(tmp_path, item_id(), packet_id="P9", outcome="DISPATCHED")
@@ -282,11 +290,12 @@ def write_attempts(lane: Path, attempts: dict[str, dict]) -> None:
     """Rows in the real attempts table, written the way the lane's own database lays them out."""
     from contextlib import closing
 
+    owners = {packet: ident for ident, row in backlog.load_state(lane)["items"].items() for packet in row["packets"]}
     with closing(memory._connect(lane)) as connection, connection:
         for packet, record in attempts.items():
             connection.execute(
                 "INSERT INTO attempts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (packet, item_id(), record["repository"], "b" * 40, None, "[]", "build", None, "{}", None, None,
+                (packet, record.get("item_id", owners.get(packet)), record["repository"], "b" * 40, None, "[]", "build", None, "{}", None, None,
                  record["tests"], None, "OTHER", record["outcome"], record["recorded_at_utc"]))
 
 
@@ -352,7 +361,7 @@ def test_incomplete_or_contradictory_baseline_evidence_stays_held(bad):
 
 def test_apply_rejects_recategorized_packet(tmp_path: Path) -> None:
     seed(tmp_path, {"": ["P0"]})
-    planned = fixed.plan(backlog.load_state(tmp_path), attempts_for(P0=attempt(STRUCT)),
+    planned = plan_fixture(backlog.load_state(tmp_path), attempts_for(P0=attempt(STRUCT)),
                          fixed.parse_registry(registry_text()), fix_on_main=on_main)
     assert planned
     path = backlog.state_path(tmp_path)
@@ -412,3 +421,100 @@ def test_runtime_reconciliation_rechecks_owner_before_write(tmp_path: Path, auth
         tmp_path, release, authorized=lambda: next(checks), fix_on_main=on_main,
         max_packets=1, now=datetime(2026, 12, 14, 3, 0, tzinfo=UTC)) == 0
     assert backlog.state_path(tmp_path).read_bytes() == before
+
+
+def test_recorded_attempt_must_identify_the_exact_backlog_row(tmp_path: Path) -> None:
+    seed(tmp_path, {"": ["P0", "P1", "P2"]})
+    write_attempts(tmp_path, {"P0": attempt(STRUCT) | {"item_id": item_id("-r1")},
+                              "P1": attempt(STRUCT) | {"item_id": None},
+                              "P2": attempt(STRUCT)})
+    records = fixed.read_attempts(memory.db_path(tmp_path))
+    assert records["P0"]["item_id"] == item_id("-r1") and records["P1"]["item_id"] is None
+    planned = fixed.plan(backlog.load_state(tmp_path), records, fixed.parse_registry(registry_text()),
+                         fix_on_main=on_main)
+    assert [entry["packet_id"] for entry in planned] == ["P2"]
+    assert fixed.apply(tmp_path, planned, now=datetime(2026, 12, 14, 3, 0, tzinfo=UTC)) == 1
+    assert backlog.counted_engineering_packets(backlog.load_state(tmp_path)["items"][item_id()]) == {
+        "P0": "NATIVE_PREFLIGHT_FAILED", "P1": "NATIVE_PREFLIGHT_FAILED"}
+
+
+def test_shipped_registry_replays_historical_failure_shape_through_real_memory(tmp_path: Path, monkeypatch) -> None:
+    """Reconstructed, redacted fixture from the registered VoiceStudio #55 defect and baseline shape.
+
+    Not a copy of the owner's live database. Use the shipped registry, real
+    memory writer, original observed check identity and 37/36 baseline shape,
+    and the ordinary backlog selector. The transport verifier is a fixture.
+    """
+    from contextlib import closing
+
+    root = Path(__file__).resolve().parents[1]
+    release = tmp_path / "release"
+    registry = release / fixed.REGISTRY_PATH
+    registry.parent.mkdir(parents=True)
+    registry.write_bytes((root / fixed.REGISTRY_PATH).read_bytes())
+    defect = next(d for d in fixed.load_registry(registry) if d.id == "VS-STRUCTURE-SERVICE-COUNT-2026-12-12")
+    assert defect.fixed_pull == 55 and defect.fixed_commit == "bd1b563d620bc2308b71031ee44069643e67039f"
+    variants = ("covered", "mixed", "truncated", "after-fix", "wrong-row", "wrong-repo", "missing")
+    items = [{"id": name, "repository": REPO, "status": "approved", "assignee": backlog.AGENT_ID,
+              "level": 1, "depends_on": []} for name in variants]
+    for name in variants:
+        for n in range(3):
+            pid = f"{name}-{n}"
+            backlog.record_item(tmp_path, name, packet_id=pid, outcome="DISPATCHED")
+            backlog.record_item(tmp_path, name, packet_id=pid, outcome=PREFLIGHT_FAIL)
+            if name == "missing":
+                continue
+            recorded = "2026-12-13T12:00:00+00:00" if name == "after-fix" else "2026-12-07T11:03:57+00:00"
+            monkeypatch.setattr(memory, "_now", lambda value=recorded: value)
+            check = {"id": "backend_tests", "ok": False, "baseline": "NEW_FAILURES",
+                     "post_failures": 37, "base_failures": 36, "new_failures": [STRUCT]}
+            if name == "mixed":
+                check["new_failures"] = [STRUCT, FLAKY]
+                check["post_failures"] = 38
+            elif name == "truncated":
+                check["post_failures"] = 38
+            repo = "jweter/other" if name == "wrong-repo" else REPO
+            packet = {"packet_id": pid, "repository": repo, "base_sha": "b" * 40,
+                      "slice": {"id": "unrelated-item" if name == "wrong-row" else name}}
+            handback = {"status": "FAIL", "summary": "canonical preflight failed",
+                        "verification": [{"command": "python engineering/preflight.py", "ok": False,
+                                          "baseline": {"checks": [check]}}]}
+            memory.record_attempt(tmp_path, packet, handback, PREFLIGHT_FAIL)
+
+    def recorded_attempts():
+        with closing(memory._connect(tmp_path)) as conn:
+            return [tuple(row) for row in conn.execute("SELECT * FROM attempts ORDER BY packet_id")]
+
+    immutable_before = recorded_attempts()
+    before = backlog.load_state(tmp_path)
+    assert backlog.next_item(items, before, REPO, max_level=1) is None
+    assert {row["reason"] for row in backlog.explain_candidates(items, before, max_level=1)} == {
+        "ENGINEERING_RECOVERY_REQUIRED"}
+    checked = []
+
+    def landed_fix(candidate):
+        checked.append(candidate.fixed_commit)
+        return candidate == defect
+
+    kwargs = {"authorized": lambda: True, "fix_on_main": landed_fix, "max_packets": 8,
+              "now": datetime(2026, 12, 20, 6, 55, tzinfo=UTC)}
+    assert fixed.reconcile_registered_defects(tmp_path, release, **kwargs) == 3
+    assert checked == [defect.fixed_commit]
+    after = backlog.load_state(tmp_path)
+    assert recorded_attempts() == immutable_before
+    assert set(after["items"]["covered"]["invalidated_packets"]) == {"covered-0", "covered-1", "covered-2"}
+    for name in variants[1:]:
+        assert after["items"][name] == before["items"][name]
+    summary = backlog.summarize_exclusions(backlog.explain_candidates(items, after, max_level=1))
+    assert summary == {REPO: {"eligible": ["covered"], "excluded": {"ENGINEERING_RECOVERY_REQUIRED": 6}}}
+    chosen = backlog.next_item(items, after, REPO, max_level=1)
+    assert chosen is not None and chosen["id"] == "covered"
+    # Normal dispatch records ownership, rather than a special recovery grant.
+    backlog.record_item(tmp_path, chosen["id"], packet_id="fixture-next-packet", outcome="DISPATCHED")
+    reserved = backlog.load_state(tmp_path)
+    assert backlog.next_item(items, reserved, REPO, max_level=1) is None
+    reservations = [row["reservation"] for row in backlog.ownership(items, reserved) if row["reservation"]]
+    assert len(reservations) == 1 and reservations[0]["packet_id"] == "fixture-next-packet"
+    snapshot = backlog.state_path(tmp_path).read_bytes()
+    assert fixed.reconcile_registered_defects(tmp_path, release, **kwargs) == 0
+    assert backlog.state_path(tmp_path).read_bytes() == snapshot and recorded_attempts() == immutable_before
