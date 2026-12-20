@@ -13,6 +13,9 @@ def verified_change(
     old, new = failed.copy(), current.copy()
     if not scope or old.keys() != scope or new.keys() != scope:
         return None
+    # Shallow copies must not retain mutable buffers across verification.
+    if any(type(value) is not bytes for snapshot in (old, new) for value in snapshot.values()):
+        return None
     if failed_commit == current_commit or old == new:
         return None
     if pinned_snapshot(repo, failed_commit, old) is None:
