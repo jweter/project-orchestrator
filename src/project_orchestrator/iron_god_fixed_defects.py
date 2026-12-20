@@ -148,6 +148,10 @@ def new_failures(tests: object) -> tuple[str, ...] | None:
         baseline = entry.get("baseline") if isinstance(entry, dict) else None
         checks = baseline.get("checks") if isinstance(baseline, dict) else None
         if not isinstance(checks, list):
+            # A failed or unknown command without baseline evidence could be an
+            # unrelated failure. Do not let a known failure hide it.
+            if not isinstance(entry, dict) or entry.get("ok") is not True:
+                return None
             continue
         for check in checks:
             if not isinstance(check, dict):
@@ -228,10 +232,13 @@ def plan(state: dict[str, Any], attempts: Mapping[str, Mapping[str, Any]], defec
     return planned
 
 
-def apply(lane_root: Path, planned: list[dict[str, str]], *, now: datetime) -> int:
+def apply(lane_root: Path, planned: list[dict[str, str]], *, now: datetime,
+          authorized: Callable[[], bool] | None = None) -> int:
     """Record the releases, re-checking every row under the lock. Returns how many packets were released."""
     lock = acquire_lifecycle_lock(backlog.state_path(lane_root))
     try:
+        if authorized is not None and authorized() is not True:
+            return 0
         state = backlog.load_state(lane_root)
         applied = 0
         for entry in planned:
@@ -241,8 +248,8 @@ def apply(lane_root: Path, planned: list[dict[str, str]], *, now: datetime) -> i
             existing = row.get(backlog.INVALIDATED_PACKETS)
             if existing is not None and not isinstance(existing, dict):
                 continue  # an unknown shape is never overwritten
-            if entry["packet_id"] not in backlog.counted_engineering_packets(row):
-                continue  # already released, or no longer a counted failure
+            if backlog.counted_engineering_packets(row).get(entry["packet_id"]) != entry["category"]:
+                continue  # already released, no longer counted, or recategorized
             before = backlog.effective_attempts(row)
             row.setdefault(backlog.INVALIDATED_PACKETS, {})[entry["packet_id"]] = {
                 "defect_id": entry["defect_id"], "category": entry["category"],
@@ -254,6 +261,8 @@ def apply(lane_root: Path, planned: list[dict[str, str]], *, now: datetime) -> i
                 row["repeated_failed_source"] = backlog.repeated_failed_source(row)
             applied += 1
         if applied:
+            if authorized is not None and authorized() is not True:
+                return 0
             atomic_json(backlog.state_path(lane_root), state)
         return applied
     finally:
@@ -281,6 +290,24 @@ def gh_fix_is_on_main(defect: Defect) -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return result.returncode == 0 and result.stdout.strip() in {"ahead", "identical"}
+
+
+def reconcile_registered_defects(lane_root: Path, release_root: Path, *, authorized: Callable[[], bool],
+                                 fix_on_main: Callable[[Defect], bool], max_packets: int, now: datetime) -> int:
+    """Bounded recovery for a future active-lane caller; never grants execution.
+
+    The caller supplies the existing live owner-authority check and a landed-fix
+    verifier. No authority means no reads or writes; a second check under the
+    lifecycle lock and a final check before persistence fence the batch.
+    """
+    if type(max_packets) is not int or max_packets < 1:
+        raise ValueError("max_packets must be a positive integer")
+    if authorized() is not True:
+        return 0
+    defects = load_registry(Path(release_root) / REGISTRY_PATH)
+    attempts = read_attempts(memory.db_path(lane_root))
+    planned = plan(backlog.load_state(lane_root), attempts, defects, fix_on_main=fix_on_main)
+    return apply(lane_root, planned[:max_packets], now=now, authorized=authorized)
 
 
 def main(argv: list[str] | None = None) -> int:
