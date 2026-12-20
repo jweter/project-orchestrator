@@ -23,3 +23,40 @@ def test_reservation_conflict_is_not_retried(tmp_path: Path) -> None:
             {"a": b"before"}, {"a": b"after"}, reserve,
         )
     reserve.assert_called_once_with("old", "new", {"a": b"verified"})
+
+
+def test_sqlite_competing_reservations(tmp_path):
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from project_orchestrator.iron_god_verified_reserve import sqlite_reserver
+
+    path = tmp_path / "ledger.db"
+    db = sqlite3.connect(path, isolation_level=None)
+    db.execute("CREATE TABLE attempts (pin TEXT)")
+    barrier = Barrier(2)
+
+    def claim(conn, old, new, snapshot):
+        if conn.execute("SELECT count(*) FROM attempts").fetchone()[0]:
+            return False
+        conn.execute("INSERT INTO attempts VALUES (?)", (new,))
+        return True
+
+    def compete(_):
+        conn = sqlite3.connect(path, isolation_level=None)
+        try:
+            barrier.wait(timeout=5)
+            return sqlite_reserver(conn, claim)("old", "new", {})
+        finally:
+            conn.close()
+
+    def reject(conn, *_):
+        conn.execute("INSERT INTO attempts VALUES ('rejected')")
+        return False
+
+    assert not sqlite_reserver(db, reject)("old", "new", {})
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(compete, range(2))) == [False, True]
+    assert db.execute("SELECT * FROM attempts").fetchall() == [("new",)]
+    db.close()

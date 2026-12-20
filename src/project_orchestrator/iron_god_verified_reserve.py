@@ -19,3 +19,23 @@ def reserve_verified_change(
     return compare_and_reserve(
         failed_commit, current_commit, MappingProxyType(snapshot)
     ) is True
+
+
+def sqlite_reserver(connection, compare_and_write):
+    """Serialize a trusted ledger CAS on a dedicated idle SQLite connection.
+
+    Callback must recheck pins, ownership and budget and write on this
+    connection only, without transaction control or external side effects.
+    """
+    def reserve(old, new, snapshot):
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            if compare_and_write(connection, old, new, snapshot) is not True:
+                return False
+            connection.execute("COMMIT")
+            return True
+        finally:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+
+    return reserve
