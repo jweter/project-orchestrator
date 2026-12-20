@@ -1395,3 +1395,8 @@ admit work, and failed/unknown fetches preserve canonical reasons. Regression
 fixtures count calls, compare both capability levels with the prior report,
 and change state during repository fetch. No numbered tick or live activation;
 exact-head qualification pending.
+
+
+## P0 production recovery (2026-12-20 Central) — candidate, not qualified
+
+Owner-provided 06:55 UTC snapshot: 146 rows, zero eligible and zero occupied of 19 logical development slots; the exclusion distribution matches the December 15 evidence. See P0 in `docs/IRON_GOD_BUILD_QUEUE.md` for the ordered Q5/Q4 recovery track. PR0 hardens the existing fixed-defect path and adds an explicitly bounded, authority-fenced callable; it does not change the resident runtime or clear live packets. Direct execution of 12 regression cases using the fetched repository modules on temporary state: baseline 6/12 (two reproduced defects, four absent callable cases), candidate 12/12; compileall passed. Full pytest, Ruff, reverse-import tests, exact-head CI/preflight and review remain unverified; no roadmap tick or deploy. Next: PR1 wire the callable to the existing active product-lane idle/recovery path using current owner authority and bounded evidence. No live engine start.

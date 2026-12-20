@@ -348,3 +348,67 @@ def test_explicitly_passed_checks_do_not_hide_subsequent_known_failure(verdict):
 def test_incomplete_or_contradictory_baseline_evidence_stays_held(bad):
     known = {"baseline": "NEW_FAILURES", "ok": False, "new_failures": [STRUCT]}
     assert not covers(tests=mixed_checks(bad, known))
+
+
+def test_apply_rejects_recategorized_packet(tmp_path: Path) -> None:
+    seed(tmp_path, {"": ["P0"]})
+    planned = fixed.plan(backlog.load_state(tmp_path), attempts_for(P0=attempt(STRUCT)),
+                         fixed.parse_registry(registry_text()), fix_on_main=on_main)
+    assert planned
+    path = backlog.state_path(tmp_path)
+    state = backlog.load_state(tmp_path)
+    row = state["items"][item_id()]
+    row["engineering_failure_packets"]["P0"] = "INVALID_ADMITTED_PLAN"
+    row["outcome"] = "FAIL: BACKLOG_SLICE_INVALID: PLAN_EXAMPLES_INSUFFICIENT"
+    path.write_text(json.dumps(state), encoding="utf-8")
+    before = path.read_bytes()
+    assert backlog.counted_engineering_packets(row)["P0"] == "INVALID_ADMITTED_PLAN"
+    assert fixed.apply(tmp_path, planned, now=datetime(2026, 12, 14, 3, 0, tzinfo=UTC)) == 0
+    assert path.read_bytes() == before
+
+
+def test_missing_baseline_on_unexplained_failed_command_stays_held() -> None:
+    entries = json.loads(preflight_tests_json(STRUCT))
+    entries.append({"command": "another check", "ok": False})
+    assert not covers(tests=json.dumps(entries))
+    entries[-1]["ok"] = True
+    assert covers(tests=json.dumps(entries))
+
+
+def recovery_fixture(lane: Path) -> Path:
+    release = lane / "release"
+    registry = release / fixed.REGISTRY_PATH
+    registry.parent.mkdir(parents=True)
+    registry.write_text(registry_text(), encoding="utf-8")
+    seed(lane, {"": ["P0", "P1"]})
+    write_attempts(lane, attempts_for(P0=attempt(STRUCT), P1=attempt(STRUCT)))
+    return release
+
+
+def test_runtime_reconciliation_is_bounded_and_idempotent(tmp_path: Path) -> None:
+    release = recovery_fixture(tmp_path)
+    kwargs = {"authorized": lambda: True, "fix_on_main": on_main, "max_packets": 1,
+              "now": datetime(2026, 12, 14, 3, 0, tzinfo=UTC)}
+    assert fixed.reconcile_registered_defects(tmp_path, release, **kwargs) == 1
+    assert backlog.load_state(tmp_path)["items"][item_id()]["attempts"] == 1
+    assert fixed.reconcile_registered_defects(tmp_path, release, **kwargs) == 1
+    before = backlog.state_path(tmp_path).read_bytes()
+    assert fixed.reconcile_registered_defects(tmp_path, release, **kwargs) == 0
+    assert backlog.state_path(tmp_path).read_bytes() == before
+
+
+def test_runtime_reconciliation_without_authority_does_not_read_missing_registry(tmp_path: Path) -> None:
+    assert fixed.reconcile_registered_defects(
+        tmp_path, tmp_path / "missing", authorized=lambda: False, fix_on_main=on_main,
+        max_packets=1, now=datetime(2026, 12, 14, 3, 0, tzinfo=UTC)) == 0
+
+
+@pytest.mark.parametrize("authority", [(True, False), (True, True, False)])
+def test_runtime_reconciliation_rechecks_owner_before_write(tmp_path: Path, authority: tuple[bool, ...]) -> None:
+    release = recovery_fixture(tmp_path)
+    before = backlog.state_path(tmp_path).read_bytes()
+    checks = iter(authority)
+    assert fixed.reconcile_registered_defects(
+        tmp_path, release, authorized=lambda: next(checks), fix_on_main=on_main,
+        max_packets=1, now=datetime(2026, 12, 14, 3, 0, tzinfo=UTC)) == 0
+    assert backlog.state_path(tmp_path).read_bytes() == before

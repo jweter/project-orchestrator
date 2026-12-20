@@ -12,6 +12,23 @@ Ordered, buildable work for the ChatGPT development loop. It exists because the 
 - Update `docs/IRON_GOD_ROADMAP_PROGRESS.md` in the same PR with the head SHA and run IDs. Never tick an item without exact-head evidence.
 - Work the queue top to bottom. Skip an item only if it is owner-only or blocked, mark it so, and take the next one.
 
+## P0 production backlog recovery — Q5/Q4 continuation (2026-12-20 Central)
+
+Owner-directed priority: recover useful autonomous delivery before expanding worker concurrency. This refines existing Q5, Q4, Q1/Q9 and Q12; it introduces no new queue, dispatcher, approval, or schedule.
+
+Evidence: owner-supplied active product-lane snapshot at 2026-12-20 06:55 UTC, matching the 2026-12-15 ledger baseline: 146 backlog rows, 0 eligible, 0/19 occupied logical development slots, exclusive model coding limit 1, 200 historical requests. Exclusions: 32 ENGINEERING_RECOVERY_REQUIRED, 30 NEEDS_DIFFERENT_CAPABILITY, 25 NOT_APPROVED, 20 IMPLEMENTATION_ALREADY_ON_MAIN, 16 LEVEL_ABOVE_MEASURED_CAPABILITY, 11 ALREADY_COMPLETE, 4 ATTEMPTS_EXHAUSTED, 4 IN_FLIGHT (EXTERNAL_MERGE_REVALIDATION_REQUIRED), 3 DIRECTED_ATTEMPT_SPENT, 1 ENVIRONMENT_ATTEMPTS_EXHAUSTED. This is a dated snapshot, not a current live read. The earlier 37 idle passes and reboot gap are separate continuity evidence. Do not claim that the engine is delivering based on health, requests, or idle iterations.
+
+- [ ] PR0 — Harden the existing fixed-defect registry reconciler: verify exact current failure category under the lifecycle lock, reject unexplained failed commands, and expose a bounded owner-fenced callable. Preserve immutable packet history. Demonstrate stale-category, mixed evidence, owner-revocation, batch limit, idempotence and positive release; require exact-head CI/preflight and review. Initial candidate in development.
+- [ ] PR1 — Wire that callable into the canonical active product-lane idle/recovery path, using release-pinned registry, existing live owner control and proof of fix on current remote main. Recompute eligibility after a successful bounded batch; report denied, unchanged, evidence missing, and recovered. No live launch or new gate.
+- [ ] PR2 — Use a redacted real-state fixture to prove known VoiceStudio #55 pre-fix evidence permits only covered packets to stop counting; report remaining blockers by category and show one independently validated eligible slice and exclusive reservation; do not reset attempts or infer coverage for unregistered failures.
+- [ ] PR3 — Q4/Q5 measured-capability decomposition and directed-attempt recovery: qualify genuinely changed scoped children against current main with parent traceability, rejection reasons, bounded retries and deduplication.
+- [ ] PR4 — Resolve main-presence and external-merge revalidation using exact-head native proof and matching reservation identity; distinguish missing owner approval from already standing scope. Never manufacture approval.
+- [ ] PR5 — Refill eligible product roadmap work from current main and approved priorities across all six product repositories; ensure no stale completion, duplicate scope or circular dependency.
+- [ ] PR6 — Q1/Q9/Q12 delivery proof: one full native accepted PR/merge and next slice, then three consecutive deliveries; exact-head review/CI/native gates, owner-held install and activation. No paid model work.
+- [ ] PR7 — Continuity and verified overnight canary: resume from checkpoint after restart; explain every idle interval; report eligible work, occupied slots, independently accepted changes and merged PRs, not just requests. Scale 19+1 logical slots using measured resource admission only after real useful throughput. Owner-only live/reboot demonstrations remain owner-gated.
+
+Every slice requires focused tests and exact-head gates before merge/ledger tick. Never edit owner control, change schedules or bypass budgets. GitHub source changes and installed runtime proof remain distinct.
+
 ## Q0. Reconcile the ledger (no new code)
 
 Twelve rows are still `[ ]` although their PRs merged today: IG-001 #1038, IG-004 #1047, IG-006 #1042, IG-040 #1047, IG-045 #1035, IG-060 #1010, IG-061 #1011, IG-064 #1015, IG-065 #1016, IG-066 #1018, IG-073 #1023, IG-076 #1026. IG-002 overlaps IG-066 and needs its own roadmap contract shown.
