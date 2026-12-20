@@ -198,3 +198,11 @@ def test_a_binding_crash_cannot_stop_the_product_lane(tmp_path: Path, lane_calls
     (kwargs,) = lane_calls
     assert "publication_state" not in kwargs
     assert _status(tmp_path)["reason"] == "BINDING_ERROR:RuntimeError"
+
+
+def test_generation_drain_harvests_without_dispatching_new_product_work(tmp_path: Path, lane_calls) -> None:
+    supervisor_runtime.commissioning_products(
+        tmp_path, tmp_path, [], supervisor={}, release_sha="a" * 40, draining=True)
+    (kwargs,) = lane_calls
+    assert kwargs["allow_dispatch"] is False
+    assert kwargs["draining"] is True
