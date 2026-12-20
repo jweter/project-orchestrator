@@ -23,3 +23,8 @@ def test_requires_two_verified_snapshots(tmp_path: Path) -> None:
     assert verified_change(*args, old, {"input": b"fake"}) is None
     assert verified_change(*args, old, old) is None
     assert verified_change(*args, old, {}) is None
+    from typing import cast
+
+    mutable = cast(bytes, bytearray(b"new"))
+    assert verified_change(*args, old, {"input": mutable}) is None
+    assert verified_change(*args, {"input": cast(bytes, bytearray(b"old"))}, new) is None
