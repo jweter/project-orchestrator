@@ -18,6 +18,9 @@ def test_pin_ignores_worktree_and_pathspec_magic(tmp_path: Path) -> None:
     pin = git("rev-parse", "HEAD")
     path.write_bytes(b"new")
     original = {path.name: b"old"}
+    nested = tmp_path / "uninitialized"
+    nested.mkdir()
+    assert pinned_snapshot(nested, pin, original) is None
     assert pinned_snapshot(tmp_path, pin, original) == original
     assert pinned_snapshot(tmp_path, pin, {path.name: b"new"}) is None
     assert pinned_snapshot(tmp_path, "HEAD", original) is None
