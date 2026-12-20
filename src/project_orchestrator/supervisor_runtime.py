@@ -1184,7 +1184,8 @@ def commissioning_products(
             # when (and only when) it exists and is admitted; otherwise {}.
             product = advance_product_lane(
                 state_root, repo_root, supervisor=supervisor, release_sha=release_sha or "",
-                allow_dispatch=(canon or {}).get("status") == "IDLE_NO_READY_SLICE",
+                allow_dispatch=not draining and (canon or {}).get("status") == "IDLE_NO_READY_SLICE",
+                draining=draining,
                 **bind_for_lane(state_root))
             status = (product or {}).get("status")
             if (status in {"ACCEPTED_LOCAL", "REPAIR_ACCEPTED"}
