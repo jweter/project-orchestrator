@@ -28,6 +28,9 @@ def pinned_snapshot(
                 [*git, *args], cwd=repo, env=env, timeout=10, stderr=subprocess.PIPE
             )
 
+        # Git otherwise walks up to an unrelated enclosing checkout.
+        if read("rev-parse", "--show-prefix") not in (b"\n", b"\r\n"):
+            return None
         if read("rev-parse", "--verify", commit + "^{commit}").strip() != commit.encode():
             return None
         rows = read("ls-tree", "--full-tree", "-z", commit, "--", *scoped)
