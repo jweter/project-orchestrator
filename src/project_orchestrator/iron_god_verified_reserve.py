@@ -1,0 +1,21 @@
+"""Gate a caller-owned atomic reservation; never dispatch work here."""
+
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from types import MappingProxyType
+
+from .iron_god_pinned_change import verified_change
+
+
+def reserve_verified_change(
+    repo: Path, scope: frozenset[str], failed_commit: str, current_commit: str,
+    failed: dict[str, bytes], current: dict[str, bytes],
+    compare_and_reserve: Callable[[str, str, Mapping[str, bytes]], bool],
+) -> bool:
+    """The transaction must recheck both pins, ownership and remaining budget."""
+    snapshot = verified_change(repo, scope, failed_commit, current_commit, failed, current)
+    if snapshot is None:
+        return False
+    return compare_and_reserve(
+        failed_commit, current_commit, MappingProxyType(snapshot)
+    ) is True
