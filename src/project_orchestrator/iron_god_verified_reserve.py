@@ -1,5 +1,6 @@
 """Gate a caller-owned atomic reservation; never dispatch work here."""
 
+import sqlite3
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -28,7 +29,14 @@ def sqlite_reserver(connection, compare_and_write):
     connection only, without transaction control or external side effects.
     """
     def reserve(old, new, snapshot):
-        connection.execute("BEGIN IMMEDIATE")
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            # A competing writer exhausted the configured busy timeout.
+            # No transaction acquired: never roll back caller-owned work.
+            if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY:
+                return False
+            raise
         try:
             if compare_and_write(connection, old, new, snapshot) is not True:
                 return False

@@ -60,3 +60,26 @@ def test_sqlite_competing_reservations(tmp_path):
         assert sorted(pool.map(compete, range(2))) == [False, True]
     assert db.execute("SELECT * FROM attempts").fetchall() == [("new",)]
     db.close()
+
+
+def test_busy_writer_denies_without_callback_then_recovers(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from project_orchestrator.iron_god_verified_reserve import sqlite_reserver
+
+    path = tmp_path / "busy.db"
+    calls = []
+
+    def claim(*args):
+        calls.append(True)
+        return True
+
+    with closing(sqlite3.connect(path)) as writer, closing(sqlite3.connect(path, timeout=0)) as db:
+        reserve = sqlite_reserver(db, claim)
+        writer.execute("BEGIN IMMEDIATE")
+        assert reserve("old", "new", {}) is False
+        assert not calls and not db.in_transaction and writer.in_transaction
+        writer.rollback()
+        assert reserve("old", "new", {}) is True
+        assert calls == [True]
