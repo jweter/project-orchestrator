@@ -50,6 +50,7 @@ if TYPE_CHECKING:
 
 from . import iron_god_main_presence as main_presence
 from . import iron_god_backlog as backlog
+from . import iron_god_fixed_defects as fixed_defects
 from . import iron_god_recovery_launch as recovery_launch
 from . import iron_god_external_acceptance as external_acceptance
 from . import iron_god_capable_builder as capable_builder
@@ -2162,6 +2163,40 @@ def reconcile_verification_slots(lane: ProductLane, release_repo: Path, pool: Ru
     return results, pending
 
 
+def idle_fixed_defect_recovery(
+    lane: ProductLane, release_repo: Path, state: dict[str, Any], *,
+    owner_decision: Any, authority_check: Callable[[], Any],
+) -> dict[str, Any]:
+    """Release only proven obsolete failure packets during a fully idle, authorized turn."""
+    if not any(category in fixed_defects.CATEGORIES
+               for row in state["items"].values() if isinstance(row, dict)
+               for category in backlog.counted_engineering_packets(row).values()):
+        return {"status": "NO_COUNTED_FIXED_DEFECT_CATEGORY", "applied": 0}
+    if local_model_work_in_progress(lane):
+        return {"status": "DEFERRED_LOCAL_WORK_ACTIVE", "applied": 0}
+    proof = {"generation": getattr(owner_decision, "generation", None),
+             "supervisor_instance_id": getattr(owner_decision, "supervisor_instance_id", None)}
+    lost_authority = False
+
+    def authorized() -> bool:
+        nonlocal lost_authority
+        if not lost_authority:
+            lost_authority = not slots.same_authority(authority_check(), proof)
+        return not lost_authority
+
+    try:
+        if not authorized():
+            return {"status": "OWNER_AUTHORITY_UNVERIFIED", "applied": 0}
+        applied = fixed_defects.reconcile_registered_defects(
+            lane.root, release_repo, authorized=authorized, fix_on_main=fixed_defects.gh_fix_is_on_main,
+            max_packets=8, now=datetime.now(UTC))
+    except (OSError, ValueError, RuntimeError) as exc:
+        return {"status": "EVIDENCE_UNAVAILABLE", "applied": 0, "detail": str(exc)[:160]}
+    if lost_authority:
+        return {"status": "OWNER_AUTHORITY_UNVERIFIED", "applied": 0}
+    return {"status": "APPLIED" if applied else "NO_VERIFIED_MATCH", "applied": applied}
+
+
 def advance_product_lane(
     state_root: Path,
     release_repo: Path,
@@ -2696,6 +2731,17 @@ def advance_product_lane(
             })
         idle = "IDLE_NO_APPROVED_BACKLOG_ITEM" if config.get("planning") == "backlog" and not items else (
             "IDLE_ALL_REPOSITORIES_AWAITING_CI")
+        recovery_report = {}
+        if idle == "IDLE_NO_APPROVED_BACKLOG_ITEM":
+            fixed_recovery = idle_fixed_defect_recovery(
+                lane, release_repo, state, owner_decision=owner_decision, authority_check=authority_check)
+            recovery_report = {"fixed_defect_recovery": fixed_recovery}
+            if fixed_recovery["applied"]:
+                # Recompute from the locked write, not the stale pre-recovery state.
+                # Let the next normal turn re-check all ownership and admission
+                # boundaries before reserving or launching any recovered work.
+                state = backlog.load_state(lane.root)
+                idle = "FIXED_DEFECT_RECOVERY_APPLIED"
         explained = []
         if config.get("planning") == "backlog":
             # Presence only relabels an already excluded slice. Fetching its
@@ -2703,7 +2749,8 @@ def advance_product_lane(
             # idle report and keep the canonical backlog untouched.
             explained = explain_idle_backlog(lane, approved, state, sync,
                                             max_level=level, select_level=select_level)
-        return _report(lane, {"status": idle, "publications": published, **idle_diagnostics(lane, explained, rejected)})
+        return _report(lane, {"status": idle, "publications": published, **recovery_report,
+                              **idle_diagnostics(lane, explained, rejected)})
     recovery_context = None
     if mve is None and config.get("planning") == "backlog" and repo in items:
         previous = items[repo]
