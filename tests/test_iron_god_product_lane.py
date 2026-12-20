@@ -2955,6 +2955,81 @@ def test_a_diagnostics_failure_never_stops_the_rotation(env, monkeypatch):
     assert result["status"] == "IDLE_NO_APPROVED_BACKLOG_ITEM" and "RuntimeError" in result["diagnostics_error"]
 
 
+
+
+def fixed_defect_idle_fixture(env):
+    """A genuinely exhausted approved slice and immutable evidence of a landed fix."""
+    from project_orchestrator import iron_god_fixed_defects as fixed
+
+    backlog_env(env, [backlog_item("FIXED-1", REPOS[1])])
+    env.policy["portfolio_rotation"].update(roadmap_refill=False, dev_mode=None,
+                                            development_slots=1, parallel_coding=False)
+    lane = pl.ProductLane(env.state)
+    failure = "FAIL: canonical preflight failed"
+    node = "tests/test_structure_doc.py::test_service_count_matches_the_tree"
+    registry = env.release / fixed.REGISTRY_PATH
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text(json.dumps({"schema_version": 1, "defects": [{
+        "id": "TEST-DEFECT", "repository": REPOS[1], "failure_category": "NATIVE_PREFLIGHT_FAILED",
+        "allowed_new_failures": [node], "fixed_by": {"repository": REPOS[1], "pull": 55, "commit": "b" * 40},
+        "recorded_before_utc": "2026-12-12T02:04:04+00:00", "owner_authorization": "fixture owner decision"
+    }]}), encoding="utf-8")
+    from contextlib import closing
+
+    with closing(devmem._connect(lane.root)) as connection, connection:
+        for packet in ("P0", "P1", "P2"):
+            backlog_mod.record_item(lane.root, "FIXED-1", packet_id=packet, outcome="DISPATCHED")
+            backlog_mod.record_item(lane.root, "FIXED-1", packet_id=packet, outcome=failure)
+            tests = json.dumps([{"ok": False, "baseline": {"checks": [{
+                "baseline": "NEW_FAILURES", "ok": False, "new_failures": [node]}]}}])
+            connection.execute("INSERT INTO attempts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                               (packet, "FIXED-1", REPOS[1], "a" * 40, None, "[]", "build", None, "{}", None, None,
+                                tests, None, "OTHER", failure, "2026-12-07T12:00:00+00:00"))
+    assert backlog_mod.next_item(backlog_mod.load_backlog(env.release)[0], backlog_mod.load_state(lane.root),
+                                 REPOS[1], max_level=1) is None
+    return lane
+
+
+def test_idle_turn_reconciles_fixed_defect_then_normal_turn_dispatches(env, monkeypatch):
+    lane = fixed_defect_idle_fixture(env)
+    monkeypatch.setattr(pl.fixed_defects, "gh_fix_is_on_main", lambda _d: True)
+    owner = SimpleNamespace(permitted=True, reasons=(), generation=7, supervisor_instance_id="fixture")
+    runner = Runner(plan=never_plans)
+    recovered = step(env, runner, decision=owner)
+    assert recovered["status"] == "FIXED_DEFECT_RECOVERY_APPLIED"
+    assert recovered["fixed_defect_recovery"] == {"status": "APPLIED", "applied": 3}
+    assert "FIXED-1" in recovered["exclusions"][REPOS[1]]["eligible"]
+    assert runner.spawned == 0 and not lane.active_path.exists()
+    row = backlog_mod.load_state(lane.root)["items"]["FIXED-1"]
+    assert row["packets"] == ["P0", "P1", "P2"] and len(row["invalidated_packets"]) == 3
+    assert step(env, runner, decision=owner)["status"] == "DISPATCHED"
+    assert runner.spawned == 1
+
+
+def test_idle_reconciler_does_not_release_without_landed_fix(env, monkeypatch):
+    lane = fixed_defect_idle_fixture(env)
+    monkeypatch.setattr(pl.fixed_defects, "gh_fix_is_on_main", lambda _d: False)
+    owner = SimpleNamespace(permitted=True, reasons=(), generation=7, supervisor_instance_id="fixture")
+    before = backlog_mod.state_path(lane.root).read_bytes()
+    result = step(env, Runner(plan=never_plans), decision=owner)
+    assert result["status"] == "IDLE_NO_APPROVED_BACKLOG_ITEM"
+    assert result["fixed_defect_recovery"] == {"status": "NO_VERIFIED_MATCH", "applied": 0}
+    assert backlog_mod.state_path(lane.root).read_bytes() == before
+
+
+def test_idle_reconciler_does_not_run_during_owner_control_or_drain(env, monkeypatch):
+    lane = fixed_defect_idle_fixture(env)
+    calls = []
+    monkeypatch.setattr(pl.fixed_defects, "gh_fix_is_on_main", lambda d: calls.append(d) or True)
+    before = backlog_mod.state_path(lane.root).read_bytes()
+    owner = SimpleNamespace(permitted=True, reasons=(), generation=7, supervisor_instance_id="fixture")
+    runner = Runner(plan=never_plans)
+    assert step(env, runner, decision=DENY)["status"] == "WAITING_FOR_OWNER_AUTHORITY"
+    assert step(env, runner, decision=owner, draining=True)["status"] == "WAITING_FOR_PRODUCT_SLOT"
+    assert step(env, runner, decision=owner, allow=False)["status"] == "WAITING_FOR_COMMISSIONING_LANE"
+    assert not calls and runner.spawned == 0 and backlog_mod.state_path(lane.root).read_bytes() == before
+
+
 # --- capability-aware model routing in the lane -------------------------------------------------------------------------
 class RoutedRunner(Runner):
     """A runner whose spawn accepts the model routing chose, like the real spawn_product_worker."""
