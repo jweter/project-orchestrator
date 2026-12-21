@@ -157,17 +157,20 @@ def scoped_retry_eligible(
             if type(key) is not str or not key.strip() or type(value) is not bytes:
                 return False
 
-    def digest(inputs: dict[str, bytes]) -> bytes:
-        result = hashlib.sha256()
-        for name, content in sorted(inputs.items()):
-            result.update(hashlib.sha256(name.encode("utf-8", "surrogatepass")).digest())
-            result.update(hashlib.sha256(content).digest())
-        return result.digest()
-
     return changed_context_eligible(
         prior_attempts,
         failed_at=failed_at,
         now=now,
-        failed_digest=digest(snapshots[0]),
-        current_digest=digest(snapshots[1]),
+        failed_digest=snapshot_digest(snapshots[0]),
+        current_digest=snapshot_digest(snapshots[1]),
     )
+
+
+def snapshot_digest(inputs: dict[str, bytes]) -> bytes:
+    import hashlib
+
+    result = hashlib.sha256()
+    for name, content in sorted(inputs.items()):
+        result.update(hashlib.sha256(name.encode("utf-8", "surrogatepass")).digest())
+        result.update(hashlib.sha256(content).digest())
+    return result.digest()

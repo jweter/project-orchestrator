@@ -2,7 +2,7 @@
 
 import sqlite3
 
-from .iron_god_retry_policy import scoped_retry_eligible
+from .iron_god_retry_policy import scoped_retry_eligible, snapshot_digest
 
 
 def reserve_retry(
@@ -22,13 +22,15 @@ def reserve_retry(
     """
     if type(scope) is not str or not scope.strip():
         raise ValueError("missing retry scope")
+    failed = failed.copy()
     if not scoped_retry_eligible(
         expected_attempts, failed_at=failed_at, now=now, failed=failed, current=current
     ):
         return False
     result = db.execute(
         "UPDATE retry_history SET attempts = attempts + 1, reserved = 1 "
-        "WHERE scope = ? AND attempts = ? AND failed_at = ? AND reserved = 0",
-        (scope, expected_attempts, failed_at),
+        "WHERE scope = ? AND attempts = ? AND failed_at = ? AND reserved = 0 "
+        "AND failed_digest = ?",
+        (scope, expected_attempts, failed_at, snapshot_digest(failed)),
     )
     return result.rowcount == 1
