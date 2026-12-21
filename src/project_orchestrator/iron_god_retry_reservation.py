@@ -1,0 +1,34 @@
+"""Offline retry accounting only. A reservation never authorizes execution."""
+
+import sqlite3
+
+from .iron_god_retry_policy import scoped_retry_eligible
+
+
+def reserve_retry(
+    db: sqlite3.Connection,
+    scope: str,
+    *,
+    expected_attempts: int,
+    failed_at: float,
+    now: float,
+    failed: dict[str, bytes],
+    current: dict[str, bytes],
+) -> bool:
+    """Reserve once per failure generation using caller-verified snapshots.
+
+    Caller owns schema and transaction. Only publish a win after commit.
+    Never bootstrap missing history or reset the counter on context change.
+    """
+    if type(scope) is not str or not scope.strip():
+        raise ValueError("missing retry scope")
+    if not scoped_retry_eligible(
+        expected_attempts, failed_at=failed_at, now=now, failed=failed, current=current
+    ):
+        return False
+    result = db.execute(
+        "UPDATE retry_history SET attempts = attempts + 1, reserved = 1 "
+        "WHERE scope = ? AND attempts = ? AND failed_at = ? AND reserved = 0",
+        (scope, expected_attempts, failed_at),
+    )
+    return result.rowcount == 1
