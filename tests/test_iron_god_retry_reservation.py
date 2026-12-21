@@ -1,0 +1,84 @@
+"""Independent SQLite writers compete for the same verified failure."""
+
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+from threading import Barrier
+
+from project_orchestrator.iron_god_retry_policy import snapshot_digest
+from project_orchestrator.iron_god_retry_reservation import reserve_retry
+
+
+def test_competing_writers(tmp_path: Path) -> None:
+    path = tmp_path / "history.sqlite"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "CREATE TABLE retry_history(scope TEXT PRIMARY KEY, attempts INTEGER, "
+            "failed_at REAL, reserved INTEGER, failed_digest BLOB)"
+        )
+        db.execute(
+            "INSERT INTO retry_history VALUES ('job', 1, 10, 0, ?)",
+            (snapshot_digest({"a": b"before"}),),
+        )
+    gate = Barrier(8)
+
+    def attempt(index: int) -> bool:
+        with closing(sqlite3.connect(path)) as db, db:
+            gate.wait(timeout=10)
+            return reserve_retry(
+                db,
+                "job",
+                expected_attempts=1,
+                failed_at=10,
+                now=10000,
+                failed={"a": b"before"},
+                current={"a": str(index).encode()},
+            )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert sum(pool.map(attempt, range(8))) == 1
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute(
+            "SELECT attempts, reserved FROM retry_history"
+        ).fetchall() == [(2, 1)]
+        assert not reserve_retry(
+            db,
+            "job",
+            expected_attempts=2,
+            failed_at=10,
+            now=10000,
+            failed={"a": b"before"},
+            current={"a": b"another"},
+        )
+
+
+def test_stale_evidence_and_rollback() -> None:
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute(
+            "CREATE TABLE retry_history(scope TEXT PRIMARY KEY, attempts INTEGER, "
+            "failed_at REAL, reserved INTEGER, failed_digest BLOB)"
+        )
+        db.execute(
+            "INSERT INTO retry_history VALUES ('job', 1, 10, 0, ?)",
+            (snapshot_digest({"a": b"original"}),),
+        )
+        db.commit()
+
+        def claim(content: bytes) -> bool:
+            return reserve_retry(
+                db,
+                "job",
+                expected_attempts=1,
+                failed_at=10,
+                now=10000,
+                failed={"a": content},
+                current={"a": b"new"},
+            )
+
+        assert not claim(b"stale")
+        assert claim(b"original")
+        db.rollback()
+        assert claim(b"original")
+        db.commit()
+        assert db.execute("SELECT attempts, reserved FROM retry_history").fetchone() == (2, 1)
