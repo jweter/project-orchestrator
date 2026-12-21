@@ -9,6 +9,8 @@ def verified_snapshot(
     """Return a detached complete snapshot or fail closed. Caller owns provenance."""
     expected = manifest.copy()
     snapshot = inputs.copy()
+    if any(type(key) is not str for key in snapshot):
+        return None
     if not expected or expected.keys() != snapshot.keys():
         return None
     # A single pinned Git tree has one storage object format.
