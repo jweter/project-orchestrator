@@ -38,3 +38,11 @@ def test_tree_snapshot() -> None:
     assert snapshot_from_tree(row, {"d/a b": b"changed"}) is None
     for bad in (row[:-1], row + row, row.replace(b"100644", b"120000"), b"\0"):
         assert snapshot_from_tree(bad, inputs) is None
+
+
+def test_snapshot_rejects_untrusted_equal_key() -> None:
+    class Alias(str):
+        pass
+
+    oid = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+    assert verified_snapshot({"a": oid}, {Alias("a"): b""}) is None
