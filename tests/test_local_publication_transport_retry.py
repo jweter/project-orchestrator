@@ -149,3 +149,32 @@ def test_unrelated_journal_tail_cannot_bypass_backoff(queue):
     with pytest.raises(local.LocalStateError, match="PUBLICATION_RETRY_EVIDENCE_INVALID"):
         push(store, "first", "DEFERRED")
     assert store.snapshot() == before
+
+
+def test_due_retry_has_one_winner_across_independent_stores(queue):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    store, now = queue
+    accept(store, "first")
+    push(store, "first")
+    fail(store, "first")
+    now[0] += timedelta(days=1)
+    peer = local.LocalFirstState(store.path)
+    gate = Barrier(2, timeout=10)
+    before = store.snapshot()["journal"]
+
+    def reserve(client):
+        gate.wait()
+        try:
+            push(client, "first", "DEFERRED")
+        except local.LocalStateError as exc:
+            return str(exc)
+        return "won"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(reserve, (store, peer)))
+    assert sorted(results) == ["PUBLICATION_STATE_CHANGED", "won"]
+    journal = peer.snapshot()["journal"]
+    assert journal[:-1] == before
+    assert journal[-1]["event_type"] == "PUBLICATION_PUSHING"
