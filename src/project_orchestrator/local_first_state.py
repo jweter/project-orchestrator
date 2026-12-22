@@ -490,6 +490,8 @@ class LocalFirstState:
         if last is None:
             raise LocalStateError("PUBLICATION_RETRY_EVIDENCE_MISSING")
         if last["event_type"] != "PUBLICATION_TRANSPORT_FAILED":
+            if last["event_type"] != "PUBLICATION_DEFERRED" or last["occurred_at"] != changed_at:
+                raise LocalStateError("PUBLICATION_RETRY_EVIDENCE_INVALID")
             return  # Nontransport deferrals retain their existing policy.
         failures = db.execute(
             "SELECT COUNT(*) FROM journal WHERE milestone_id=? "
