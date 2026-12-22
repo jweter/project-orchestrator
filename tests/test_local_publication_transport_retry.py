@@ -132,3 +132,20 @@ def test_inconsistent_failure_timestamp_refuses_retry(queue):
     with pytest.raises(local.LocalStateError, match="RETRY_EVIDENCE_INVALID"):
         push(store, "first", "DEFERRED")
     assert store.snapshot() == before
+
+
+def test_unrelated_journal_tail_cannot_bypass_backoff(queue):
+    store, _ = queue
+    accept(store, "first")
+    push(store, "first")
+    fail(store, "first")
+    with sqlite3.connect(store.path) as db:
+        db.execute(
+            "INSERT INTO journal(milestone_id,event_type,detail,occurred_at) "
+            "SELECT milestone_id,'UNRELATED',detail,occurred_at FROM journal "
+            "WHERE event_type='PUBLICATION_TRANSPORT_FAILED'"
+        )
+    before = store.snapshot()
+    with pytest.raises(local.LocalStateError, match="PUBLICATION_RETRY_EVIDENCE_INVALID"):
+        push(store, "first", "DEFERRED")
+    assert store.snapshot() == before
