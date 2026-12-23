@@ -111,3 +111,28 @@ def test_stale_evidence_and_rollback() -> None:
         assert not claim(b"original")
         db.commit()
         assert db.execute("SELECT attempts, reserved FROM retry_history").fetchone() == (2, 1)
+
+
+def test_duplicate_scope_leaves_history_untouched() -> None:
+    with closing(sqlite3.connect(":memory:")) as db, db:
+        db.execute(
+            "CREATE TABLE retry_history(scope TEXT, attempts INTEGER, "
+            "failed_at REAL, reserved INTEGER, failed_digest BLOB)"
+        )
+        failed = {"a": b"before"}
+        db.executemany(
+            "INSERT INTO retry_history VALUES ('job', ?, 10, 0, ?)",
+            [(n, snapshot_digest(failed)) for n in (1, 2)],
+        )
+        assert not reserve_retry(
+            db,
+            "job",
+            expected_attempts=1,
+            failed_at=10,
+            now=10000,
+            failed=failed,
+            current={"a": b"after"},
+        )
+        assert db.execute(
+            "SELECT attempts, reserved FROM retry_history ORDER BY attempts"
+        ).fetchall() == [(1, 0), (2, 0)]
