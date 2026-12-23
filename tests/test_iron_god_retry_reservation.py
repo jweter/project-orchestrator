@@ -1,6 +1,7 @@
 """Independent SQLite writers compete for the same verified failure."""
 
 import sqlite3
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -76,9 +77,37 @@ def test_stale_evidence_and_rollback() -> None:
                 current={"a": b"new"},
             )
 
+        if sys.version_info >= (3, 12):
+            db.autocommit = True
+            assert not claim(b"original")
+            assert not db.in_transaction
+            db.execute("BEGIN")
+            assert claim(b"original")
+            # Connection.rollback() is a no-op in native autocommit mode.
+            db.execute("ROLLBACK")
+            db.autocommit = False
+            assert claim(b"original")
+            db.rollback()
+            assert db.execute("SELECT attempts, reserved FROM retry_history").fetchone() == (
+                1,
+                0,
+            )
+            db.autocommit = True
+            db.autocommit = sqlite3.LEGACY_TRANSACTION_CONTROL
+
+        db.isolation_level = None
+        assert not claim(b"original")
+        assert not db.in_transaction
+        db.execute("BEGIN")
         assert not claim(b"stale")
         assert claim(b"original")
         db.rollback()
+        db.isolation_level = ""
         assert claim(b"original")
+        assert not claim(b"original")
+        db.rollback()
+        db.execute("PRAGMA count_changes = ON")
+        assert claim(b"original")
+        assert not claim(b"original")
         db.commit()
         assert db.execute("SELECT attempts, reserved FROM retry_history").fetchone() == (2, 1)

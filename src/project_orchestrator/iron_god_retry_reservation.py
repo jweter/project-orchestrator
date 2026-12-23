@@ -22,6 +22,12 @@ def reserve_retry(
     """
     if type(scope) is not str or not scope.strip():
         raise ValueError("missing retry scope")
+    # A bare autocommit UPDATE cannot be rolled back by the caller.
+    mode = getattr(db, "autocommit", -1)
+    if not db.in_transaction and (
+        mode is True or (mode == -1 and db.isolation_level is None)
+    ):
+        return False
     failed = failed.copy()
     if not scoped_retry_eligible(
         expected_attempts, failed_at=failed_at, now=now, failed=failed, current=current
@@ -33,4 +39,7 @@ def reserve_retry(
         "AND failed_digest = ?",
         (scope, expected_attempts, failed_at, snapshot_digest(failed)),
     )
+    # count_changes emits a row; SQLite finalizes rowcount only at DONE.
+    if result.description is not None:
+        result.fetchall()
     return result.rowcount == 1
