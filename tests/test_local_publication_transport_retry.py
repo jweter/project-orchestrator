@@ -178,3 +178,28 @@ def test_due_retry_has_one_winner_across_independent_stores(queue):
     journal = peer.snapshot()["journal"]
     assert journal[:-1] == before
     assert journal[-1]["event_type"] == "PUBLICATION_PUSHING"
+
+
+def test_retry_reservation_recovers_after_journal_abort(queue):
+    store, now = queue
+    accept(store, "first")
+    push(store, "first")
+    fail(store, "first")
+    now[0] += timedelta(days=1)
+    before = store.snapshot()
+    with sqlite3.connect(store.path) as db:
+        db.execute(
+            "CREATE TRIGGER reject_retry BEFORE INSERT ON journal "
+            "WHEN NEW.event_type='PUBLICATION_PUSHING' "
+            "BEGIN SELECT RAISE(ABORT, 'retry fault'); END"
+        )
+    with pytest.raises(sqlite3.DatabaseError, match="retry fault"):
+        push(store, "first", "DEFERRED")
+    reopened = local.LocalFirstState(store.path)
+    assert reopened.snapshot() == before
+    with sqlite3.connect(store.path) as db:
+        db.execute("DROP TRIGGER reject_retry")
+    push(reopened, "first", "DEFERRED")
+    journal = store.snapshot()["journal"]
+    assert journal[:-1] == before["journal"]
+    assert journal[-1]["event_type"] == "PUBLICATION_PUSHING"
