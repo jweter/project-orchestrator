@@ -104,5 +104,10 @@ def test_stale_evidence_and_rollback() -> None:
         db.rollback()
         db.isolation_level = ""
         assert claim(b"original")
+        assert not claim(b"original")
+        db.rollback()
+        db.execute("PRAGMA count_changes = ON")
+        assert claim(b"original")
+        assert not claim(b"original")
         db.commit()
         assert db.execute("SELECT attempts, reserved FROM retry_history").fetchone() == (2, 1)

@@ -39,4 +39,7 @@ def reserve_retry(
         "AND failed_digest = ?",
         (scope, expected_attempts, failed_at, snapshot_digest(failed)),
     )
+    # count_changes emits a row; SQLite finalizes rowcount only at DONE.
+    if result.description is not None:
+        result.fetchall()
     return result.rowcount == 1
