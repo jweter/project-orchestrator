@@ -76,9 +76,14 @@ def test_stale_evidence_and_rollback() -> None:
                 current={"a": b"new"},
             )
 
+        db.isolation_level = None
+        assert not claim(b"original")
+        assert not db.in_transaction
+        db.execute("BEGIN")
         assert not claim(b"stale")
         assert claim(b"original")
         db.rollback()
+        db.isolation_level = ""
         assert claim(b"original")
         db.commit()
         assert db.execute("SELECT attempts, reserved FROM retry_history").fetchone() == (2, 1)
