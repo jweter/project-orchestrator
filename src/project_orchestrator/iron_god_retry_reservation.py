@@ -35,9 +35,11 @@ def reserve_retry(
         return False
     result = db.execute(
         "UPDATE retry_history SET attempts = attempts + 1, reserved = 1 "
-        "WHERE scope COLLATE BINARY = ? AND attempts = ? AND failed_at = ? AND reserved = 0 "
+        "WHERE typeof(scope) = 'text' AND scope COLLATE BINARY = ? "
+        "AND attempts = ? AND failed_at = ? AND reserved = 0 "
         "AND failed_digest = ? "
-        "AND (SELECT COUNT(*) FROM retry_history WHERE scope COLLATE BINARY = ?) = 1",
+        "AND (SELECT COUNT(*) FROM retry_history "
+        "WHERE typeof(scope) = 'text' AND scope COLLATE BINARY = ?) = 1",
         (scope, expected_attempts, failed_at, snapshot_digest(failed), scope),
     )
     # count_changes emits a row; SQLite finalizes rowcount only at DONE.
