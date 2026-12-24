@@ -29,7 +29,7 @@ def triage_quarantines(
     preserved_work = 0
     for record in quarantines.values():
         if not isinstance(record, dict):
-            continue
+            record = {"result_status": "MALFORMED_RECORD"}
         reason = record.get("result_status")
         recovery = record.get("recovery_result")
         by_reason[str(reason or "UNKNOWN_REASON")] += 1
