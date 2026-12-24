@@ -161,3 +161,30 @@ def test_case_alias_leaves_history_untouched() -> None:
         assert db.execute(
             "SELECT attempts, reserved FROM retry_history ORDER BY attempts"
         ).fetchall() == [(1, 0)]
+
+
+def test_distinct_case_scopes_can_reserve_independently() -> None:
+    with closing(sqlite3.connect(":memory:")) as db, db:
+        db.execute(
+            "CREATE TABLE retry_history(scope TEXT COLLATE NOCASE, attempts INTEGER, "
+            "failed_at REAL, reserved INTEGER, failed_digest BLOB)"
+        )
+        failed = {"a": b"before"}
+        db.executemany(
+            "INSERT INTO retry_history VALUES (?, 1, 10, 0, ?)",
+            [(name, snapshot_digest(failed)) for name in ("job", "JOB")],
+        )
+        for name in ("job", "JOB"):
+            assert reserve_retry(
+                db,
+                name,
+                expected_attempts=1,
+                failed_at=10,
+                now=10000,
+                failed=failed,
+                current={"a": b"after"},
+            )
+        assert db.execute("SELECT attempts, reserved FROM retry_history").fetchall() == [
+            (2, 1),
+            (2, 1),
+        ]
