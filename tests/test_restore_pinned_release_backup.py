@@ -226,6 +226,31 @@ def test_a_backup_that_would_re_enable_a_task_is_never_a_restore_source(install)
     assert not restored(install)
 
 
+def test_disabled_trigger_cannot_mask_unsafe_task_settings(install):
+    path = install["backup"] / f"{ACTOR}.xml"
+    xml = TASK_XML.format(enabled="false", script="launch_local_actor.ps1", sha=install["old"])
+    original_settings = "<Settings><Enabled>false</Enabled></Settings>"
+    triggers = "<Triggers><TimeTrigger><Enabled>false</Enabled></TimeTrigger></Triggers>"
+    for settings in (
+        "<Settings><Enabled>true</Enabled></Settings>",
+        "",
+        "<Settings/>",
+        "<Settings><Enabled>false</Enabled><Enabled>true</Enabled></Settings>",
+        original_settings + "<Settings><Enabled>true</Enabled></Settings>",
+        "<Settings><Enabled><Nested>false</Nested></Enabled></Settings>",
+        '<Settings><Enabled xmlns="urn:other">false</Enabled></Settings>',
+    ):
+        path.write_text(xml.replace(original_settings, triggers + settings), encoding="utf-8")
+        before = tree_hash(install["base"])
+        for apply in (False, True):
+            proc = run(install, apply=apply)
+            assert proc.returncode != 0 and "BACKUP_TASK_NOT_DISABLED" in (proc.stderr + proc.stdout), (
+                settings, apply, proc.stdout, proc.stderr
+            )
+            assert tree_hash(install["base"]) == before
+            assert not list(install["state"].glob("pre-restore-*"))
+
+
 @pytest.mark.parametrize("mutate,code", [
     ("expected", "BACKUP_OLD_SHA_MISMATCH"),
     ("before_pin", "BACKUP_PIN_SHA_MISMATCH"),
