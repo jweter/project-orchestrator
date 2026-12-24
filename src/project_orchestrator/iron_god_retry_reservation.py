@@ -35,7 +35,7 @@ def reserve_retry(
         return False
     result = db.execute(
         "UPDATE retry_history SET attempts = attempts + 1, reserved = 1 "
-        "WHERE scope = ? AND attempts = ? AND failed_at = ? AND reserved = 0 "
+        "WHERE scope COLLATE BINARY = ? AND attempts = ? AND failed_at = ? AND reserved = 0 "
         "AND failed_digest = ? "
         "AND (SELECT COUNT(*) FROM retry_history WHERE scope = ?) = 1",
         (scope, expected_attempts, failed_at, snapshot_digest(failed), scope),
