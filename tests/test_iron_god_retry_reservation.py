@@ -88,7 +88,9 @@ def test_stale_evidence_and_rollback() -> None:
             db.autocommit = False
             assert claim(b"original")
             db.rollback()
-            assert db.execute("SELECT attempts, reserved FROM retry_history").fetchone() == (
+            assert db.execute(
+                "SELECT attempts, reserved FROM retry_history"
+            ).fetchone() == (
                 1,
                 0,
             )
@@ -110,7 +112,9 @@ def test_stale_evidence_and_rollback() -> None:
         assert claim(b"original")
         assert not claim(b"original")
         db.commit()
-        assert db.execute("SELECT attempts, reserved FROM retry_history").fetchone() == (2, 1)
+        assert db.execute(
+            "SELECT attempts, reserved FROM retry_history"
+        ).fetchone() == (2, 1)
 
 
 def test_duplicate_scope_leaves_history_untouched() -> None:
@@ -184,7 +188,34 @@ def test_distinct_case_scopes_can_reserve_independently() -> None:
                 failed=failed,
                 current={"a": b"after"},
             )
-        assert db.execute("SELECT attempts, reserved FROM retry_history").fetchall() == [
+        assert db.execute(
+            "SELECT attempts, reserved FROM retry_history"
+        ).fetchall() == [
             (2, 1),
             (2, 1),
         ]
+
+
+def test_numeric_affinity_cannot_alias_distinct_scope_ids() -> None:
+    with closing(sqlite3.connect(":memory:")) as db, db:
+        db.execute(
+            "CREATE TABLE retry_history(scope NUMERIC, attempts INTEGER, "
+            "failed_at REAL, reserved INTEGER, failed_digest BLOB)"
+        )
+        failed = {"a": b"before"}
+        db.execute(
+            "INSERT INTO retry_history VALUES ('1', 1, 10, 0, ?)",
+            (snapshot_digest(failed),),
+        )
+        assert not reserve_retry(
+            db,
+            "001",
+            expected_attempts=1,
+            failed_at=10,
+            now=10000,
+            failed=failed,
+            current={"a": b"after"},
+        )
+        assert db.execute(
+            "SELECT attempts, reserved FROM retry_history"
+        ).fetchone() == (1, 0)
