@@ -125,10 +125,17 @@ foreach($n in $names) {
   $f=Join-Path $BackupDir ($n+'.xml')
   if (-not (Test-Path -LiteralPath $f -PathType Leaf)) {throw "BACKUP_TASK_XML_MISSING: $n"}
   $xml=[IO.File]::ReadAllText($f)
-  try {$null=[xml]$xml} catch {throw "BACKUP_TASK_XML_CORRUPT: $n"}
+  try {$doc=[xml]$xml} catch {throw "BACKUP_TASK_XML_CORRUPT: $n"}
   if ((TaskActions $xml).Count -ne 1) {throw "BACKUP_TASK_ACTION_INVALID: $n"}
-  # A backup that would re-enable a worker is not a safe restore source.
-  if ($xml -notmatch '(?i)<Enabled>\s*false\s*</Enabled>') {throw "BACKUP_TASK_NOT_DISABLED: $n"}
+  # Only task-level Settings/Enabled controls whether registration enables the worker.
+  # A disabled trigger is not evidence of a disabled task; reject missing or ambiguous settings.
+  $ns=New-Object Xml.XmlNamespaceManager($doc.NameTable)
+  $ns.AddNamespace('t','http://schemas.microsoft.com/windows/2004/02/mit/task')
+  $settings=$doc.SelectNodes('/t:Task/t:Settings',$ns)
+  if ($settings.Count -ne 1) {throw "BACKUP_TASK_NOT_DISABLED: $n"}
+  $enabled=$settings[0].SelectNodes('t:Enabled',$ns)
+  if ($enabled.Count -ne 1 -or $enabled[0].SelectNodes('*').Count -ne 0 -or
+      $enabled[0].InnerText.Trim() -cne 'false') {throw "BACKUP_TASK_NOT_DISABLED: $n"}
   if ($xml.IndexOf($ExpectedSha,[StringComparison]::OrdinalIgnoreCase) -lt 0) {throw "BACKUP_TASK_NOT_PINNED_TO_EXPECTED_RELEASE: $n"}
   $taskBackups[$n]=$xml
 }
