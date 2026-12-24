@@ -53,3 +53,12 @@ def test_a_future_finish_time_is_unverified_not_historical():
                                 now=NOW)
     assert result["historical_count"] == 0 and result["recent_count"] == 0
     assert result["age_unverified_count"] == 1
+
+def test_malformed_quarantines_cannot_report_an_empty_queue():
+    result = triage_quarantines({"broken": None, "invalid": ["private"]}, now=NOW)
+    assert result["count"] == result["age_unverified_count"] == 2
+    assert result["by_reason"] == {"MALFORMED_RECORD": 2}
+    assert result["by_recovery_result"] == {"UNKNOWN_RECOVERY_STATE": 2}
+    assert result["disposition"] == "REVIEW_INDIVIDUALLY_DO_NOT_BULK_RELEASE"
+    assert result["authority_mutated"] is False
+    assert "private" not in repr(result)
