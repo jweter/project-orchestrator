@@ -233,8 +233,13 @@ def test_text_counter_cannot_authorize_retry() -> None:
             (snapshot_digest(failed),),
         )
         assert not reserve_retry(
-            db, "job", expected_attempts=1, failed_at=10, now=10000,
-            failed=failed, current={"a": b"after"},
+            db,
+            "job",
+            expected_attempts=1,
+            failed_at=10,
+            now=10000,
+            failed=failed,
+            current={"a": b"after"},
         )
         row = db.execute("SELECT attempts, reserved FROM retry_history").fetchone()
         assert row == ("1", 0)
@@ -254,7 +259,110 @@ def test_text_affinity_cannot_forge_retry_state() -> None:
             )
             before = db.execute("SELECT * FROM retry_history").fetchall()
             assert not reserve_retry(
-                db, "job", expected_attempts=1, failed_at=10, now=10000,
-                failed=failed, current={"a": b"after"},
+                db,
+                "job",
+                expected_attempts=1,
+                failed_at=10,
+                now=10000,
+                failed=failed,
+                current={"a": b"after"},
             )
             assert db.execute("SELECT * FROM retry_history").fetchall() == before
+
+
+def test_busy_writer_can_retry_after_uncommitted_winner_rolls_back(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "rollback.sqlite"
+    failed = {"a": b"before"}
+
+    def claim(db: sqlite3.Connection) -> bool:
+        return reserve_retry(
+            db,
+            "job",
+            expected_attempts=1,
+            failed_at=10,
+            now=10000,
+            failed=failed,
+            current={"a": b"after"},
+        )
+
+    with (
+        closing(sqlite3.connect(path)) as first,
+        closing(sqlite3.connect(path, timeout=0)) as second,
+    ):
+        first.execute(
+            "CREATE TABLE retry_history(scope TEXT PRIMARY KEY, attempts INTEGER, "
+            "failed_at REAL, reserved INTEGER, failed_digest BLOB)"
+        )
+        first.execute(
+            "INSERT INTO retry_history VALUES ('job', 1, 10, 0, ?)",
+            (snapshot_digest(failed),),
+        )
+        first.commit()
+        assert claim(first)
+        assert second.execute(
+            "SELECT attempts, reserved FROM retry_history"
+        ).fetchall() == [(1, 0)]
+        try:
+            claim(second)
+        except sqlite3.OperationalError as exc:
+            assert "locked" in str(exc)
+        else:
+            raise AssertionError("writer contention must not look like ineligibility")
+        second.rollback()
+        first.rollback()
+        with second:
+            assert claim(second)
+        assert not claim(first)
+        assert first.execute(
+            "SELECT attempts, reserved FROM retry_history"
+        ).fetchall() == [(2, 1)]
+
+
+def test_wal_stale_reader_must_refresh_after_winner_commits(tmp_path: Path) -> None:
+    path = tmp_path / "snapshot.sqlite"
+    failed = {"a": b"before"}
+
+    def claim(db: sqlite3.Connection) -> bool:
+        return reserve_retry(
+            db,
+            "job",
+            expected_attempts=1,
+            failed_at=10,
+            now=10000,
+            failed=failed,
+            current={"a": b"after"},
+        )
+
+    with (
+        closing(sqlite3.connect(path)) as reader,
+        closing(sqlite3.connect(path)) as writer,
+    ):
+        assert reader.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        reader.execute(
+            "CREATE TABLE retry_history(scope TEXT PRIMARY KEY, attempts INTEGER, "
+            "failed_at REAL, reserved INTEGER, failed_digest BLOB)"
+        )
+        reader.execute(
+            "INSERT INTO retry_history VALUES ('job', 1, 10, 0, ?)",
+            (snapshot_digest(failed),),
+        )
+        reader.commit()
+        query = "SELECT attempts, reserved FROM retry_history"
+        reader.execute("BEGIN")
+        assert reader.execute(query).fetchall() == [(1, 0)]
+        with writer:
+            assert claim(writer)
+        assert reader.execute(query).fetchall() == [(1, 0)]
+        try:
+            claim(reader)
+        except sqlite3.OperationalError as exc:
+            assert exc.sqlite_errorcode == sqlite3.SQLITE_BUSY_SNAPSHOT
+        else:
+            raise AssertionError("stale snapshot must not silently decide eligibility")
+        assert reader.in_transaction
+        reader.rollback()
+        with reader:
+            assert not claim(reader)
+        assert writer.execute(query).fetchall() == [(2, 1)]
