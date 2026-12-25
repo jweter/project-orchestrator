@@ -366,3 +366,32 @@ def test_wal_stale_reader_must_refresh_after_winner_commits(tmp_path: Path) -> N
         with reader:
             assert not claim(reader)
         assert writer.execute(query).fetchall() == [(2, 1)]
+
+
+def test_change_count_bypasses_history_mapper() -> None:
+    failed = {"a": b"before"}
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute(
+            "CREATE TABLE retry_history(scope TEXT PRIMARY KEY, attempts INTEGER, "
+            "failed_at REAL, reserved INTEGER, failed_digest BLOB)"
+        )
+        db.execute(
+            "INSERT INTO retry_history VALUES ('job', 1, 10, 0, ?)",
+            (snapshot_digest(failed),),
+        )
+        db.commit()
+        db.execute("PRAGMA count_changes = ON")
+        db.row_factory = lambda cursor, row: row[1]
+        assert reserve_retry(
+            db,
+            "job",
+            expected_attempts=1,
+            failed_at=10,
+            now=10000,
+            failed=failed,
+            current={"a": b"after"},
+        )
+        query = "SELECT scope, attempts FROM retry_history"
+        assert db.execute(query).fetchone() == 2
+        db.rollback()
+        assert db.execute(query).fetchone() == 1
