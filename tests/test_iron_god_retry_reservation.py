@@ -238,3 +238,23 @@ def test_text_counter_cannot_authorize_retry() -> None:
         )
         row = db.execute("SELECT attempts, reserved FROM retry_history").fetchone()
         assert row == ("1", 0)
+
+
+def test_text_affinity_cannot_forge_retry_state() -> None:
+    failed = {"a": b"before"}
+    for stamp, flag in (("TEXT", "INTEGER"), ("REAL", "TEXT")):
+        with closing(sqlite3.connect(":memory:")) as db, db:
+            db.execute(
+                "CREATE TABLE retry_history(scope TEXT, attempts INTEGER, "
+                f"failed_at {stamp}, reserved {flag}, failed_digest BLOB)"
+            )
+            db.execute(
+                "INSERT INTO retry_history VALUES ('job', 1, 10, 0, ?)",
+                (snapshot_digest(failed),),
+            )
+            before = db.execute("SELECT * FROM retry_history").fetchall()
+            assert not reserve_retry(
+                db, "job", expected_attempts=1, failed_at=10, now=10000,
+                failed=failed, current={"a": b"after"},
+            )
+            assert db.execute("SELECT * FROM retry_history").fetchall() == before
