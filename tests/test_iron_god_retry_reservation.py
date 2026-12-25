@@ -393,5 +393,17 @@ def test_change_count_bypasses_history_mapper() -> None:
         )
         query = "SELECT scope, attempts FROM retry_history"
         assert db.execute(query).fetchone() == 2
+        # A stale claimant also gets a count row (zero), not a history row.
+        assert not reserve_retry(
+            db,
+            "job",
+            expected_attempts=1,
+            failed_at=10,
+            now=10000,
+            failed=failed,
+            current={"a": b"after"},
+        )
+        assert db.in_transaction
+        assert db.execute(query).fetchone() == 2
         db.rollback()
         assert db.execute(query).fetchone() == 1
