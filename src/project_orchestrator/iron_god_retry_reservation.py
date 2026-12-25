@@ -46,5 +46,7 @@ def reserve_retry(
     )
     # count_changes emits a row; SQLite finalizes rowcount only at DONE.
     if result.description is not None:
+        # Internal count rows are not application records.
+        result.row_factory = None
         result.fetchall()
     return result.rowcount == 1
