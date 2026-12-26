@@ -685,3 +685,47 @@ def test_checkpoint_green_draft_never_auto_promotes(monkeypatch):
         assert merger.promote("owner/repo", row)["decision"] == "DRAFT_IMPLEMENTATION_INCOMPLETE"
         assert merger.decide({**row, "isDraft": False}).eligible
     assert merger.decide(pr(isDraft=True, headRefName=None), allow_draft=True).reason == "DRAFT_BRANCH_UNVERIFIED"
+
+
+def test_material_commented_review_body_blocks_even_with_exact_head_clear_receipt(monkeypatch):
+    import scripts.green_pr_merger as merger
+
+    head = "a" * 40
+    clean = {
+        "user": {"login": "chatgpt-codex-connector[bot]"},
+        "body": "Codex Review: Didn't find any major issues.\n**Reviewed commit:** `aaaaaaaaaa`",
+        "created_at": "2026-11-16T14:00:00Z",
+        "updated_at": "2026-11-16T14:00:00Z",
+    }
+    monkeypatch.setattr(merger, "gh_paginated", lambda _endpoint: [clean])
+    monkeypatch.setattr(merger, "gh_json", lambda _args: {"sha": head})
+    finding = {
+        "user": {"login": "reviewer"}, "author_association": "COLLABORATOR",
+        "state": "COMMENTED", "commit_id": head,
+        "submitted_at": "2026-11-16T14:01:00Z",
+        "body": "P1: incorrect authoritative fixed-step update; must fix before merge.",
+    }
+    assert not merger.independent_exact_head_review("o/r", 1, head, "jweter", [finding])
+    # A missing head is not evidence that a material finding is obsolete.
+    assert not merger.independent_exact_head_review(
+        "o/r", 1, head, "jweter", [{**finding, "commit_id": None}]
+    )
+
+
+def test_informational_and_old_head_commented_review_bodies_allow_fresh_review(monkeypatch):
+    import scripts.green_pr_merger as merger
+
+    head = "a" * 40
+    monkeypatch.setattr(merger, "gh_paginated", lambda _endpoint: [])
+    approval = {
+        "user": {"login": "reviewer"}, "author_association": "COLLABORATOR",
+        "state": "APPROVED", "commit_id": head, "submitted_at": "2026-11-16T14:00:00Z",
+    }
+    info = {
+        **approval, "state": "COMMENTED", "submitted_at": "2026-11-16T14:01:00Z",
+        "body": "Informational: optional naming suggestion.",
+    }
+    previous_head = {**info, "commit_id": "b" * 40, "body": "P1: must fix."}
+    assert merger.independent_exact_head_review(
+        "o/r", 1, head, "jweter", [approval, info, previous_head]
+    )
