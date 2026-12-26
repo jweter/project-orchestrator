@@ -22,6 +22,11 @@ def reserve_retry(
     """
     if type(scope) is not str or not scope.strip():
         raise ValueError("missing retry scope")
+    # Surrogate-escaped filesystem names cannot bind as SQLite TEXT.
+    try:
+        scope.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
     # A bare autocommit UPDATE cannot be rolled back by the caller.
     mode = getattr(db, "autocommit", -1)
     if not db.in_transaction and (
@@ -46,5 +51,7 @@ def reserve_retry(
     )
     # count_changes emits a row; SQLite finalizes rowcount only at DONE.
     if result.description is not None:
+        # Internal count rows are not application records.
+        result.row_factory = None
         result.fetchall()
     return result.rowcount == 1
