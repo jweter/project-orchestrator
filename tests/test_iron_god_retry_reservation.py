@@ -492,3 +492,61 @@ os._exit(37)
             assert won is (not committed and attempts == 1)
     with closing(sqlite3.connect(path)) as db:
         assert db.execute(query).fetchall() == [(2, 1)]
+
+
+def test_changed_context_never_replenishes_budget(tmp_path: Path) -> None:
+    from project_orchestrator.iron_god_retry_policy import (
+        MAX_ATTEMPTS,
+        next_retry_delay,
+    )
+
+    path = tmp_path / "generations.sqlite"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "CREATE TABLE retry_history(scope TEXT PRIMARY KEY, attempts INTEGER, "
+            "failed_at REAL, reserved INTEGER, failed_digest BLOB)"
+        )
+        db.execute(
+            "INSERT INTO retry_history VALUES ('job', 0, 0, 0, ?)",
+            (snapshot_digest({"a": b"0"}),),
+        )
+
+    for count in range(MAX_ATTEMPTS + 1):
+        failed = {"a": str(count).encode()}
+        current = {"a": str(count + 1).encode()}
+        stamp = count * 10000
+        deadline = stamp + next_retry_delay(count + 1)
+        with closing(sqlite3.connect(path)) as db, db:
+
+            def attempt(now: float) -> bool:
+                return reserve_retry(
+                    db,
+                    "job",
+                    expected_attempts=count,
+                    failed_at=stamp,
+                    now=now,
+                    failed=failed,
+                    current=current,
+                )
+
+            assert not attempt(deadline - 1)
+            if count == MAX_ATTEMPTS:
+                assert not attempt(deadline + 100000)
+                break
+            assert attempt(deadline)
+
+        # Model the caller recording a new failure after a durable reservation.
+        with closing(sqlite3.connect(path)) as db, db:
+            assert (
+                db.execute(
+                    "UPDATE retry_history SET reserved=0, failed_at=?, failed_digest=? "
+                    "WHERE scope='job' AND reserved=1 AND attempts=?",
+                    (stamp + 10000, snapshot_digest(current), count + 1),
+                ).rowcount
+                == 1
+            )
+
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute(
+            "SELECT attempts, reserved FROM retry_history"
+        ).fetchall() == [(MAX_ATTEMPTS, 0)]
