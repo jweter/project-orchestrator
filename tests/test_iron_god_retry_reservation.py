@@ -430,3 +430,50 @@ def test_unencodable_scope_does_not_abort_batch() -> None:
                 current={"a": b"after"},
             ) is expected
         assert db.execute("SELECT attempts, reserved FROM retry_history").fetchall() == [(2, 1)]
+
+
+def test_writer_crash_before_commit_releases_reservation(tmp_path: Path) -> None:
+    import subprocess
+
+    path = tmp_path / "crash.sqlite"
+    before = {"a": b"before"}
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "CREATE TABLE retry_history(scope TEXT PRIMARY KEY, attempts INTEGER, "
+            "failed_at REAL, reserved INTEGER, failed_digest BLOB)"
+        )
+        db.execute(
+            "INSERT INTO retry_history VALUES ('job', 1, 10, 0, ?)",
+            (snapshot_digest(before),),
+        )
+    worker = """
+import os, sqlite3, sys
+sys.path.insert(0, sys.argv[2])
+from project_orchestrator.iron_god_retry_reservation import reserve_retry
+db = sqlite3.connect(sys.argv[1])
+won = reserve_retry(db, 'job', expected_attempts=1, failed_at=10, now=10000,
+                    failed={'a': b'before'}, current={'a': b'after'})
+os._exit(37 if won and db.in_transaction else 38)
+"""
+    src = Path(__file__).resolve().parents[1] / "src"
+    child = subprocess.run(
+        [sys.executable, "-c", worker, str(path), str(src)], timeout=20
+    )
+    assert child.returncode == 37
+    with closing(sqlite3.connect(path)) as db, db:
+        assert db.execute(
+            "SELECT attempts, reserved FROM retry_history"
+        ).fetchone() == (1, 0)
+        assert reserve_retry(
+            db,
+            "job",
+            expected_attempts=1,
+            failed_at=10,
+            now=10000,
+            failed=before,
+            current={"a": b"after"},
+        )
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute(
+            "SELECT attempts, reserved FROM retry_history"
+        ).fetchone() == (2, 1)
