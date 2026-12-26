@@ -7,6 +7,8 @@ from contextlib import closing
 from pathlib import Path
 from threading import Barrier
 
+import pytest
+
 from project_orchestrator.iron_god_retry_policy import snapshot_digest
 from project_orchestrator.iron_god_retry_reservation import reserve_retry
 
@@ -420,19 +422,27 @@ def test_unencodable_scope_does_not_abort_batch() -> None:
             (snapshot_digest({"a": b"before"}),),
         )
         for scope, expected in (("bad\udcff", False), ("job", True)):
-            assert reserve_retry(
-                db,
-                scope,
-                expected_attempts=1,
-                failed_at=10,
-                now=10000,
-                failed={"a": b"before"},
-                current={"a": b"after"},
-            ) is expected
-        assert db.execute("SELECT attempts, reserved FROM retry_history").fetchall() == [(2, 1)]
+            assert (
+                reserve_retry(
+                    db,
+                    scope,
+                    expected_attempts=1,
+                    failed_at=10,
+                    now=10000,
+                    failed={"a": b"before"},
+                    current={"a": b"after"},
+                )
+                is expected
+            )
+        assert db.execute(
+            "SELECT attempts, reserved FROM retry_history"
+        ).fetchall() == [(2, 1)]
 
 
-def test_writer_crash_before_commit_releases_reservation(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "committed", [False, True], ids=["before-commit", "after-commit"]
+)
+def test_writer_crash_at_commit_boundary(tmp_path: Path, committed: bool) -> None:
     import subprocess
 
     path = tmp_path / "crash.sqlite"
@@ -453,27 +463,32 @@ from project_orchestrator.iron_god_retry_reservation import reserve_retry
 db = sqlite3.connect(sys.argv[1])
 won = reserve_retry(db, 'job', expected_attempts=1, failed_at=10, now=10000,
                     failed={'a': b'before'}, current={'a': b'after'})
-os._exit(37 if won and db.in_transaction else 38)
+if not won or not db.in_transaction:
+    os._exit(38)
+if sys.argv[3] == "1":
+    db.commit()
+os._exit(37)
 """
     src = Path(__file__).resolve().parents[1] / "src"
     child = subprocess.run(
-        [sys.executable, "-c", worker, str(path), str(src)], timeout=20
+        [sys.executable, "-c", worker, str(path), str(src), str(int(committed))],
+        timeout=20,
     )
     assert child.returncode == 37
     with closing(sqlite3.connect(path)) as db, db:
-        assert db.execute(
-            "SELECT attempts, reserved FROM retry_history"
-        ).fetchone() == (1, 0)
-        assert reserve_retry(
-            db,
-            "job",
-            expected_attempts=1,
-            failed_at=10,
-            now=10000,
-            failed=before,
-            current={"a": b"after"},
-        )
+        query = "SELECT attempts, reserved FROM retry_history"
+        assert db.execute(query).fetchall() == ([(2, 1)] if committed else [(1, 0)])
+        # Replay the original request, then try again with a refreshed counter.
+        for attempts in (1, 2):
+            won = reserve_retry(
+                db,
+                "job",
+                expected_attempts=attempts,
+                failed_at=10,
+                now=10000,
+                failed=before,
+                current={"a": b"after"},
+            )
+            assert won is (not committed and attempts == 1)
     with closing(sqlite3.connect(path)) as db:
-        assert db.execute(
-            "SELECT attempts, reserved FROM retry_history"
-        ).fetchone() == (2, 1)
+        assert db.execute(query).fetchall() == [(2, 1)]
