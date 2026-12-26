@@ -202,6 +202,16 @@ def independent_exact_head_review(
     if not re.fullmatch(r"[0-9a-f]{40}", head_sha) or not author_login:
         return False
 
+    # A material finding can live in the submitted review body without an
+    # inline thread or CHANGES_REQUESTED decision. COMMENTED is not a waiver
+    # of that finding, even when a different reviewer has cleared this head.
+    # A missing commit identity cannot establish that the finding is stale.
+    for review in reviews:
+        if (str(review.get("state") or "").upper() == "COMMENTED"
+                and review.get("commit_id") in (None, "", head_sha)
+                and BLOCKING_RE.search(str(review.get("body") or ""))):
+            return False
+
     # Last actionable decision per trusted reviewer wins: an earlier APPROVED cannot
     # survive a later CHANGES_REQUESTED, COMMENTED or DISMISSED submission.
     active: dict[str, tuple[datetime, str, str]] = {}
