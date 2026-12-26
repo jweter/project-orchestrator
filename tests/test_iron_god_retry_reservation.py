@@ -407,3 +407,26 @@ def test_change_count_bypasses_history_mapper() -> None:
         assert db.execute(query).fetchone() == 2
         db.rollback()
         assert db.execute(query).fetchone() == 1
+
+
+def test_unencodable_scope_does_not_abort_batch() -> None:
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute(
+            "CREATE TABLE retry_history(scope TEXT PRIMARY KEY, attempts INTEGER, "
+            "failed_at REAL, reserved INTEGER, failed_digest BLOB)"
+        )
+        db.execute(
+            "INSERT INTO retry_history VALUES ('job', 1, 10, 0, ?)",
+            (snapshot_digest({"a": b"before"}),),
+        )
+        for scope, expected in (("bad\udcff", False), ("job", True)):
+            assert reserve_retry(
+                db,
+                scope,
+                expected_attempts=1,
+                failed_at=10,
+                now=10000,
+                failed={"a": b"before"},
+                current={"a": b"after"},
+            ) is expected
+        assert db.execute("SELECT attempts, reserved FROM retry_history").fetchall() == [(2, 1)]
