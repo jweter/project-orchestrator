@@ -36,3 +36,43 @@ def test_permission_request_is_not_success():
     data = b'{"session":"s","kind":"started"}\n{"session":"s","kind":"ask"}\n{"session":"s","kind":"ended","ok":true}\n'
     with pytest.raises(ValueError,match="permission"):
         validate_result(io.BytesIO(data),0)
+
+def test_supervised_fixture_uses_exact_environment(tmp_path, monkeypatch):
+    import sys
+    from project_orchestrator.execution_runtime import NativeWindowsRuntime, RuntimeRequest
+    monkeypatch.setenv("IRON_GOD_TEST_SECRET", "not-for-child")
+    request = RuntimeRequest((sys.executable, "-c",
+        "import os; print(os.getenv('IRON_GOD_TEST_SECRET','absent'))"),
+        tmp_path, {"SystemRoot": __import__("os").environ.get("SystemRoot","")}, 10,
+        inherit_env=False, max_output_bytes=4096)
+    result = NativeWindowsRuntime().execute_supervised(request, lambda: None, interval=.05)
+    assert result.stdout.strip() == "absent"
+
+def test_supervised_fixture_rejects_excess_output(tmp_path):
+    import sys
+    from project_orchestrator.execution_runtime import NativeWindowsRuntime, RuntimeRequest
+    request = RuntimeRequest((sys.executable, "-c", "print('x'*10000)"),
+        tmp_path, timeout_seconds=10, max_output_bytes=4096)
+    with pytest.raises(RuntimeError, match="EXECUTION_OUTPUT_LIMIT"):
+        NativeWindowsRuntime().execute_supervised(request, lambda: None, interval=.05)
+
+def test_simulated_ghost_supervised_completion(tmp_path):
+    import sys
+    from project_orchestrator.execution_runtime import NativeWindowsRuntime, RuntimeRequest
+    script = "import json; print(json.dumps(dict(session='fixture',kind='started'))); print(json.dumps(dict(session='fixture',kind='ended',ok=True)))"
+    request = RuntimeRequest((sys.executable,"-c",script),tmp_path,
+        {"SystemRoot": __import__("os").environ.get("SystemRoot","")},10,
+        inherit_env=False,max_output_bytes=4096)
+    result = NativeWindowsRuntime().execute_supervised(request,lambda: None,interval=.05)
+    assert validate_result(io.BytesIO(result.stdout.encode()),result.returncode) == "fixture"
+
+def test_supervised_revocation_prevents_launch(tmp_path):
+    import sys
+    from project_orchestrator.execution_runtime import NativeWindowsRuntime, RuntimeRequest
+    marker = tmp_path / "started"
+    request = RuntimeRequest((sys.executable,"-c",f"open({str(marker)!r},'w').close()"),tmp_path,timeout_seconds=10)
+    def denied():
+        raise RuntimeError("owner revoked")
+    with pytest.raises(RuntimeError,match="owner revoked"):
+        NativeWindowsRuntime().execute_supervised(request,denied,interval=.05)
+    assert not marker.exists()

@@ -15,12 +15,16 @@ class RuntimeRequest:
     cwd: Path
     env: Mapping[str,str]|None = None
     timeout_seconds: int|None = None
+    inherit_env: bool = True
+    max_output_bytes: int|None = None
 
     def __post_init__(self):
         if not self.argv or any(not isinstance(x,str) or not x for x in self.argv):
             raise ValueError("argv must contain executable and arguments")
         if self.timeout_seconds is not None and self.timeout_seconds < 1:
             raise ValueError("timeout_seconds must be positive")
+        if self.max_output_bytes is not None and self.max_output_bytes < 1:
+            raise ValueError("max_output_bytes must be positive")
 
 @dataclass(frozen=True)
 class RuntimeResult:
@@ -51,9 +55,11 @@ class NativeWindowsRuntime:
         except subprocess.TimeoutExpired: process.kill(); process.wait()
 
     def execute(self,request:RuntimeRequest)->RuntimeResult:
-        env=os.environ.copy()
+        env=os.environ.copy() if request.inherit_env else {}
         if request.env:
             env.update(request.env)
+        if request.max_output_bytes is not None:
+            raise ValueError("bounded output requires supervised execution")
         completed=subprocess.run(
             list(request.argv),cwd=request.cwd,env=env,text=True,capture_output=True,
             check=False,timeout=request.timeout_seconds,
@@ -62,7 +68,7 @@ class NativeWindowsRuntime:
 
     def execute_supervised(self,request:RuntimeRequest,authority_check,interval:float=1.0)->RuntimeResult:
         """Execute while authority remains valid without blocking on full output pipes."""
-        env=os.environ.copy()
+        env=os.environ.copy() if request.inherit_env else {}
         if request.env: env.update(request.env)
         # PIPE + poll is unsafe here: a verbose child can fill the OS pipe buffer
         # and block forever before poll() observes exit. Spool output to disk while
@@ -74,7 +80,11 @@ class NativeWindowsRuntime:
             # Never enumerate/terminate other sessions or worker processes.
             job = KillOnCloseJob() if os.name == "nt" else None
             process = None
+            def check_output():
+                if request.max_output_bytes is not None and sum(os.fstat(f.fileno()).st_size for f in (stdout_file, stderr_file)) > request.max_output_bytes:
+                    raise RuntimeError("EXECUTION_OUTPUT_LIMIT")
             try:
+                authority_check()
                 process=subprocess.Popen(
                     list(request.argv),cwd=request.cwd,env=env,text=True,
                     stdout=stdout_file,stderr=stderr_file,
@@ -117,6 +127,7 @@ class NativeWindowsRuntime:
                         self._terminate_tree(process)
                         assert request.timeout_seconds is not None
                         raise subprocess.TimeoutExpired(request.argv,float(request.timeout_seconds))
+                    check_output()
                     time.sleep(interval)
                 process.wait()
                 # A fast-exiting root proves neither that its job-owned
@@ -128,9 +139,12 @@ class NativeWindowsRuntime:
                     if job is not None:
                         job.close()
                     raise RuntimeError("EXECUTION_AUTHORITY_REVOKED") from exc
+                if job is not None:
+                    job.close()
+                check_output()
                 stdout_file.seek(0); stderr_file.seek(0)
                 return RuntimeResult(
-                    self.runtime_id,process.returncode,stdout_file.read(),stderr_file.read()
+                    self.runtime_id,process.returncode,stdout_file.read(request.max_output_bytes or -1),stderr_file.read(request.max_output_bytes or -1)
                 )
             finally:
                 if job is not None:
