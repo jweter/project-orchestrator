@@ -572,7 +572,7 @@ def local_lookahead(repository: str, head: str, payload: dict[str, Any], source:
                     state: dict[str, Any], route_request: Callable[[dict[str, Any]], dict[str, Any]], skip: set[str],
                     can_take: Callable[[dict[str, Any]], bool] = lambda _request: True,
                     external_pending: frozenset[str] = frozenset(), external_done: frozenset[str] = frozenset(),
-                    durable_done: frozenset[str] = frozenset()
+                    durable_done: frozenset[str] = frozenset(), target_builder: str = LOCAL
                     ) -> list[dict[str, Any]]:
     """Slices further down the roadmap that the LOCAL builder may take while the head of the line waits for a stronger one.
 
@@ -604,7 +604,7 @@ def local_lookahead(repository: str, head: str, payload: dict[str, Any], source:
             break
         for request in fresh:
             skipped.add(str(request["capability"]))
-            if route_request(request).get("builder") == LOCAL and can_take(request):
+            if route_request(request).get("builder") == target_builder and can_take(request):
                 found.append(request)
     return found
 
@@ -1107,6 +1107,27 @@ def refill_repository(lane_root: Path, state_root: Path, repository: str, clone:
             derived["requests"].append(request)
             report["routed"][LOCAL].append(request["id"])
         report["local_lookahead"] = [request["id"] for request in extra]
+    # A terminal capable request stays visible but cannot monopolize the
+    # compiler's single-capability frontier. Do not mark it complete.
+    spent = capable_builder.spent_request_ids(lane_root)
+    capable_heads = [r for r in derived["requests"] if r["route"]["builder"] == CAPABLE]
+    if payload is not None and capable_heads and all(r["id"] in spent for r in capable_heads):
+        extra = local_lookahead(
+            repository, head, payload, source, items=items, state=state,
+            route_request=route_request, target_builder=CAPABLE,
+            can_take=lambda r: r["id"] not in spent and not replay_held(r)
+            and not any(_matches(path, [*r["allowed_paths"], *([source] if source else [])])
+                        for path in reserved),
+            skip={str(r["capability"]) for r in derived["requests"] if r.get("capability")}
+            | {str(r["capability"]) for r in derived["skipped"] if r.get("capability")},
+            external_pending=frozenset(capable_builder.open_request_ids(lane_root))
+            | decomposer.active_parent_ids(lane_root),
+            external_done=frozenset(capable_builder.merged_request_ids(lane_root))
+            | decomposer.done_parent_ids(lane_root)
+            | godot_lane.merged_request_ids(lane_root), durable_done=durable_done)
+        for request in extra:
+            derived["requests"].append(request)
+            report["routed"][CAPABLE].append(request["id"])
     for request in derived["requests"]:
         # Open pull requests own files; a capable slice may touch anything its allowed paths cover.
         # The graph is part of the effective scope: a capable session may edit it to record an already-delivered slice.

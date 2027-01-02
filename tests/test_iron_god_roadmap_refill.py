@@ -1636,3 +1636,10 @@ def test_q4_refill_records_measured_smaller_levels_without_changing_parent(tmp_p
     assert parent["qualified_local_levels"] == [1]
     from project_orchestrator import iron_god_task_decomposer
     assert iron_god_task_decomposer.decomposable(parent)
+
+def test_spent_capable_head_does_not_hide_independent_capable_work(tmp_path, monkeypatch):
+    head_id = refill.item_id(PORTFOLIO[0], "cap-big", "big")
+    monkeypatch.setattr(refill.capable_builder, "spent_request_ids", lambda root: {head_id})
+    report = lookahead_report(tmp_path, [capability("cap-big", BIG),
+                                         capability("cap-next", {**BIG, "id": "next"})])
+    assert [r["slice"] for r in report["capable_requests"]] == ["big", "next"]
