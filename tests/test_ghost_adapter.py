@@ -131,3 +131,31 @@ def test_ghost_claim_binding_rejects_drift(tmp_path):
     lifecycle.write_text(json.dumps(data))
     with pytest.raises(RuntimeError,match="GHOST_GRANT"):
         builder.require_ghost_claim(grant,"owner/repo","a"*40,worker)
+
+def test_provenance_rejects_binary_model_and_workspace_drift(tmp_path):
+    import hashlib
+    import subprocess
+    from project_orchestrator.ghost_adapter import verify_provenance
+    exe = tmp_path / "ghost.exe"
+    exe.write_bytes(b"fixture")
+    digest = hashlib.sha256(b"fixture").hexdigest()
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(ws), *args], text=True).strip()
+    git("init")
+    git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-m","base")
+    head = git("rev-parse","HEAD")
+    def verify(**changes):
+        args = dict(executable=exe, approved_executable=exe, approved_sha256=digest,
+                    model="qwen3:8b", approved_model="qwen3:8b", workspace=ws,
+                    approved_workspace=ws, expected_head=head)
+        verify_provenance(**(args | changes))
+    verify()
+    for changes in (dict(model="other"),dict(expected_head="0"*40),
+                    dict(workspace=tmp_path),dict(approved_sha256="0"*64)):
+        with pytest.raises(ValueError):
+            verify(**changes)
+    exe.write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        verify()
