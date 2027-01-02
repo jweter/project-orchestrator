@@ -818,6 +818,22 @@ def generated_change_failure(ws:Path,base:str,paths:list[str],slice_authority:di
         return quality
     return diff_anomaly_failure(ws,base)
 
+def screen_ghost_candidate(ws:Path,base:str,authority:dict[str,Any])->list[str]:
+    """Read-only screening, not acceptance or permission to publish."""
+    if not isinstance(authority,dict) or not authority.get("allowed_paths"):
+        raise ValueError("GHOST_SCOPE_REQUIRED")
+    paths=changed_paths(ws,base)
+    if not paths:
+        raise ValueError("NO_OP")
+    failure=slice_path_failure(paths,authority)
+    if failure:
+        raise ValueError(failure)
+    failure=generated_change_failure(ws,base,paths,authority)
+    if failure:
+        raise ValueError(failure)
+    return paths
+
+
 def repair_prompt(repo:str,failure:str,paths:list[str],state_path:Path|None=None)->str:
     learned=[]
     if state_path is not None:
