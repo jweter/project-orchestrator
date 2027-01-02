@@ -206,3 +206,26 @@ def test_candidate_scope_includes_staged_and_renamed_paths(tmp_path):
     (tmp_path/"staged.txt").write_text("new")
     git("add","staged.txt")
     assert set(changed_paths(tmp_path,head))=={"original.txt","renamed.txt","staged.txt"}
+
+def test_ghost_candidate_screen_rejects_noop_and_outside_scope(tmp_path):
+    import subprocess
+    from scripts.autonomous_slice_builder import screen_ghost_candidate
+    def git(*args):
+        return subprocess.check_output(["git","-C",str(tmp_path),*args],text=True).strip()
+    git("init")
+    (tmp_path/"allowed.txt").write_text("base")
+    git("add",".")
+    git("-c","user.name=Fixture","-c","user.email=f@example.invalid","commit","-m","base")
+    head=git("rev-parse","HEAD")
+    authority={"allowed_paths":["allowed.txt"],"forbidden_paths":[]}
+    with pytest.raises(ValueError,match="NO_OP"):
+        screen_ghost_candidate(tmp_path,head,authority)
+    (tmp_path/"outside.txt").write_text("outside")
+    with pytest.raises(ValueError,match="slice_path_outside_authority"):
+        screen_ghost_candidate(tmp_path,head,authority)
+    assert (tmp_path/"outside.txt").exists()
+
+def test_ghost_candidate_screen_requires_explicit_scope(tmp_path):
+    from scripts.autonomous_slice_builder import screen_ghost_candidate
+    with pytest.raises(ValueError,match="GHOST_SCOPE_REQUIRED"):
+        screen_ghost_candidate(tmp_path,"a"*40,{})
