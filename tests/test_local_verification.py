@@ -197,3 +197,23 @@ def test_invalid_policy_rejected():
         VerificationPolicy("jweter/project-orchestrator", ("tests", "tests"))
     with pytest.raises(VerificationError, match="INVALID_CHECK_POLICY"):
         VerificationPolicy("jweter/project-orchestrator", ())
+
+def test_ghost_receipt_boundary(case):
+    from project_orchestrator.local_verification import verify_ghost_receipt
+    repo,sha,owner,evidence,policy,payload=case
+    refs=LocalGitRefs(repo,owner_state_root=owner)
+    refs.protect("candidate","fixture",sha)
+    args=dict(repo=repo,expected_sha=sha,evidence_path=evidence,policy=policy,
+              owner_state_root=owner,candidate_refs=refs,candidate_id="fixture",
+              verifier_root=evidence.parent/"verifier")
+    args["verifier_root"].mkdir()
+    trusted=args["verifier_root"]/"receipt.json"
+    trusted.write_bytes(evidence.read_bytes())
+    with pytest.raises(VerificationError,match="RECEIPT_OUTSIDE"):
+        verify_ghost_receipt(**args)
+    args["evidence_path"]=trusted
+    assert verify_ghost_receipt(**args).head_sha==sha
+    payload["head_sha"]="f"*40
+    trusted.write_text(json.dumps(payload))
+    with pytest.raises(VerificationError,match="NOT_EXACT_GREEN"):
+        verify_ghost_receipt(**args)
