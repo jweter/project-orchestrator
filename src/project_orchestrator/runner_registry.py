@@ -79,6 +79,7 @@ def default_runner_registry(*,probe_external:bool=True)->RunnerRegistry:
         # exclusive local Ollama lock, so this raises pipeline parallelism without
         # oversubscribing the scarce model server.
         RunnerManifest("aider-ollama",frozenset({"code","local","windows","offline"}),3,30),
+        RunnerManifest("ghost-ollama",frozenset({"code","local","windows","ghost"}),1,40,False),
         RunnerManifest("codex",frozenset({"code","review"}),2,10,False),
         RunnerManifest("claude-code",frozenset({"code","review","local","windows","offline"}),3,20,claude_enabled),
     ])
