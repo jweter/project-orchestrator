@@ -238,3 +238,26 @@ def test_forced_worker_process_kill_resumes_only_third_verified_change(
 
 if __name__ == "__main__":
     raise SystemExit(worker(Path(sys.argv[2]), sys.argv[1]))
+
+def test_launcher_rejects_real_terminated_process_with_fresh_checkpoint(tmp_path):
+    import socket
+    from scripts.launch_persistent_supervisor import verified_identity
+    from scripts.autonomous_slice_builder import process_start_fingerprint
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        fingerprint = process_start_fingerprint(child.pid)
+        assert fingerprint
+        proc = {"process_instance_id":"candidate","burst_id":"burst",
+                "worker":{"instance_id":"candidate","host":socket.gethostname(),
+                          "pid":child.pid,"process_start_fingerprint":fingerprint}}
+        (tmp_path/"supervisor-process-instance.json").write_text(json.dumps(proc), encoding="utf-8")
+        from datetime import UTC, datetime
+        (tmp_path/"supervisor.json").write_text(json.dumps({
+            "process_instance_id":"candidate","burst_id":"burst",
+            "updated_at_utc":datetime.now(UTC).isoformat()}), encoding="utf-8")
+        assert verified_identity(tmp_path,"previous") is not None
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=10)
+    assert verified_identity(tmp_path,"previous") is None
