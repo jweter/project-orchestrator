@@ -269,3 +269,27 @@ def test_ghost_consecutive_acceptance_cycles(case):
         assert state.acceptance_intent(candidate)["state"]=="COMMITTED"
         base=target
     assert state.pending_acceptances()==[]
+
+def test_ghost_acceptance_unlocks_exactly_one_next_claim(case):
+    from project_orchestrator.local_acceptance import accept_ghost_candidate
+    from project_orchestrator.local_dispatch_event_claim import claim_accepted_next, DispatchFenceError
+    repo,owner,refs,state,base,target,evidence,policy,payload=case
+    root=evidence.parent/"verifier"; root.mkdir()
+    trusted=root/"receipt.json"; trusted.write_bytes(evidence.read_bytes())
+    refs.protect("candidate","first",target)
+    args=dict(state=state,refs=refs,owner_state_root=owner,milestone_id="first",
+        controller={"mode":"candidate_mode","candidate_execution_authorized":True,
+                    "slices":[{"id":"next","state":"ELIGIBLE"}]},
+        handoffs={"next":{"slice_id":"next","state":"ELIGIBLE","repository":policy.repository,
+            "exact_base_sha":target,"requires_milestones":["first"],"worktree_name":"wt-next","branch":"next"}},
+        claims_path=state.path.parent/"claims.sqlite")
+    with pytest.raises(DispatchFenceError):
+        claim_accepted_next(**args)
+    accept_ghost_candidate(repo=repo,state=state,refs=refs,milestone_id="first",
+        accepted_base_sha=base,target_sha=target,evidence_path=trusted,
+        policy=policy,candidate_id="first",verifier_root=root)
+    claim=claim_accepted_next(**args)
+    assert claim.slice_id=="next"
+    assert claim.accepted_sha==target
+    with pytest.raises(DispatchFenceError,match="ALREADY_CLAIMED"):
+        claim_accepted_next(**args)
