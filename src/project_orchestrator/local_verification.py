@@ -184,3 +184,27 @@ ORCHESTRATOR_NATIVE_CHECKS = (
     "cli_validate",
     "reinvestment_plan_smoke",
 )
+
+def verify_ghost_receipt(*, repo: Path, expected_sha: str, evidence_path: Path,
+                         policy: VerificationPolicy, owner_state_root: Path,
+                         candidate_refs: LocalGitRefs, candidate_id: str,
+                         verifier_root: Path) -> VerifiedPreflight:
+    """Validate controller-selected evidence; directory ACLs remain a deployment gate."""
+    try:
+        root = verifier_root.resolve(strict=True)
+        evidence = evidence_path.resolve(strict=True)
+        workspace = repo.resolve(strict=True)
+        if (not root.is_dir() or evidence_path.is_symlink()
+                or not evidence.is_relative_to(root)
+                or root.is_relative_to(workspace)
+                or workspace.is_relative_to(root)):
+            raise VerificationError("RECEIPT_OUTSIDE_VERIFIER_BOUNDARY")
+    except OSError as exc:
+        raise VerificationError("RECEIPT_OUTSIDE_VERIFIER_BOUNDARY") from exc
+    if not candidate_id or candidate_refs is None:
+        raise VerificationError("CANDIDATE_REF_PAIR_REQUIRED")
+    if _git(workspace,"rev-parse","--path-format=absolute","--git-common-dir") != _git(candidate_refs.repo,"rev-parse","--path-format=absolute","--git-common-dir"):
+        raise VerificationError("CANDIDATE_REF_STORE_MISMATCH")
+    return verify_preflight(repo=workspace, expected_sha=expected_sha,
+        evidence_path=evidence, policy=policy, owner_state_root=owner_state_root,
+        candidate_refs=candidate_refs, candidate_id=candidate_id)
