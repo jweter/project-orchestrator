@@ -245,3 +245,27 @@ def test_ghost_durable_acceptance(case):
     assert receipt.head_sha==target
     assert refs.accepted()==target
     assert state.acceptance_intent("ghost-m1")["state"]=="COMMITTED"
+
+def test_ghost_consecutive_acceptance_cycles(case):
+    from project_orchestrator.local_acceptance import accept_ghost_candidate
+    repo,owner,refs,state,base,target,evidence,policy,payload=case
+    root=evidence.parent/"verifier"
+    root.mkdir()
+    trusted=root/"receipt.json"
+    for i in range(3):
+        if i:
+            (repo/"code.py").write_text(f"value = {i+2}\n",encoding="utf8")
+            git(repo,"add","code.py")
+            git(repo,"commit","-qm",f"candidate {i}")
+            target=git(repo,"rev-parse","HEAD")
+        candidate=f"cycle-{i}"
+        refs.protect("candidate",candidate,target)
+        trusted.write_text(json.dumps(dict(payload,head_sha=target)),encoding="utf8")
+        receipt=accept_ghost_candidate(repo=repo,state=state,refs=refs,
+            milestone_id=candidate,accepted_base_sha=base,target_sha=target,
+            evidence_path=trusted,policy=policy,candidate_id=candidate,verifier_root=root)
+        assert receipt.head_sha==target
+        assert refs.accepted()==target
+        assert state.acceptance_intent(candidate)["state"]=="COMMITTED"
+        base=target
+    assert state.pending_acceptances()==[]
