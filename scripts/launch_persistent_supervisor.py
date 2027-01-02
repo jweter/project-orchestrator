@@ -68,6 +68,17 @@ def start_network_guardian(repo:Path,state:Path)->bool:
         return False
     return True
 
+def live_process_identity(proc:dict)->bool:
+    """Require the recorded generation to identify a live local OS process."""
+    from project_orchestrator.recovery_manager import worker_liveness
+    worker=proc.get("worker")
+    return bool(isinstance(worker,dict)
+                and proc.get("process_instance_id")
+                and worker.get("instance_id")==proc["process_instance_id"]
+                and isinstance(worker.get("process_start_fingerprint"),str)
+                and worker["process_start_fingerprint"]
+                and worker_liveness(worker)=="ALIVE")
+
 def verified_identity(state:Path,before_id:str|None,*,now:datetime|None=None,max_age_seconds:int=900)->dict|None:
     proc=load(state/"supervisor-process-instance.json")
     sup=load(state/"supervisor.json")
@@ -78,6 +89,8 @@ def verified_identity(state:Path,before_id:str|None,*,now:datetime|None=None,max
     if sup.get("process_instance_id")!=instance or sup.get("burst_id")!=burst:
         return None
     if not supervisor_state_fresh(sup,now=now,max_age_seconds=max_age_seconds):
+        return None
+    if not live_process_identity(proc):
         return None
     return {"process_instance_id":instance,"burst_id":burst,
             "supervisor_status":sup.get("status"),"builder_status":sup.get("builder_status")}
@@ -104,6 +117,7 @@ def publication_blocked_generation_live(state:Path,active_id:str,*,now:datetime|
         active_id
         and proc.get("process_instance_id")==active_id
         and proc.get("burst_id")
+        and live_process_identity(proc)
         and heartbeat.get("process_instance_id")==active_id
         and heartbeat.get("burst_id")==proc.get("burst_id")
         and heartbeat.get("status")=="STATE_PUBLICATION_BLOCKED"
@@ -316,7 +330,7 @@ def main()->int:
                 and proc.get("process_instance_id")==active_id
                 and sup.get("process_instance_id")==active_id
                 and proc.get("burst_id") and sup.get("burst_id")==proc.get("burst_id")
-                and sup.get("updated_at_utc")):
+                and sup.get("updated_at_utc") and live_process_identity(proc)):
             if not supervisor_state_fresh(freshness,max_age_seconds=max(1,a.stale_seconds)):
                 request_stale_generation_handoff(state,active_id)
                 reclaim=reclaim_stalled_generation(state,active_id)
