@@ -1649,3 +1649,11 @@ def test_repeated_exhaustion_preserves_other_ledger_evidence(tmp_path: Path) -> 
     refill.log_event(tmp_path, "CAPABLE_NOT_DISPATCHED", PORTFOLIO[0], "RM-spent",
                      {"reason": "ATTEMPTS_EXHAUSTED"})
     assert len(refill.load_store(tmp_path)["ledger"]) == 4
+
+
+def test_spent_capable_head_does_not_hide_independent_capable_work(tmp_path, monkeypatch):
+    head_id = refill.item_id(PORTFOLIO[0], "cap-big", "big")
+    monkeypatch.setattr(refill.capable_builder, "spent_request_ids", lambda root: {head_id})
+    report = lookahead_report(tmp_path, [capability("cap-big", BIG),
+                                         capability("cap-next", {**BIG, "id": "next"})])
+    assert [r["slice"] for r in report["capable_requests"]] == ["big", "next"]
