@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import json
+import logging
 import msvcrt
 import os
 import re
@@ -216,14 +217,23 @@ def reconciled_terminal_slices() -> set[str]:
     return verified
 
 
-def runnable_handoffs(repair_db_path: Path | None = None) -> list[dict]:
+def runnable_handoffs(
+    repair_db_path: Path | None = None, *, repair_diagnostics: list[dict] | None = None,
+) -> list[dict]:
     """Resolve runnable SliceSpecs only from durable controller state + handoff packets."""
     payload = controller_payload()
+    repair_db_path = SLICE_LEASE_DB if repair_db_path is None else repair_db_path
+    blocked_parents = repair_blocked_parents(repair_db_path)
+    outcome_blocked = pending_outcome_slices(repair_db_path)
     resolved: list[dict] = []
     for row in payload["slices"]:
         if row["state"] not in RUNNABLE_SLICE_STATES:
             continue
         ident = row["id"]
+        # Already routed parents must not be parsed as fresh work. Their
+        # repair handoffs are validated independently below.
+        if ident in blocked_parents or ident in outcome_blocked:
+            continue
         packet_path = HANDOFF_DIR / (ident + ".json")
         try:
             packet = json.loads(packet_path.read_text("utf-8-sig"))
@@ -290,14 +300,14 @@ def runnable_handoffs(repair_db_path: Path | None = None) -> list[dict]:
             "work": work, "branch": branch, "base_sha": base_sha, "prompt": prompt,
             "parent_id": None, "repair": False,
         })
-    repair_db_path = SLICE_LEASE_DB if repair_db_path is None else repair_db_path
+    # Recheck durable exclusions after reading packets.
     blocked_parents = repair_blocked_parents(repair_db_path)
     outcome_blocked = pending_outcome_slices(repair_db_path)
     resolved = [
         task for task in resolved
         if task["id"] not in blocked_parents and task["id"] not in outcome_blocked
     ]
-    return queued_repair_handoffs(repair_db_path) + resolved
+    return queued_repair_handoffs(repair_db_path, diagnostics=repair_diagnostics) + resolved
 
 
 def handoff_queue_diagnostics() -> list[dict]:
@@ -1249,7 +1259,10 @@ def repair_blocked_parents(path: Path = SLICE_LEASE_DB) -> set[str]:
         db.close()
 
 
-def queued_repair_handoffs(path: Path = SLICE_LEASE_DB) -> list[dict]:
+def queued_repair_handoffs(
+    path: Path = SLICE_LEASE_DB, *, diagnostics: list[dict] | None = None,
+) -> list[dict]:
+    """Return valid repair tasks; isolate only explicitly invalid individual rows."""
     if not path.exists():
         return []
     db = _lease_connect(path)
@@ -1262,69 +1275,126 @@ def queued_repair_handoffs(path: Path = SLICE_LEASE_DB) -> list[dict]:
         db.close()
     tasks: list[dict] = []
     for row in rows:
-        repair_id = str(row["repair_id"])
-        parent_id = str(row["parent_slice_id"])
-        packet_path = HANDOFF_DIR / (parent_id + ".json")
         try:
-            packet = json.loads(packet_path.read_text("utf-8-sig"))
-            changed = json.loads(row["changed_paths_json"])
-            required_tests = json.loads(row["required_tests_json"])
-        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
-            raise RuntimeError("REPAIR_HANDOFF_UNVERIFIED:" + repair_id) from exc
-        parent_allowed = packet.get("allowed_paths")
-        forbidden = packet.get("forbidden", [])
-        if not isinstance(parent_allowed, list) or not set(changed).issubset(set(parent_allowed)):
-            raise RuntimeError("REPAIR_PATH_SCOPE_INVALID:" + repair_id)
-        # A failed builder may have changed only one declared file. The repair
-        # still needs the complete parent source/test scope to finish that slice.
-        repair_paths = list(parent_allowed)
-        # Repository-aware source-root (2026-10-18): same trusted, closed
-        # mapping as runnable_handoffs() above and
-        # accepted_event_dispatch_coordinator.py's own
-        # _require_exact_handoff_task -- not duplicated, reused.
-        from accepted_event_dispatch_coordinator import _source_root_for_repository
-        repair_source_root = _source_root_for_repository(packet.get("repository"))
-        sources = [item for item in repair_paths if isinstance(item, str) and item.startswith(repair_source_root)]
-        tests = [item for item in repair_paths if isinstance(item, str) and item.startswith("tests/")]
-        if len(sources) != 1 or len(tests) != 1 or len(repair_paths) != 2:
-            raise RuntimeError("REPAIR_PATH_SHAPE_UNSUPPORTED:" + repair_id)
-        if not isinstance(required_tests, list) or not required_tests:
-            raise RuntimeError("REPAIR_TESTS_INVALID:" + repair_id)
-        base_sha = str(row["candidate_head"])
-        _validate_slice_identity(repair_id, base_sha)
-        worktree_name = repair_id.lower() + "-worker-1"
-        work = (BASE / worktree_name).resolve()
-        if work.parent != BASE.resolve():
-            raise RuntimeError("REPAIR_WORKTREE_ESCAPES_ROOT:" + repair_id)
-        for item in repair_paths:
-            if not (work / item).resolve().is_relative_to(work):
-                raise RuntimeError("REPAIR_PATH_ESCAPES_WORKTREE:" + repair_id)
-        branch = "iron-god/repair/" + repair_id.lower()
-        prompt = (
-            "Repair parent slice " + parent_id
-            + ". Failure signature: " + str(row["failure_signature"])
-            + ". Reproduce: " + str(row["reproduce"])
-            + ". Assertion/trace: " + str(row["assertion_trace"])
-            + ". Sanitized log: " + str(row["sanitized_log"])
-            + ". Environment: " + str(row["environment_fingerprint"])
-            + ". Suspected root cause: " + str(row["suspected_root_cause"])
-            + ". Required tests: " + "; ".join(str(x) for x in required_tests)
-            + ". Previously changed paths: " + ", ".join(changed)
-            + ". Allowed repair paths: " + ", ".join(repair_paths)
-            + ". Forbidden: " + "; ".join(str(x) for x in forbidden)
-        )
-        tasks.append({
-            "id": repair_id,
-            "parent_id": parent_id,
-            "repair": True,
-            "source": sources[0],
-            "tests": tests[0],
-            "work": work,
-            "branch": branch,
-            "base_sha": base_sha,
-            "prompt": prompt,
-        })
+            tasks.append(_repair_handoff_task(row))
+        except _RepairHandoffInvalid as exc:
+            diagnostic = {
+                "repair_id": str(row["repair_id"]),
+                "parent_slice_id": str(row["parent_slice_id"]),
+                "reason": str(exc),
+            }
+            if diagnostics is not None:
+                diagnostics.append(diagnostic)
+            logging.getLogger(__name__).warning("Repair handoff blocked: %s", diagnostic)
+            # Do not mutate repair state, lease ownership or retry budgets.
+            # A repaired packet can be re-evaluated on the next scan.
     return tasks
+
+
+class _RepairHandoffInvalid(RuntimeError):
+    """A named per-row validation failure, not a queue-wide infrastructure failure."""
+
+
+def _repair_handoff_task(row: sqlite3.Row) -> dict:
+    repair_id = str(row["repair_id"])
+    parent_id = str(row["parent_slice_id"])
+    if (not parent_id or not repair_id or Path(parent_id).name != parent_id
+            or Path(repair_id).name != repair_id
+            or parent_id in {".", ".."} or repair_id in {".", ".."}
+            or any(ch in parent_id + repair_id for ch in "/\\:\x00")):
+        raise _RepairHandoffInvalid("REPAIR_HANDOFF_IDENTITY_INVALID")
+    packet_path = HANDOFF_DIR / (parent_id + ".json")
+    try:
+        packet_parent = packet_path.resolve().parent
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise _RepairHandoffInvalid("REPAIR_HANDOFF_PATH_INVALID") from exc
+    if packet_parent != HANDOFF_DIR.resolve():
+        raise _RepairHandoffInvalid("REPAIR_HANDOFF_PATH_INVALID")
+    try:
+        packet = json.loads(packet_path.read_text("utf-8-sig"))
+        changed = json.loads(row["changed_paths_json"])
+        required_tests = json.loads(row["required_tests_json"])
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        raise _RepairHandoffInvalid("REPAIR_HANDOFF_UNVERIFIED") from exc
+    if (not isinstance(packet, dict) or packet.get("schema_version") != 1
+            or packet.get("slice_id") != parent_id):
+        raise _RepairHandoffInvalid("REPAIR_HANDOFF_IDENTITY_INVALID")
+    parent_allowed = packet.get("allowed_paths")
+    forbidden = packet.get("forbidden", [])
+
+    def safe_paths(value):
+        return isinstance(value, list) and all(
+            isinstance(item, str) and item and not Path(item).is_absolute()
+            and ".." not in Path(item).parts and "\x00" not in item and ":" not in item
+            for item in value
+        )
+
+    if (not safe_paths(parent_allowed) or not safe_paths(changed)
+            or not set(changed).issubset(set(parent_allowed))):
+        raise _RepairHandoffInvalid("REPAIR_PATH_SCOPE_INVALID")
+    if not isinstance(forbidden, list) or not all(isinstance(item, str) for item in forbidden):
+        raise _RepairHandoffInvalid("REPAIR_FORBIDDEN_INVALID")
+    # A failed builder may have changed only one declared file. The repair
+    # still needs the complete parent source/test scope to finish that slice.
+    repair_paths = list(parent_allowed)
+    # Repository-aware source-root (2026-10-18): same trusted, closed
+    # mapping as runnable_handoffs() above and
+    # accepted_event_dispatch_coordinator.py's own
+    # _require_exact_handoff_task -- not duplicated, reused.
+    from accepted_event_dispatch_coordinator import _source_root_for_repository
+    repository = packet.get("repository")
+    if not isinstance(repository, str) or not repository:
+        raise _RepairHandoffInvalid("REPAIR_REPOSITORY_INVALID")
+    repair_source_root = _source_root_for_repository(repository)
+    sources = [item for item in repair_paths if isinstance(item, str) and item.startswith(repair_source_root)]
+    tests = [item for item in repair_paths if isinstance(item, str) and item.startswith("tests/")]
+    if len(sources) != 1 or len(tests) != 1 or len(repair_paths) != 2:
+        raise _RepairHandoffInvalid("REPAIR_PATH_SHAPE_UNSUPPORTED")
+    if (not isinstance(required_tests, list) or not required_tests
+            or not all(isinstance(item, str) and item for item in required_tests)):
+        raise _RepairHandoffInvalid("REPAIR_TESTS_INVALID")
+    base_sha = str(row["candidate_head"])
+    try:
+        _validate_slice_identity(repair_id, base_sha)
+    except RuntimeError as exc:
+        if str(exc) not in {"SLICE_ID_INVALID", "SLICE_BASE_SHA_INVALID"}:
+            raise
+        raise _RepairHandoffInvalid(str(exc)) from exc
+    worktree_name = repair_id.lower() + "-worker-1"
+    try:
+        work = (BASE / worktree_name).resolve()
+        resolved_paths = [(work / item).resolve() for item in repair_paths]
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise _RepairHandoffInvalid("REPAIR_PATH_UNVERIFIED") from exc
+    if work.parent != BASE.resolve():
+        raise _RepairHandoffInvalid("REPAIR_WORKTREE_ESCAPES_ROOT")
+    if any(not item.is_relative_to(work) for item in resolved_paths):
+        raise _RepairHandoffInvalid("REPAIR_PATH_ESCAPES_WORKTREE")
+    branch = "iron-god/repair/" + repair_id.lower()
+    prompt = (
+        "Repair parent slice " + parent_id
+        + ". Failure signature: " + str(row["failure_signature"])
+        + ". Reproduce: " + str(row["reproduce"])
+        + ". Assertion/trace: " + str(row["assertion_trace"])
+        + ". Sanitized log: " + str(row["sanitized_log"])
+        + ". Environment: " + str(row["environment_fingerprint"])
+        + ". Suspected root cause: " + str(row["suspected_root_cause"])
+        + ". Required tests: " + "; ".join(str(x) for x in required_tests)
+        + ". Previously changed paths: " + ", ".join(changed)
+        + ". Allowed repair paths: " + ", ".join(repair_paths)
+        + ". Forbidden: " + "; ".join(str(x) for x in forbidden)
+    )
+    return {
+        "id": repair_id,
+        "parent_id": parent_id,
+        "repair": True,
+        "source": sources[0],
+        "tests": tests[0],
+        "work": work,
+        "branch": branch,
+        "base_sha": base_sha,
+        "prompt": prompt,
+    }
 
 
 def resources() -> bool:
@@ -1919,11 +1989,13 @@ def main() -> int:
         )
         payload = controller_payload()
         terminal = sorted(reconciled_terminal_slices())
-        queue = runnable_handoffs()
+        repair_diagnostics: list[dict] = []
+        queue = runnable_handoffs(repair_diagnostics=repair_diagnostics)
         next_slice = queue[0]["id"] if queue else None
         if payload["mode"] == "shadow_state_only":
             publish("SHADOW_READY", terminal=terminal, next_slice=next_slice,
                     handoff_queue_diagnostics=handoff_queue_diagnostics(),
+                    repair_queue_diagnostics=repair_diagnostics,
                     reconciled_outcomes=[item["slice_id"] for item in recovered])
             return 0
         if payload.get("candidate_execution_authorized") is not True:
