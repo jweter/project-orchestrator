@@ -466,6 +466,25 @@ def claim_execution_grant(path:Path,repo:str,expected_sha:str,lifecycle_path:Pat
     finally:
         _release_lifecycle_lock(handle)
 
+def _run_ghost_fixture_pipeline(grant,repo,head,worker,request,owner_check,provenance_check):
+    """Fixture orchestration only; never called by production dispatch."""
+    import io
+    from project_orchestrator.execution_runtime import NativeWindowsRuntime
+    from project_orchestrator.ghost_adapter import validate_result
+    def check():
+        owner_check()
+        require_ghost_claim(grant,repo,head,worker)
+    check()
+    provenance_check()
+    with ollama_builder_lease(check):
+        provenance_check()
+        check()
+        result=NativeWindowsRuntime().execute_supervised(request,check,interval=.05)
+        check()
+        validate_result(io.BytesIO(result.stdout.encode("utf-8")),result.returncode)
+        return result
+
+
 def require_ghost_claim(path:Path,repo:str,expected_sha:str,worker:dict[str,Any])->None:
     """Read-only binding check; not a substitute for owner authority or containment."""
     try:

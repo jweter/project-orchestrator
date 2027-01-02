@@ -159,3 +159,35 @@ def test_provenance_rejects_binary_model_and_workspace_drift(tmp_path):
     exe.write_bytes(b"changed")
     with pytest.raises(ValueError):
         verify()
+
+@pytest.mark.parametrize("outcome",["success","failure","revoked"])
+def test_integrated_fixture(tmp_path,monkeypatch,outcome):
+    import sys,json,os,hashlib,subprocess
+    from scripts import autonomous_slice_builder as b
+    from project_orchestrator.ghost_adapter import verify_provenance
+    ws=tmp_path/"repo"; ws.mkdir()
+    subprocess.run(["git","init",str(ws)],check=True)
+    subprocess.run(["git","-C",str(ws),"-c","user.name=Fixture","-c","user.email=f@example.invalid","commit","--allow-empty","-m","base"],check=True)
+    head=subprocess.check_output(["git","-C",str(ws),"rev-parse","HEAD"],text=True).strip()
+    grant=tmp_path/"grant.json"
+    grant.write_text(json.dumps(dict(schema_version=5,grant_id="g",execution_slice=dict(repository="owner/repo",exact_head=head,capability_id="c",slice_id="s",objective="fix",acceptance=["test"],runner_id="ghost-ollama",execution_runtime="native-windows"))))
+    worker=b.worker_incarnation()
+    assert b.claim_execution_grant(grant,"owner/repo",head,worker=worker)
+    lock=tmp_path/"lock"; monkeypatch.setenv("EXPONENTIAL_OLLAMA_LOCK_DIR",str(lock))
+    exe=tmp_path/"ghost.exe"; exe.write_bytes(b"fixture")
+    def provenance():
+        verify_provenance(executable=exe,approved_executable=exe,approved_sha256=hashlib.sha256(b"fixture").hexdigest(),model="qwen3:8b",approved_model="qwen3:8b",workspace=ws,approved_workspace=ws,expected_head=head)
+    def owner():
+        if outcome=="revoked" and (ws/"edit.txt").exists():
+            raise RuntimeError("revoked")
+    script="import pathlib,time; pathlib.Path('edit.txt').write_text('fixture'); "+("time.sleep(10); " if outcome=="revoked" else "")+"print('{\"session\":\"s\",\"kind\":\"started\"}'); print('{\"session\":\"s\",\"kind\":\"ended\",\"ok\":"+("false" if outcome=="failure" else "true")+"}')"
+    from project_orchestrator.execution_runtime import RuntimeRequest
+    req=RuntimeRequest((sys.executable,"-c",script),ws,{"SystemRoot":os.environ.get("SystemRoot","")},15,inherit_env=False,max_output_bytes=4096)
+    args=(grant,"owner/repo",head,worker,req,owner,provenance)
+    if outcome=="success":
+        assert b._run_ghost_fixture_pipeline(*args).returncode==0
+    else:
+        with pytest.raises((ValueError,RuntimeError)):
+            b._run_ghost_fixture_pipeline(*args)
+    assert not lock.exists()
+    assert (ws/"edit.txt").read_text()=="fixture"
