@@ -1097,7 +1097,7 @@ def record_failure_and_queue_repair(
     for name, value in required_text.items():
         if not isinstance(value, str) or not value.strip() or len(value) > limits[name]:
             raise RuntimeError("REPAIR_EVIDENCE_INVALID:" + name)
-    if max_same_signature_attempts < 1:
+    if type(max_same_signature_attempts) is not int or max_same_signature_attempts < 1:
         raise RuntimeError("REPAIR_BUDGET_INVALID")
     if not isinstance(changed_paths, list) or not all(
         isinstance(item, str) and item and not Path(item).is_absolute()
@@ -1150,7 +1150,11 @@ def record_failure_and_queue_repair(
             "WHERE parent_slice_id=?", (parent_slice_id,)
         ).fetchone()[0])
         repair_id = f"{parent_slice_id}-R{seq:02d}"
-        state = "QUARANTINED" if attempts > max_same_signature_attempts else "REPAIR_QUEUED"
+        # The parent budget is durable across changing failure signatures.
+        # Sequence includes every historical repair, including quarantines.
+        state = "QUARANTINED" if (
+            attempts > max_same_signature_attempts or seq > max_same_signature_attempts
+        ) else "REPAIR_QUEUED"
         db.execute(
             "INSERT INTO repair_slices VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
