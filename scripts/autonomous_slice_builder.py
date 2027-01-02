@@ -515,6 +515,25 @@ def claim_execution_grant(path:Path,repo:str,expected_sha:str,lifecycle_path:Pat
     finally:
         _release_lifecycle_lock(handle)
 
+def require_ghost_claim(path:Path,repo:str,expected_sha:str,worker:dict[str,Any])->None:
+    """Read-only binding check; not a substitute for owner authority or containment."""
+    try:
+        if execution_identity_matches(path,"ghost-ollama","native-windows") is not True:
+            raise ValueError("runner/runtime mismatch")
+        authority=execution_slice_authority(path,repo,expected_sha)
+        grant=json.loads(path.read_text(encoding="utf-8"))
+        lifecycle=json.loads(lifecycle_path_for_grant(path).read_text(encoding="utf-8"))
+        record=lifecycle["grants"][grant["grant_id"]]
+        if (authority is None or record["state"]!="CLAIMED"
+                or record["expected_sha"]!=expected_sha
+                or repo not in record["authorized_repositories"]
+                or record["execution_slice"]!=authority
+                or not worker or record["worker"]!=worker):
+            raise ValueError("claim mismatch")
+    except (OSError,ValueError,KeyError,TypeError,AttributeError) as exc:
+        raise RuntimeError("GHOST_GRANT_BINDING_INVALID") from exc
+
+
 def advance_grant_stage(grant_path:Path,stage:str,**evidence:Any)->bool:
     """Durably record execution progress without clobbering another grant."""
     lifecycle=lifecycle_path_for_grant(grant_path)
