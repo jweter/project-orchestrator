@@ -225,3 +225,23 @@ def test_unrelated_repository_cannot_use_ref_store(case):
             evidence_path=evidence,
             policy=policy,
         )
+
+def test_ghost_durable_acceptance(case):
+    from project_orchestrator.local_acceptance import accept_ghost_candidate
+    repo,owner,refs,state,base,target,evidence,policy,payload=case
+    refs.protect("candidate","fixture",target)
+    root=evidence.parent/"verifier"
+    root.mkdir()
+    trusted=root/"receipt.json"
+    trusted.write_bytes(evidence.read_bytes())
+    args=dict(repo=repo,state=state,refs=refs,milestone_id="ghost-m1",
+        accepted_base_sha=base,target_sha=target,evidence_path=trusted,
+        policy=policy,candidate_id="fixture",verifier_root=root)
+    with pytest.raises(ValueError,match="RECEIPT_OUTSIDE"):
+        accept_ghost_candidate(**(args | {"evidence_path":evidence}))
+    assert refs.accepted()==base
+    assert state.acceptance_intent("ghost-m1") is None
+    receipt=accept_ghost_candidate(**args)
+    assert receipt.head_sha==target
+    assert refs.accepted()==target
+    assert state.acceptance_intent("ghost-m1")["state"]=="COMMITTED"

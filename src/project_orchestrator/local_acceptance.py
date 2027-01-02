@@ -72,10 +72,19 @@ def _verify(
     evidence_path: Path,
     policy: VerificationPolicy,
     refs: LocalGitRefs,
+    ghost_boundary: tuple[str, Path] | None = None,
 ) -> VerifiedPreflight:
     _owner(refs)
     try:
-        receipt = verify_preflight(
+        verifier = verify_preflight
+        extra = {}
+        if ghost_boundary is not None:
+            from project_orchestrator.local_verification import verify_ghost_receipt
+            verifier = verify_ghost_receipt
+            extra = dict(candidate_refs=refs, candidate_id=ghost_boundary[0],
+                         verifier_root=ghost_boundary[1])
+        receipt = verifier(
+            **extra,
             repo=repo,
             expected_sha=target_sha,
             evidence_path=evidence_path,
@@ -98,6 +107,7 @@ def prepare_verified_acceptance(
     target_sha: str,
     evidence_path: Path,
     policy: VerificationPolicy,
+    ghost_boundary: tuple[str, Path] | None = None,
 ) -> VerifiedPreflight:
     """Verify target, protect its milestone ref, then durably prepare SQLite.
 
@@ -110,6 +120,7 @@ def prepare_verified_acceptance(
         evidence_path=evidence_path,
         policy=policy,
         refs=refs,
+        ghost_boundary=ghost_boundary,
     )
     if receipt.repository != policy.repository or receipt.head_sha != target_sha:
         raise AcceptanceError("VERIFIED_RECEIPT_IDENTITY_MISMATCH")
@@ -125,6 +136,7 @@ def prepare_verified_acceptance(
             "evidence_path": str(Path(evidence_path)),
             "result_count": receipt.result_count,
             "controller": "IG-034",
+            "ghost_boundary": [ghost_boundary[0], str(ghost_boundary[1].resolve())] if ghost_boundary else None,
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -153,6 +165,7 @@ def commit_or_recover_prepared_acceptance(
     milestone_id: str,
     evidence_path: Path,
     policy: VerificationPolicy,
+    ghost_boundary: tuple[str, Path] | None = None,
 ) -> VerifiedPreflight:
     """Revalidate a prepared intent, perform/recover Git CAS, then finalize.
 
@@ -167,6 +180,10 @@ def commit_or_recover_prepared_acceptance(
         raise AcceptanceError("ACCEPTANCE_INTENT_MISSING")
     if intent["state"] == "COMMITTED":
         raise AcceptanceError("ACCEPTANCE_ALREADY_COMMITTED")
+    context = json.loads(intent["context_json"])
+    boundary = [ghost_boundary[0], str(ghost_boundary[1].resolve())] if ghost_boundary else None
+    if context.get("ghost_boundary") != boundary:
+        raise AcceptanceError("GHOST_BOUNDARY_CHANGED")
     if intent["repository"] != policy.repository:
         raise AcceptanceError("ACCEPTANCE_REPOSITORY_MISMATCH")
 
@@ -189,6 +206,7 @@ def commit_or_recover_prepared_acceptance(
         evidence_path=evidence_path,
         policy=policy,
         refs=refs,
+        ghost_boundary=ghost_boundary,
     )
     if receipt.evidence_sha256 != intent["verification_sha256"]:
         raise AcceptanceError("VERIFICATION_RECEIPT_CHANGED")
@@ -220,6 +238,7 @@ def commit_or_recover_prepared_acceptance(
         evidence_path=evidence_path,
         policy=policy,
         refs=refs,
+        ghost_boundary=ghost_boundary,
     )
     if (
         receipt_after.evidence_sha256 != intent["verification_sha256"]
@@ -236,3 +255,23 @@ def commit_or_recover_prepared_acceptance(
         raise AcceptanceError(f"STATE_FINALIZE_FAILED:{exc}") from exc
     _owner(refs)
     return receipt_after
+
+def accept_ghost_candidate(*, repo: Path, state: LocalFirstState, refs: LocalGitRefs,
+                           milestone_id: str, accepted_base_sha: str, target_sha: str,
+                           evidence_path: Path, policy: VerificationPolicy,
+                           candidate_id: str, verifier_root: Path) -> VerifiedPreflight:
+    """Controller-only composition; production dispatch remains disabled."""
+    if accepted_base_sha == target_sha:
+        raise AcceptanceError("NO_OP")
+    boundary = (candidate_id, verifier_root)
+    if state.acceptance_intent(milestone_id) is None:
+        prepare_verified_acceptance(repo=repo,state=state,refs=refs,
+            milestone_id=milestone_id,accepted_base_sha=accepted_base_sha,
+            target_sha=target_sha,evidence_path=evidence_path,policy=policy,
+            ghost_boundary=boundary)
+    intent = state.acceptance_intent(milestone_id)
+    if intent["accepted_sha"] != target_sha or intent["accepted_base_sha"] != accepted_base_sha:
+        raise AcceptanceError("GHOST_INTENT_IDENTITY_MISMATCH")
+    return commit_or_recover_prepared_acceptance(repo=repo,state=state,refs=refs,
+        milestone_id=milestone_id,evidence_path=evidence_path,policy=policy,
+        ghost_boundary=boundary)
