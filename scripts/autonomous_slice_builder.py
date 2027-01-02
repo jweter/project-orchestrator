@@ -693,6 +693,8 @@ def run_claude_code(ws:Path,message:str)->subprocess.CompletedProcess[str]:
     return run(argv,ws,timeout=MAX_AIDER_SECONDS)
 
 def run_builder(ws:Path,message:str,runner_id:str|None)->subprocess.CompletedProcess[str]:
+    if runner_id=="ghost-ollama":
+        raise RuntimeError("GHOST_ACTIVATION_GATES_UNVERIFIED")
     if runner_id=="claude-code":
         return run_claude_code(ws,message)
     if runner_id in {None,"aider-ollama"}:
