@@ -639,11 +639,12 @@ def _ollama_lock_dir()->Path:
         str(Path.home()/".exponential-engine"/"locks"/"ollama-aider"),
     ))
 
-def _acquire_ollama_lock()->Path:
+def _acquire_ollama_lock(authority_check=lambda: None)->Path:
     lock=_ollama_lock_dir()
     lock.parent.mkdir(parents=True,exist_ok=True)
     deadline=time.monotonic()+MAX_AIDER_SECONDS
     while True:
+        authority_check()
         try:
             lock.mkdir()
             (lock/"owner").write_text(f"{os.getpid()}\n{time.time()}\n",encoding="utf-8")
@@ -669,6 +670,19 @@ def _acquire_ollama_lock()->Path:
             if time.monotonic()>=deadline:
                 raise TimeoutError("timed out waiting for exclusive local Ollama builder slot")
             time.sleep(1)
+
+from contextlib import contextmanager
+
+@contextmanager
+def ollama_builder_lease(authority_check):
+    """Share the existing local model slot; recheck authority after waiting."""
+    lock=_acquire_ollama_lock(authority_check)
+    try:
+        authority_check()
+        yield lock
+    finally:
+        shutil.rmtree(lock,ignore_errors=True)
+
 
 def aider_invocation(message:str,files:list[str]|None=None)->tuple[list[str],dict[str,str]]:  # shared by builder + Canon worker
     env=os.environ.copy()

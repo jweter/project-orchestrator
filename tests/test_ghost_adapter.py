@@ -76,3 +76,36 @@ def test_supervised_revocation_prevents_launch(tmp_path):
     with pytest.raises(RuntimeError,match="owner revoked"):
         NativeWindowsRuntime().execute_supervised(request,denied,interval=.05)
     assert not marker.exists()
+
+def test_ollama_lease_rechecks_authority_and_releases(tmp_path, monkeypatch):
+    from scripts import autonomous_slice_builder as builder
+    lock = tmp_path / "ollama"
+    monkeypatch.setenv("EXPONENTIAL_OLLAMA_LOCK_DIR", str(lock))
+    with pytest.raises(RuntimeError, match="revoked"):
+        with builder.ollama_builder_lease(lambda: None):
+            assert lock.is_dir()
+            raise RuntimeError("revoked")
+    assert not lock.exists()
+
+def test_ollama_lease_denied_before_acquisition(tmp_path, monkeypatch):
+    from scripts import autonomous_slice_builder as builder
+    lock = tmp_path / "ollama"
+    monkeypatch.setenv("EXPONENTIAL_OLLAMA_LOCK_DIR", str(lock))
+    def denied():
+        raise RuntimeError("revoked")
+    with pytest.raises(RuntimeError, match="revoked"):
+        with builder.ollama_builder_lease(denied):
+            pytest.fail("unauthorized lease")
+    assert not lock.exists()
+
+def test_ollama_lease_revocation_after_acquisition(tmp_path, monkeypatch):
+    from scripts import autonomous_slice_builder as builder
+    lock = tmp_path / "ollama"
+    monkeypatch.setenv("EXPONENTIAL_OLLAMA_LOCK_DIR", str(lock))
+    def check():
+        if lock.exists():
+            raise RuntimeError("revoked")
+    with pytest.raises(RuntimeError, match="revoked"):
+        with builder.ollama_builder_lease(check):
+            pytest.fail("revoked lease")
+    assert not lock.exists()
