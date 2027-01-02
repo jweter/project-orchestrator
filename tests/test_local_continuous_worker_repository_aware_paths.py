@@ -232,3 +232,20 @@ def test_queued_repair_handoffs_knowledge_engine_core_layout(worker_module):
     assert repairs[0]["source"] == "knowledge_engine/hybrid_search.py"
     assert repairs[0]["tests"] == "tests/test_hybrid_search.py"
     assert repairs[0]["repair"] is True
+
+def test_parent_repair_budget_survives_changing_signatures(worker_module):
+    w=worker_module
+    parent="IG-REPAIR-BOUND"
+    current=parent
+    for i in range(4):
+        lease=w.claim_slice_lease(slice_id=current,base_sha="a"*40,owner_pid=1,
+            ttl_seconds=1800,path=w.SLICE_LEASE_DB,now=1700000000.0)
+        result=w.record_failure_and_queue_repair(parent_slice_id=parent,
+            attempt_slice_id=current,attempt_id=lease["attempt_id"],generation=lease["generation"],
+            failure_signature=f"distinct-{i}",reproduce="pytest -q",assertion_trace="trace",
+            sanitized_log="log",environment_fingerprint="env",candidate_head="a"*40,
+            changed_paths=["src/proof.py"],suspected_root_cause="unknown",
+            required_tests=["tests/test_proof.py"],path=w.SLICE_LEASE_DB,now=1700000000.0)
+        assert result["state"]==("REPAIR_QUEUED" if i<3 else "QUARANTINED")
+        current=result["repair_id"]
+    assert [r["state"] for r in w.repair_snapshot(w.SLICE_LEASE_DB)]==["FAILED"]*3+["QUARANTINED"]
