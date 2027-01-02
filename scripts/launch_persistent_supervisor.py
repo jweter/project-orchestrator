@@ -68,7 +68,7 @@ def start_network_guardian(repo:Path,state:Path)->bool:
         return False
     return True
 
-def verified_identity(state:Path,before_id:str|None)->dict|None:
+def verified_identity(state:Path,before_id:str|None,*,now:datetime|None=None,max_age_seconds:int=900)->dict|None:
     proc=load(state/"supervisor-process-instance.json")
     sup=load(state/"supervisor.json")
     instance=proc.get("process_instance_id")
@@ -77,7 +77,7 @@ def verified_identity(state:Path,before_id:str|None)->dict|None:
         return None
     if sup.get("process_instance_id")!=instance or sup.get("burst_id")!=burst:
         return None
-    if not sup.get("updated_at_utc"):
+    if not supervisor_state_fresh(sup,now=now,max_age_seconds=max_age_seconds):
         return None
     return {"process_instance_id":instance,"burst_id":burst,
             "supervisor_status":sup.get("status"),"builder_status":sup.get("builder_status")}
@@ -197,7 +197,11 @@ def main()->int:
                    help="keep retrying until this launcher becomes authoritative")
     p.add_argument("--stale-seconds",type=int,default=900,
                    help="request graceful generation handoff after canonical supervisor state is this old")
-    a=p.parse_args();repo=Path(a.repo_root);state=Path(a.state_root)
+    p.add_argument("--max-launch-attempts",type=int,default=3)
+    a=p.parse_args()
+    if a.max_launch_attempts < 1:
+        p.error("--max-launch-attempts must be positive")
+    repo=Path(a.repo_root);state=Path(a.state_root)
     activate_repo_imports(repo)
     if not launcher_owner_gate(state):
         # Fail before creating state or spawning the network/reboot guardian.
@@ -215,7 +219,8 @@ def main()->int:
                                creationflags=flags,close_fds=True,env=supervisor_environment(repo))
     deadline=time.monotonic()+max(1,a.timeout_seconds)
     receipt={"schema_version":1,"requested_at_utc":datetime.now(UTC).isoformat(),
-             "launcher_pid":child.pid,"previous_process_instance_id":before,"status":"PENDING"}
+             "launcher_pid":child.pid,"previous_process_instance_id":before,"status":"PENDING",
+             "launch_attempts":1}
     atomic(state/"persistent-supervisor-launch.json",receipt)
     def owner_revoked()->bool:
         if launcher_owner_gate(state):
@@ -225,10 +230,19 @@ def main()->int:
         atomic(state/"persistent-supervisor-launch.json",receipt)
         return True
 
+    def retry_budget_exhausted()->bool:
+        if receipt["launch_attempts"] < a.max_launch_attempts:
+            return False
+        receipt.update({"status":"FAIL","reason":"RESTART_BUDGET_EXHAUSTED",
+                        "observed_at_utc":datetime.now(UTC).isoformat(),
+                        "child_returncode":child.poll()})
+        atomic(state/"persistent-supervisor-launch.json",receipt)
+        return True
+
     while time.monotonic()<deadline:
         if owner_revoked():
             return 3
-        identity=verified_identity(state,before)
+        identity=verified_identity(state,before,max_age_seconds=max(1,a.stale_seconds))
         if identity:
             receipt.update(identity);receipt["status"]="PASS";receipt["verified_at_utc"]=datetime.now(UTC).isoformat()
             atomic(state/"persistent-supervisor-launch.json",receipt);return 0
@@ -284,6 +298,9 @@ def main()->int:
                 before=active_id
                 if owner_revoked():
                     return 3
+                if retry_budget_exhausted():
+                    return 2
+                receipt["launch_attempts"]+=1
                 with log.open("ab") as out:
                     child=subprocess.Popen(cmd,cwd=repo,stdin=subprocess.DEVNULL,
                         stdout=out,stderr=subprocess.STDOUT,creationflags=flags,close_fds=True,
@@ -323,6 +340,9 @@ def main()->int:
                 before=active_id
                 if owner_revoked():
                     return 3
+                if retry_budget_exhausted():
+                    return 2
+                receipt["launch_attempts"]+=1
                 with log.open("ab") as out:
                     child=subprocess.Popen(cmd,cwd=repo,stdin=subprocess.DEVNULL,
                         stdout=out,stderr=subprocess.STDOUT,creationflags=flags,close_fds=True,env=supervisor_environment(repo))
@@ -336,6 +356,9 @@ def main()->int:
                 before=load(state/"supervisor-process-instance.json").get("process_instance_id")
                 if owner_revoked():
                     return 3
+                if retry_budget_exhausted():
+                    return 2
+                receipt["launch_attempts"]+=1
                 with log.open("ab") as out:
                     child=subprocess.Popen(cmd,cwd=repo,stdin=subprocess.DEVNULL,
                         stdout=out,stderr=subprocess.STDOUT,creationflags=flags,close_fds=True,env=supervisor_environment(repo))

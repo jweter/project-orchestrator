@@ -58,7 +58,7 @@ def test_supervisor_environment_prepends_src_to_existing_pythonpath(monkeypatch)
 def test_verified_identity_requires_new_matching_process_and_burst(tmp_path):
     write(tmp_path/"supervisor-process-instance.json",{"process_instance_id":"new","burst_id":"burst"})
     write(tmp_path/"supervisor.json",{"process_instance_id":"new","burst_id":"burst","updated_at_utc":"2026-01-01T00:00:00+00:00","status":"FLOW_DEGRADED","builder_status":"USER_ACTIVE"})
-    result=verified_identity(tmp_path,"old")
+    result=verified_identity(tmp_path,"old",now=datetime(2026,1,1,tzinfo=UTC))
     assert result["process_instance_id"]=="new"
     assert result["burst_id"]=="burst"
 
@@ -290,3 +290,36 @@ def test_launcher_stops_retrying_when_owner_revokes_during_startup(monkeypatch, 
     assert launcher.main() == 3
     assert len(calls) == 1
     assert json.loads((state / "persistent-supervisor-launch.json").read_text())["status"] == "OWNER_CONTROL_ACTIVE_OR_UNVERIFIED"
+
+def test_restart_budget_is_bounded_when_child_keeps_exiting(monkeypatch, tmp_path):
+    import scripts.launch_persistent_supervisor as launcher
+    state = tmp_path / "state"
+    state.mkdir()
+    authorize(state)
+    monkeypatch.setattr(launcher, "start_network_guardian", lambda *_: None)
+    monkeypatch.setattr(launcher.time, "sleep", lambda *_: None)
+    calls = []
+    class Child:
+        pid = 123
+        def poll(self):
+            return 1
+    def spawn(*args, **kwargs):
+        calls.append(1)
+        assert len(calls) <= 3, "unbounded restart"
+        return Child()
+    monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
+    monkeypatch.setattr(sys, "argv", ["launcher", "--repo-root", str(tmp_path),
+        "--workspace-root", str(tmp_path), "--state-root", str(state),
+        "--wait-for-takeover"])
+    assert launcher.main() == 2
+    assert len(calls) == 3
+    receipt = json.loads((state / "persistent-supervisor-launch.json").read_text())
+    assert receipt["reason"] == "RESTART_BUDGET_EXHAUSTED"
+    assert receipt["launch_attempts"] == 3
+
+def test_verified_identity_rejects_expired_new_generation(tmp_path):
+    now = datetime(2026, 1, 2, tzinfo=UTC)
+    write(tmp_path/"supervisor-process-instance.json", {"process_instance_id":"new","burst_id":"burst"})
+    write(tmp_path/"supervisor.json", {"process_instance_id":"new","burst_id":"burst",
+        "updated_at_utc":(now-timedelta(seconds=901)).isoformat()})
+    assert verified_identity(tmp_path,"old",now=now) is None
