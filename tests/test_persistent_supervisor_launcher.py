@@ -1,5 +1,6 @@
 import json
 import os
+import socket
 import sys
 from pathlib import Path
 from datetime import UTC, datetime, timedelta
@@ -56,7 +57,8 @@ def test_supervisor_environment_prepends_src_to_existing_pythonpath(monkeypatch)
     assert env["PYTHONPATH"] == str(Path(r"C:\repo")/"src") + os.pathsep + r"C:\existing"
 
 def test_verified_identity_requires_new_matching_process_and_burst(tmp_path):
-    write(tmp_path/"supervisor-process-instance.json",{"process_instance_id":"new","burst_id":"burst"})
+    from scripts.autonomous_slice_builder import process_start_fingerprint
+    write(tmp_path/"supervisor-process-instance.json",{"process_instance_id":"new","burst_id":"burst","worker":{"instance_id":"new","host":socket.gethostname(),"pid":os.getpid(),"process_start_fingerprint":process_start_fingerprint(os.getpid())}})
     write(tmp_path/"supervisor.json",{"process_instance_id":"new","burst_id":"burst","updated_at_utc":"2026-01-01T00:00:00+00:00","status":"FLOW_DEGRADED","builder_status":"USER_ACTIVE"})
     result=verified_identity(tmp_path,"old",now=datetime(2026,1,1,tzinfo=UTC))
     assert result["process_instance_id"]=="new"
@@ -90,8 +92,9 @@ def test_supervisor_state_fresh_rejects_alive_but_stale_generation():
     assert not supervisor_state_fresh({"updated_at_utc":(now-timedelta(seconds=61)).isoformat()},now=now,max_age_seconds=60)
 
 def test_publication_blocked_generation_live_requires_matching_fresh_generation(tmp_path):
+    from scripts.autonomous_slice_builder import process_start_fingerprint
     now=datetime(2026,10,3,0,20,tzinfo=UTC)
-    write(tmp_path/"supervisor-process-instance.json",{"process_instance_id":"live","burst_id":"burst"})
+    write(tmp_path/"supervisor-process-instance.json",{"process_instance_id":"live","burst_id":"burst","worker":{"instance_id":"live","host":socket.gethostname(),"pid":os.getpid(),"process_start_fingerprint":process_start_fingerprint(os.getpid())}})
     write(tmp_path/"supervisor-generation-heartbeat.json",{
         "process_instance_id":"live","burst_id":"burst","status":"STATE_PUBLICATION_BLOCKED",
         "heartbeat_at_utc":(now-timedelta(seconds=10)).isoformat(),
@@ -323,3 +326,23 @@ def test_verified_identity_rejects_expired_new_generation(tmp_path):
     write(tmp_path/"supervisor.json", {"process_instance_id":"new","burst_id":"burst",
         "updated_at_utc":(now-timedelta(seconds=901)).isoformat()})
     assert verified_identity(tmp_path,"old",now=now) is None
+
+def test_fresh_snapshot_cannot_verify_dead_supervisor(tmp_path):
+    now = datetime.now(UTC)
+    write(tmp_path/"supervisor-process-instance.json", {"process_instance_id":"new","burst_id":"burst",
+        "worker":{"pid":0,"process_start_fingerprint":"invalid","instance_id":"new"}})
+    write(tmp_path/"supervisor.json", {"process_instance_id":"new","burst_id":"burst",
+        "updated_at_utc":now.isoformat()})
+    assert verified_identity(tmp_path,"old",now=now) is None
+
+def test_live_process_identity_rejects_pid_reuse_and_missing_fingerprint():
+    from scripts.launch_persistent_supervisor import live_process_identity
+    from scripts.autonomous_slice_builder import process_start_fingerprint
+    worker={"instance_id":"new","host":socket.gethostname(),"pid":os.getpid(),
+            "process_start_fingerprint":process_start_fingerprint(os.getpid())}
+    proc={"process_instance_id":"new","worker":worker}
+    assert live_process_identity(proc)
+    worker["process_start_fingerprint"]="wrong-creation-time"
+    assert not live_process_identity(proc)
+    worker.pop("process_start_fingerprint")
+    assert not live_process_identity(proc)
