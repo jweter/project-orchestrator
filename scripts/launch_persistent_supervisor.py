@@ -217,7 +217,17 @@ def main()->int:
     receipt={"schema_version":1,"requested_at_utc":datetime.now(UTC).isoformat(),
              "launcher_pid":child.pid,"previous_process_instance_id":before,"status":"PENDING"}
     atomic(state/"persistent-supervisor-launch.json",receipt)
+    def owner_revoked()->bool:
+        if launcher_owner_gate(state):
+            return False
+        receipt.update({"status":"OWNER_CONTROL_ACTIVE_OR_UNVERIFIED",
+                        "observed_at_utc":datetime.now(UTC).isoformat()})
+        atomic(state/"persistent-supervisor-launch.json",receipt)
+        return True
+
     while time.monotonic()<deadline:
+        if owner_revoked():
+            return 3
         identity=verified_identity(state,before)
         if identity:
             receipt.update(identity);receipt["status"]="PASS";receipt["verified_at_utc"]=datetime.now(UTC).isoformat()
@@ -272,6 +282,8 @@ def main()->int:
                     continue
             if child.poll() is not None:
                 before=active_id
+                if owner_revoked():
+                    return 3
                 with log.open("ab") as out:
                     child=subprocess.Popen(cmd,cwd=repo,stdin=subprocess.DEVNULL,
                         stdout=out,stderr=subprocess.STDOUT,creationflags=flags,close_fds=True,
@@ -309,6 +321,8 @@ def main()->int:
             if child.poll() is not None:
                 time.sleep(.5)
                 before=active_id
+                if owner_revoked():
+                    return 3
                 with log.open("ab") as out:
                     child=subprocess.Popen(cmd,cwd=repo,stdin=subprocess.DEVNULL,
                         stdout=out,stderr=subprocess.STDOUT,creationflags=flags,close_fds=True,env=supervisor_environment(repo))
@@ -320,6 +334,8 @@ def main()->int:
             if a.wait_for_takeover:
                 time.sleep(.5)
                 before=load(state/"supervisor-process-instance.json").get("process_instance_id")
+                if owner_revoked():
+                    return 3
                 with log.open("ab") as out:
                     child=subprocess.Popen(cmd,cwd=repo,stdin=subprocess.DEVNULL,
                         stdout=out,stderr=subprocess.STDOUT,creationflags=flags,close_fds=True,env=supervisor_environment(repo))
