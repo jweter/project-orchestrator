@@ -398,22 +398,30 @@ def test_second_slice_requires_genuine_reacceptance_not_a_second_dispatch_call(
     # using the REAL mechanism select_next_after_acceptance actually reads
     # (LocalFirstState + LocalGitRefs), not iron_god_acceptance.py's
     # separate, disconnected ref/state system. ---
-    env["refs"].advance_accepted(expected_sha=env["base_sha"], new_sha=candidate_1_sha)
-    env["refs"].protect("milestone", "M-proof-1", candidate_1_sha)
-    env["state"].prepare_acceptance(
-        repository=REPO_IDENTIFIER,
-        milestone_id="M-proof-1",
-        accepted_base_sha=env["base_sha"],
-        accepted_sha=candidate_1_sha,
-        verification_sha256="c" * 64,
-        product_reality="NOT_REQUIRED",
-        context_json="{}",
-    )
-    env["state"].finish_prepared_acceptance(
-        milestone_id="M-proof-1",
-        expected_sha=candidate_1_sha,
-        expected_verification_sha256="c" * 64,
-    )
+    from project_orchestrator.local_acceptance import accept_ghost_candidate
+    from project_orchestrator.local_verification import VerificationPolicy
+    import hashlib
+    work = env["tmp_path"] / "wt-slice1"
+    verifier = env["tmp_path"] / "independent-fixture-verifier"
+    verifier.mkdir()
+    evidence = verifier / "receipt.json"
+    # Execute a real deterministic check in a separate process. This is
+    # fixture evidence, not production FULL or Product Reality certification.
+    check = subprocess.run([sys.executable, "-c",
+        "from pathlib import Path; assert 'PROOF-SLICE-1' in Path('src/proof.py').read_text()"],
+        cwd=work, capture_output=True, timeout=15)
+    assert check.returncode == 0
+    evidence.write_text(json.dumps(dict(schema_version=3,repository=REPO_IDENTIFIER,
+        head_sha=candidate_1_sha,mode="FULL",status="GREEN",active_check=None,
+        results=[dict(name="fixture_check",returncode=check.returncode,
+                      timed_out=False,interrupted=False)])),encoding="utf8")
+    env["refs"].protect("candidate","ghost-proof-1",candidate_1_sha)
+    receipt=accept_ghost_candidate(repo=work,state=env["state"],refs=env["refs"],
+        milestone_id="M-proof-1",accepted_base_sha=env["base_sha"],
+        target_sha=candidate_1_sha,evidence_path=evidence,
+        policy=VerificationPolicy(REPO_IDENTIFIER,("fixture_check",),False),
+        candidate_id="ghost-proof-1",verifier_root=verifier)
+    assert receipt.evidence_sha256 == hashlib.sha256(evidence.read_bytes()).hexdigest()
 
     latest1 = resolve_latest_committed_milestone(
         env["state"].snapshot(), REPO_IDENTIFIER
