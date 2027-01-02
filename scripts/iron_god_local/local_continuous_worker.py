@@ -1083,8 +1083,13 @@ def record_failure_and_queue_repair(
     sanitized_log: str, environment_fingerprint: str, candidate_head: str,
     changed_paths: list[str], suspected_root_cause: str, required_tests: list[str],
     max_same_signature_attempts: int = 3, path: Path = SLICE_LEASE_DB,
-    now: float | None = None,
+    now: float | None = None, finalize_base_sha: str | None = None,
 ) -> dict:
+    """Route failure; worker callers finalize outcome and lease in the same transaction.
+
+    The queue-only form remains available for existing ledger fixtures/callers.
+    An exact finalized replay is read-only and cannot spend the budget again.
+    """
     _validate_slice_identity(parent_slice_id, candidate_head)
     lease_slice_id = attempt_slice_id or parent_slice_id
     _validate_slice_identity(lease_slice_id, candidate_head)
@@ -1118,15 +1123,51 @@ def record_failure_and_queue_repair(
         isinstance(item, str) and item for item in required_tests
     ):
         raise RuntimeError("REPAIR_REQUIRED_TESTS_INVALID")
+    route_digest = None
+    if finalize_base_sha is not None:
+        _validate_slice_identity(lease_slice_id, finalize_base_sha)
+        route_digest = hashlib.sha256(json.dumps({
+            "parent": parent_slice_id, "slice": lease_slice_id,
+            "base": finalize_base_sha, "candidate": candidate_head,
+            "text": required_text, "changed_paths": changed_paths,
+            "required_tests": required_tests, "budget": max_same_signature_attempts,
+        }, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     now = time.time() if now is None else now
     init_slice_lease_db(path)
     db = _lease_connect(path)
     try:
         db.execute("BEGIN IMMEDIATE")
+        if route_digest is not None:
+            existing = db.execute(
+                "SELECT * FROM slice_outcomes WHERE slice_id=?", (lease_slice_id,),
+            ).fetchone()
+            if existing is not None:
+                result = _replay_finalized_failure(
+                    db, existing=existing, slice_id=lease_slice_id, attempt_id=attempt_id,
+                    generation=generation, base_sha=finalize_base_sha,
+                    candidate_head=candidate_head, route_digest=route_digest,
+                    parent_slice_id=parent_slice_id, failure_signature=failure_signature,
+                    required_text=required_text, changed_paths=changed_paths,
+                    required_tests=required_tests,
+                )
+                db.execute("COMMIT")
+                return result
         lease = _fenced_lease(
             db, slice_id=lease_slice_id, attempt_id=attempt_id, generation=generation,
             now=now,
         )
+        if route_digest is not None:
+            if lease["base_sha"] != finalize_base_sha:
+                raise RuntimeError("FAILURE_ROUTE_BASE_MISMATCH")
+            # Old split-transaction attempts may already have a repair event.
+            # Do not create duplicate repairs or silently adopt legacy state.
+            prior_route = db.execute(
+                "SELECT 1 FROM slice_lease_events WHERE slice_id=? AND attempt_id=? "
+                "AND generation=? AND event_type IN ('REPAIR_QUEUED','FAILURE_QUARANTINED')",
+                (parent_slice_id, attempt_id, generation),
+            ).fetchone()
+            if prior_route is not None:
+                raise RuntimeError("LEGACY_PARTIAL_FAILURE_ROUTE_REQUIRES_RECONCILIATION")
         if lease_slice_id != parent_slice_id:
             current_repair = db.execute(
                 "SELECT parent_slice_id,state FROM repair_slices WHERE repair_id=?",
@@ -1183,14 +1224,36 @@ def record_failure_and_queue_repair(
                 repair_id + ":" + lease_slice_id + ":" + lease["state"], now,
             ),
         )
-        db.execute("COMMIT")
-        return {
+        result = {
             "repair_id": repair_id,
             "parent_slice_id": parent_slice_id,
             "failure_signature": failure_signature,
             "signature_attempts": attempts,
             "state": state,
         }
+        if route_digest is not None:
+            evidence = json.dumps({
+                "repair_id": repair_id, "failure_signature": failure_signature,
+                "route_digest": route_digest, "route_result": result,
+            }, sort_keys=True, separators=(",", ":"))
+            db.execute(
+                "INSERT INTO slice_outcomes VALUES(?,?,?,?,?,?,?,?)",
+                (lease_slice_id, attempt_id, generation, finalize_base_sha,
+                 candidate_head, "FAILED_ROUTED", evidence, now),
+            )
+            db.execute(
+                "INSERT INTO slice_lease_events VALUES(NULL,?,?,?,?,?,?)",
+                (lease_slice_id, attempt_id, generation, "SLICE_OUTCOME_FAILED_ROUTED",
+                 candidate_head, now),
+            )
+            db.execute("DELETE FROM slice_leases WHERE slice_id=?", (lease_slice_id,))
+            db.execute(
+                "INSERT INTO slice_lease_events VALUES(NULL,?,?,?,?,?,?)",
+                (lease_slice_id, attempt_id, generation, "SLICE_RELEASED",
+                 lease["state"] + ":FAILED_ROUTED", now),
+            )
+        db.execute("COMMIT")
+        return result
     except BaseException:
         try:
             db.execute("ROLLBACK")
@@ -1199,6 +1262,71 @@ def record_failure_and_queue_repair(
         raise
     finally:
         db.close()
+
+
+def _replay_finalized_failure(
+    db: sqlite3.Connection, *, existing: sqlite3.Row, slice_id: str,
+    attempt_id: str, generation: int, base_sha: str, candidate_head: str,
+    route_digest: str, parent_slice_id: str, failure_signature: str,
+    required_text: dict, changed_paths: list[str], required_tests: list[str],
+) -> dict:
+    """Authenticate a committed failure receipt without changing any state."""
+    if (existing["attempt_id"], existing["generation"], existing["base_sha"],
+            existing["candidate_sha"], existing["state"]) != (
+            attempt_id, generation, base_sha, candidate_head, "FAILED_ROUTED"):
+        raise RuntimeError("FAILURE_ROUTE_IDENTITY_CONFLICT")
+    try:
+        evidence = json.loads(existing["evidence_json"])
+        result = evidence["route_result"]
+        repair_id = result["repair_id"]
+        if (not isinstance(result, dict) or evidence["route_digest"] != route_digest
+                or evidence["repair_id"] != repair_id
+                or evidence["failure_signature"] != failure_signature
+                or result["parent_slice_id"] != parent_slice_id
+                or result["failure_signature"] != failure_signature
+                or result["state"] not in {"REPAIR_QUEUED", "QUARANTINED"}
+                or type(result["signature_attempts"]) is not int
+                or result["signature_attempts"] < 1
+                or not isinstance(repair_id, str)):
+            raise ValueError("receipt identity")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError("FAILURE_ROUTE_IDENTITY_CONFLICT") from exc
+    repair = db.execute(
+        "SELECT * FROM repair_slices WHERE repair_id=?",
+        (repair_id,),
+    ).fetchone()
+    latest = db.execute(
+        "SELECT generation FROM slice_generations WHERE slice_id=?", (slice_id,),
+    ).fetchone()
+    active = db.execute("SELECT 1 FROM slice_leases WHERE slice_id=?", (slice_id,)).fetchone()
+    released = db.execute(
+        "SELECT COUNT(*) FROM slice_lease_events WHERE slice_id=? AND attempt_id=? "
+        "AND generation=? AND event_type='SLICE_RELEASED' AND detail LIKE '%:FAILED_ROUTED'",
+        (slice_id, attempt_id, generation),
+    ).fetchone()[0]
+    if (repair is None or repair["parent_slice_id"] != parent_slice_id
+            or repair["candidate_head"] != candidate_head
+            or any(repair[key] != value for key, value in required_text.items())
+            or repair["changed_paths_json"] != json.dumps(changed_paths, sort_keys=True)
+            or repair["required_tests_json"] != json.dumps(required_tests, sort_keys=True)
+            or latest is None or latest["generation"] != generation or active is not None
+            or released != 1):
+        raise RuntimeError("FAILURE_ROUTE_IDENTITY_CONFLICT")
+    event_kind = "FAILURE_QUARANTINED" if result["state"] == "QUARANTINED" else "REPAIR_QUEUED"
+    routes = db.execute(
+        "SELECT detail FROM slice_lease_events WHERE slice_id=? AND attempt_id=? "
+        "AND generation=? AND event_type=?",
+        (parent_slice_id, attempt_id, generation, event_kind),
+    ).fetchall()
+    attempts = db.execute(
+        "SELECT COUNT(*) FROM repair_slices WHERE parent_slice_id=? "
+        "AND failure_signature=? AND sequence<=?",
+        (parent_slice_id, failure_signature, repair["sequence"]),
+    ).fetchone()[0]
+    if (len(routes) != 1 or not routes[0]["detail"].startswith(repair_id + ":" + slice_id + ":")
+            or attempts != result["signature_attempts"]):
+        raise RuntimeError("FAILURE_ROUTE_IDENTITY_CONFLICT")
+    return result
 
 
 def mark_repair_result(
@@ -1809,21 +1937,8 @@ def execute_candidate_attempt(
             changed_paths=[item for item in actual_paths if item != "preflight-evidence.json"],
             suspected_root_cause=evidence["suspected_root_cause"],
             required_tests=[task["tests"]],
+            finalize_base_sha=task["base_sha"],
             path=lease_path,
-        )
-        record_slice_outcome(
-            slice_id=ident,
-            attempt_id=attempt_id,
-            generation=generation,
-            base_sha=task["base_sha"],
-            candidate_sha=current_sha,
-            state="FAILED_ROUTED",
-            evidence={"repair_id": repair["repair_id"], "failure_signature": evidence["failure_signature"]},
-            path=lease_path,
-        )
-        release_slice_lease(
-            slice_id=ident, attempt_id=attempt_id, generation=generation,
-            outcome="FAILED_ROUTED", path=lease_path,
         )
         return {
             "status": repair["state"],

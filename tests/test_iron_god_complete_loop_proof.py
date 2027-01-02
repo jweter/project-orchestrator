@@ -629,3 +629,27 @@ def test_failed_slice_routes_to_repair_without_blocking_independent_repository(
     by_slice = {row["slice_id"]: row for row in claims}
     assert by_slice["PROOF-SLICE-A"]["state"] == "RESULT_RECORDED"
     assert by_slice["PROOF-SLICE-B"]["state"] == "RESULT_RECORDED"
+
+def test_failed_worker_outcome_write_does_not_leave_partial_repair(proof_env):
+    env = proof_env
+    w = env["worker_module"]
+    path = env["tmp_path"] / "failure-atomic.sqlite"
+    w.init_slice_lease_db(path)
+    db = w._lease_connect(path)
+    try:
+        db.execute("CREATE TRIGGER fail_outcome BEFORE INSERT ON slice_outcomes "
+                   "BEGIN SELECT RAISE(ABORT, 'injected outcome failure'); END")
+        _git(env["repo"], "worktree", "add", "-b", "iron-god/atomic-proof",
+             str(env["tmp_path"] / "atomic-wt"), env["base_sha"])
+        task = _build_task(env, slice_id="ATOMIC-PROOF", worktree_name="atomic-wt",
+                           branch="iron-god/atomic-proof", base_sha=env["base_sha"])
+        with pytest.raises(w.sqlite3.IntegrityError, match="injected outcome failure"):
+            w.execute_candidate_attempt(task, lease_path=path, builder_fn=_fake_builder,
+                                        verifier_fn=_failing_verifier,
+                                        authorized_fn=lambda: True, resource_fn=lambda: True)
+        assert db.execute("SELECT COUNT(*) FROM repair_slices").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM failure_signatures").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM slice_outcomes").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM slice_leases").fetchone()[0] == 1
+    finally:
+        db.close()
