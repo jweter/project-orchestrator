@@ -692,11 +692,20 @@ def reset_workspace(ws:Path,base:str)->None:
     run(["git","clean","-fd"],ws)
 
 def changed_paths(ws:Path,base:str)->list[str]:
-    p=run(["git","diff","--name-only",base,"HEAD"],ws)
-    unstaged=run(["git","diff","--name-only"],ws)
-    untracked=run(["git","ls-files","--others","--exclude-standard"],ws)
-    values=set(p.stdout.splitlines()+unstaged.stdout.splitlines()+untracked.stdout.splitlines())
-    return sorted(x for x in values if x)
+    commands = [
+        ["git","diff","--no-renames","--name-only","-z",base,"HEAD","--"],
+        ["git","diff","--no-renames","--name-only","-z","--cached","--"],
+        ["git","diff","--no-renames","--name-only","-z","--"],
+        ["git","ls-files","-z","--others","--exclude-standard"],
+    ]
+    values=set()
+    for command in commands:
+        result=run(command,ws)
+        if result.returncode:
+            raise RuntimeError("CANDIDATE_SCOPE_UNAVAILABLE")
+        values.update(path for path in result.stdout.split("\0") if path)
+    return sorted(values)
+
 
 def protected_change(paths:list[str])->str|None:
     for path in paths:

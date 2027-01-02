@@ -191,3 +191,18 @@ def test_integrated_fixture(tmp_path,monkeypatch,outcome):
             b._run_ghost_fixture_pipeline(*args)
     assert not lock.exists()
     assert (ws/"edit.txt").read_text()=="fixture"
+
+def test_candidate_scope_includes_staged_and_renamed_paths(tmp_path):
+    import subprocess
+    from scripts.autonomous_slice_builder import changed_paths
+    def git(*args):
+        return subprocess.check_output(["git","-C",str(tmp_path),*args],text=True).strip()
+    git("init")
+    (tmp_path/"original.txt").write_text("original")
+    git("add","original.txt")
+    git("-c","user.name=Fixture","-c","user.email=f@example.invalid","commit","-m","base")
+    head=git("rev-parse","HEAD")
+    git("mv","original.txt","renamed.txt")
+    (tmp_path/"staged.txt").write_text("new")
+    git("add","staged.txt")
+    assert set(changed_paths(tmp_path,head))=={"original.txt","renamed.txt","staged.txt"}
