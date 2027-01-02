@@ -265,3 +265,28 @@ def test_launcher_owner_gate_is_fail_closed_for_unreadable_or_held_state(tmp_pat
     assert launcher_owner_gate(state) is False
     grant_owner_authority(state)
     assert launcher_owner_gate(state) is True
+
+def test_launcher_stops_retrying_when_owner_revokes_during_startup(monkeypatch, tmp_path):
+    import scripts.launch_persistent_supervisor as launcher
+    state = tmp_path / "state"
+    state.mkdir()
+    authorize(state)
+    monkeypatch.setattr(launcher, "start_network_guardian", lambda *_: None)
+    calls = []
+    class Child:
+        pid = 123
+        def poll(self):
+            return 1
+    def spawn(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            raise AssertionError("retry after owner revocation")
+        revoke_owner_authority(state)
+        return Child()
+    monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
+    monkeypatch.setattr(sys, "argv", ["launcher", "--repo-root", str(tmp_path),
+        "--workspace-root", str(tmp_path), "--state-root", str(state),
+        "--wait-for-takeover"])
+    assert launcher.main() == 3
+    assert len(calls) == 1
+    assert json.loads((state / "persistent-supervisor-launch.json").read_text())["status"] == "OWNER_CONTROL_ACTIVE_OR_UNVERIFIED"
