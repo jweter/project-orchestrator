@@ -1162,7 +1162,22 @@ def refill_repository(lane_root: Path, state_root: Path, repository: str, clone:
 
 def log_event(lane_root: Path, kind: str, repository: str, ident: str, detail: Any) -> None:
     """Append one outcome (for example a capable-builder dispatch) to the same bounded ledger."""
-    _mutate(lane_root, lambda store: _log(store, kind, repository, ident, detail))
+    def record(store: dict[str, Any]) -> None:
+        if (kind == "CAPABLE_NOT_DISPATCHED" and isinstance(detail, dict)
+                and detail.get("reason") in {"ATTEMPTS_EXHAUSTED", "INTERRUPTIONS_EXHAUSTED"}):
+            # Keep the latest terminal observation without evicting unrelated
+            # evidence on every supervisor pass. A changed outcome starts a new row.
+            for event in reversed(store["ledger"]):
+                if event.get("repository") != repository or event.get("id") != ident:
+                    continue
+                if event.get("kind") == kind and event.get("detail") == detail:
+                    event["observations"] = event.get("observations", 1) + 1
+                    event["last_observed_at"] = _now()
+                    return
+                break
+        _log(store, kind, repository, ident, detail)
+
+    _mutate(lane_root, record)
 
 
 def due(lane_root: Path, repository: str, *, now: datetime | None = None) -> bool:

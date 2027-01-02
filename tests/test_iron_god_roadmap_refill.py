@@ -1636,3 +1636,16 @@ def test_q4_refill_records_measured_smaller_levels_without_changing_parent(tmp_p
     assert parent["qualified_local_levels"] == [1]
     from project_orchestrator import iron_god_task_decomposer
     assert iron_god_task_decomposer.decomposable(parent)
+def test_repeated_exhaustion_preserves_other_ledger_evidence(tmp_path: Path) -> None:
+    refill.log_event(tmp_path, "GENERATED", PORTFOLIO[0], "RM-independent", {})
+    for _ in range(501):
+        refill.log_event(tmp_path, "CAPABLE_NOT_DISPATCHED", PORTFOLIO[0], "RM-spent",
+                         {"reason": "ATTEMPTS_EXHAUSTED"})
+    rows = refill.load_store(tmp_path)["ledger"]
+    assert len(rows) == 2
+    assert rows[0]["id"] == "RM-independent"
+    assert rows[1]["observations"] == 501
+    refill.log_event(tmp_path, "CAPABLE_DISPATCHED", PORTFOLIO[0], "RM-spent", {})
+    refill.log_event(tmp_path, "CAPABLE_NOT_DISPATCHED", PORTFOLIO[0], "RM-spent",
+                     {"reason": "ATTEMPTS_EXHAUSTED"})
+    assert len(refill.load_store(tmp_path)["ledger"]) == 4
