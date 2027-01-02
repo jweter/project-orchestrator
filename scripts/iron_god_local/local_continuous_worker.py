@@ -5,6 +5,7 @@ import ctypes
 import hashlib
 import json
 import logging
+import math
 import msvcrt
 import os
 import re
@@ -1329,6 +1330,205 @@ def _replay_finalized_failure(
     return result
 
 
+class _LegacyFailureBlocked(RuntimeError):
+    """Named row-local uncertainty; storage failures still propagate."""
+
+
+def _legacy_failure_evidence(db: sqlite3.Connection, lease: sqlite3.Row, now: float):
+    """Cross-check the old route, lease, history and optional outcome in one snapshot."""
+    ident, attempt, generation = lease["slice_id"], lease["attempt_id"], lease["generation"]
+    routes = db.execute(
+        "SELECT * FROM slice_lease_events WHERE attempt_id=? AND generation=? "
+        "AND event_type IN ('REPAIR_QUEUED','FAILURE_QUARANTINED')",
+        (attempt, generation),
+    ).fetchall()
+    if len(routes) != 1:
+        raise _LegacyFailureBlocked("LEGACY_ROUTE_AMBIGUOUS")
+    route = routes[0]
+    parent = route["slice_id"]
+    if not isinstance(route["detail"], str):
+        raise _LegacyFailureBlocked("LEGACY_ROUTE_IDENTITY_CONFLICT")
+    parts = route["detail"].split(":")
+    if len(parts) != 3 or parts[1:] != [ident, lease["state"]]:
+        raise _LegacyFailureBlocked("LEGACY_ROUTE_IDENTITY_CONFLICT")
+    repair_id = parts[0]
+    repair = db.execute("SELECT * FROM repair_slices WHERE repair_id=?", (repair_id,)).fetchone()
+    expected_state = "QUARANTINED" if route["event_type"] == "FAILURE_QUARANTINED" else "REPAIR_QUEUED"
+    if (repair is None or repair["parent_slice_id"] != parent
+            or repair["state"] != expected_state or repair["created_at"] != route["occurred_at"]
+            or repair["changed_at"] != repair["created_at"]
+            or type(repair["sequence"]) is not int or repair["sequence"] < 1
+            or repair_id != f"{parent}-R{repair['sequence']:02d}"):
+        raise _LegacyFailureBlocked("LEGACY_REPAIR_IDENTITY_CONFLICT")
+    try:
+        _validate_slice_identity(ident, lease["base_sha"])
+        _validate_slice_identity(parent, repair["candidate_head"])
+        _validate_slice_identity(repair_id, repair["candidate_head"])
+        changed = json.loads(repair["changed_paths_json"])
+        tests = json.loads(repair["required_tests_json"])
+        if (not isinstance(changed, list) or not isinstance(tests, list) or not tests
+                or not all(isinstance(x, str) and x for x in changed + tests)
+                or any(Path(x).is_absolute() or ".." in Path(x).parts or "\x00" in x
+                       for x in changed)
+                or any(not isinstance(repair[key], str) or not repair[key].strip()
+                       for key in ("failure_signature", "reproduce", "assertion_trace",
+                                   "sanitized_log", "environment_fingerprint", "suspected_root_cause"))):
+            raise ValueError("repair evidence")
+    except (ValueError, TypeError, RuntimeError) as exc:
+        raise _LegacyFailureBlocked("LEGACY_REPAIR_EVIDENCE_INVALID") from exc
+    leased = db.execute(
+        "SELECT * FROM slice_lease_events WHERE slice_id=? AND attempt_id=? AND generation=? "
+        "AND event_type='SLICE_LEASED'", (ident, attempt, generation),
+    ).fetchall()
+    latest = db.execute("SELECT generation FROM slice_generations WHERE slice_id=?", (ident,)).fetchone()
+    if (len(leased) != 1 or leased[0]["detail"] != lease["base_sha"]
+            or leased[0]["seq"] >= route["seq"]
+            or not all(type(t) in (int, float) and math.isfinite(t)
+                       for t in (leased[0]["occurred_at"], route["occurred_at"]))
+            or not leased[0]["occurred_at"] <= route["occurred_at"] < lease["lease_until"] <= now
+            or latest is None or latest["generation"] != generation):
+        raise _LegacyFailureBlocked("LEGACY_LEASE_IDENTITY_CONFLICT")
+    # Do not reconcile an ambiguous lineage or a repair already taken by another worker.
+    last = db.execute("SELECT MAX(sequence) FROM repair_slices WHERE parent_slice_id=?", (parent,)).fetchone()[0]
+    count = db.execute(
+        "SELECT COUNT(*) FROM repair_slices WHERE parent_slice_id=? AND failure_signature=?",
+        (parent, repair["failure_signature"]),
+    ).fetchone()[0]
+    counter = db.execute(
+        "SELECT attempts FROM failure_signatures WHERE parent_slice_id=? AND failure_signature=?",
+        (parent, repair["failure_signature"]),
+    ).fetchone()
+    if (last != repair["sequence"] or counter is None or counter["attempts"] != count
+            or db.execute("SELECT 1 FROM slice_leases WHERE slice_id=?", (repair_id,)).fetchone()
+            or db.execute("SELECT 1 FROM slice_outcomes WHERE slice_id=?", (repair_id,)).fetchone()):
+        raise _LegacyFailureBlocked("LEGACY_HISTORY_CONFLICT")
+    if ident == parent:
+        if repair["sequence"] != 1:
+            raise _LegacyFailureBlocked("LEGACY_PARENT_LINEAGE_CONFLICT")
+    else:
+        previous = db.execute("SELECT * FROM repair_slices WHERE repair_id=?", (ident,)).fetchone()
+        if (previous is None or previous["parent_slice_id"] != parent or previous["state"] != "FAILED"
+                or type(previous["sequence"]) is not int
+                or previous["sequence"] + 1 != repair["sequence"]
+                or previous["candidate_head"] != lease["base_sha"]
+                or previous["changed_at"] != route["occurred_at"]):
+            raise _LegacyFailureBlocked("LEGACY_PARENT_LINEAGE_CONFLICT")
+    outcomes = db.execute(
+        "SELECT * FROM slice_lease_events WHERE slice_id=? AND attempt_id=? AND generation=? "
+        "AND event_type IN ('SLICE_OUTCOME_FAILED_ROUTED','SLICE_OUTCOME_VERIFIED_CANDIDATE','SLICE_RELEASED')",
+        (ident, attempt, generation),
+    ).fetchall()
+    outcome = db.execute("SELECT * FROM slice_outcomes WHERE slice_id=?", (ident,)).fetchone()
+    evidence = {"repair_id": repair_id, "failure_signature": repair["failure_signature"]}
+    if outcome is None:
+        if outcomes:
+            raise _LegacyFailureBlocked("LEGACY_OUTCOME_CONFLICT")
+    else:
+        try:
+            valid = json.loads(outcome["evidence_json"]) == evidence
+        except (TypeError, ValueError):
+            valid = False
+        if (not valid or (outcome["attempt_id"], outcome["generation"], outcome["base_sha"],
+                outcome["candidate_sha"], outcome["state"]) != (
+                attempt, generation, lease["base_sha"], repair["candidate_head"], "FAILED_ROUTED")
+                or len(outcomes) != 1 or outcomes[0]["event_type"] != "SLICE_OUTCOME_FAILED_ROUTED"
+                or outcomes[0]["seq"] <= route["seq"] or outcomes[0]["detail"] != repair["candidate_head"]
+                or outcomes[0]["occurred_at"] != outcome["changed_at"]
+                or type(outcome["changed_at"]) not in (int, float)
+                or not math.isfinite(outcome["changed_at"])
+                or not route["occurred_at"] <= outcome["changed_at"] < lease["lease_until"]):
+            raise _LegacyFailureBlocked("LEGACY_OUTCOME_CONFLICT")
+    return repair, outcome, evidence
+
+
+def reconcile_legacy_failure_routes(
+    path: Path = SLICE_LEASE_DB, *, authorized_fn=None, pid_alive_fn=None,
+    now: float | None = None,
+) -> list[dict]:
+    """Finish only proven split-transaction failures; never launch or accept work.
+
+    An expired lease alone is insufficient. The OS probe must positively
+    establish that its owner is absent. Existing repair rows and counters are
+    immutable here, and ambiguous rows remain parked without blocking others.
+    """
+    authorized_fn = gate if authorized_fn is None else authorized_fn
+    if authorized_fn() is not True:
+        raise RuntimeError("OWNER_OR_EXCLUSIVE_VETO")
+    if not path.exists():
+        return []
+    if pid_alive_fn is None:
+        from project_orchestrator.runtime_leases import RuntimeLeasePool
+        pid_alive_fn = RuntimeLeasePool._default_pid_alive
+    now = time.time() if now is None else now
+    if type(now) not in (int, float) or not math.isfinite(now):
+        raise RuntimeError("LEGACY_RECONCILIATION_CLOCK_INVALID")
+    init_slice_lease_db(path)
+    db = _lease_connect(path)
+    results = []
+    try:
+        candidates = db.execute(
+            "SELECT l.slice_id,l.attempt_id,l.generation FROM slice_leases l "
+            "WHERE EXISTS (SELECT 1 FROM slice_lease_events e WHERE e.attempt_id=l.attempt_id "
+            "AND e.generation=l.generation AND e.event_type IN ('REPAIR_QUEUED','FAILURE_QUARANTINED')) "
+            "ORDER BY l.slice_id",
+        ).fetchall()
+        for candidate in candidates:
+            ident = candidate["slice_id"]
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                lease = db.execute("SELECT * FROM slice_leases WHERE slice_id=?", (ident,)).fetchone()
+                if lease is None or (lease["attempt_id"], lease["generation"]) != (
+                        candidate["attempt_id"], candidate["generation"]):
+                    raise _LegacyFailureBlocked("LEGACY_LEASE_CHANGED")
+                if (type(lease["lease_until"]) not in (int, float)
+                        or not math.isfinite(lease["lease_until"]) or lease["lease_until"] > now):
+                    raise _LegacyFailureBlocked("LEGACY_LEASE_NOT_EXPIRED")
+                if type(lease["owner_pid"]) is not int or lease["owner_pid"] <= 0:
+                    raise _LegacyFailureBlocked("LEGACY_OWNER_UNVERIFIED")
+                try:
+                    alive = pid_alive_fn(lease["owner_pid"])
+                except (OSError, ValueError, TypeError):
+                    alive = None
+                if alive is not False:
+                    raise _LegacyFailureBlocked("LEGACY_OWNER_UNVERIFIED")
+                repair, outcome, evidence = _legacy_failure_evidence(db, lease, now)
+                if authorized_fn() is not True:
+                    raise RuntimeError("OWNER_OR_EXCLUSIVE_VETO")
+                if outcome is None:
+                    db.execute(
+                        "INSERT INTO slice_outcomes VALUES(?,?,?,?,?,?,?,?)",
+                        (ident, lease["attempt_id"], lease["generation"], lease["base_sha"],
+                         repair["candidate_head"], "FAILED_ROUTED",
+                         json.dumps(evidence | {"legacy_reconciled": True}, sort_keys=True,
+                                    separators=(",", ":")), now),
+                    )
+                    db.execute(
+                        "INSERT INTO slice_lease_events VALUES(NULL,?,?,?,?,?,?)",
+                        (ident, lease["attempt_id"], lease["generation"], "SLICE_OUTCOME_FAILED_ROUTED",
+                         repair["candidate_head"], now),
+                    )
+                db.execute("DELETE FROM slice_leases WHERE slice_id=? AND attempt_id=? AND generation=?",
+                           (ident, lease["attempt_id"], lease["generation"]))
+                db.execute(
+                    "INSERT INTO slice_lease_events VALUES(NULL,?,?,?,?,?,?)",
+                    (ident, lease["attempt_id"], lease["generation"], "SLICE_RELEASED",
+                     lease["state"] + ":FAILED_ROUTED", now),
+                )
+                db.execute("COMMIT")
+                results.append({"slice_id": ident, "repair_id": repair["repair_id"],
+                                "status": "LEGACY_FAILURE_RECONCILED"})
+            except _LegacyFailureBlocked as exc:
+                db.execute("ROLLBACK")
+                results.append({"slice_id": ident, "status": str(exc)})
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+    finally:
+        db.close()
+    return results
+
+
 def mark_repair_result(
     *, repair_id: str, expected_state: str, outcome: str,
     path: Path = SLICE_LEASE_DB, now: float | None = None,
@@ -2095,6 +2295,7 @@ def main() -> int:
         # Recover observability only; leases and candidate outcomes remain
         # governed by independent exact-evidence reconciliation.
         recover_interrupted_worker_status()
+        legacy_recovery = reconcile_legacy_failure_routes(SLICE_LEASE_DB)
         recovered = apply_shadow_candidate_reconciliation(
             SLICE_LEASE_DB,
             controller_state_path=CONTROLLER_STATE,
@@ -2111,6 +2312,7 @@ def main() -> int:
             publish("SHADOW_READY", terminal=terminal, next_slice=next_slice,
                     handoff_queue_diagnostics=handoff_queue_diagnostics(),
                     repair_queue_diagnostics=repair_diagnostics,
+                    legacy_failure_reconciliation=legacy_recovery,
                     reconciled_outcomes=[item["slice_id"] for item in recovered])
             return 0
         if payload.get("candidate_execution_authorized") is not True:

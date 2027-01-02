@@ -428,3 +428,119 @@ def test_atomic_failure_route_rejects_wrong_base_and_legacy_partial(worker_modul
     with pytest.raises(RuntimeError, match="LEGACY_PARTIAL_FAILURE_ROUTE_REQUIRES_RECONCILIATION"):
         w.record_failure_and_queue_repair(**args, finalize_base_sha="a" * 40)
     assert len(w.repair_snapshot(path)) == 1
+
+@pytest.mark.parametrize("outcome_exists", [False, True])
+def test_legacy_partial_route_reconciles_without_spending_retry(worker_module, outcome_exists):
+    w = worker_module
+    path = w.SLICE_LEASE_DB
+    lease = w.claim_slice_lease(slice_id="IG-LEGACY", base_sha="a" * 40, owner_pid=12345,
+                                ttl_seconds=10, path=path, now=100.0)
+    args = dict(parent_slice_id="IG-LEGACY", attempt_id=lease["attempt_id"],
+                generation=lease["generation"], failure_signature="sig", reproduce="pytest",
+                assertion_trace="trace", sanitized_log="log", environment_fingerprint="env",
+                candidate_head="b" * 40, changed_paths=["src/proof.py"],
+                suspected_root_cause="unknown", required_tests=["tests/test_proof.py"],
+                path=path, now=101.0)
+    repair = w.record_failure_and_queue_repair(**args)
+    if outcome_exists:
+        w.record_slice_outcome(slice_id="IG-LEGACY", attempt_id=lease["attempt_id"],
+                               generation=lease["generation"], base_sha="a" * 40,
+                               candidate_sha="b" * 40, state="FAILED_ROUTED",
+                               evidence={"repair_id": repair["repair_id"], "failure_signature": "sig"},
+                               path=path, now=102.0)
+    db = w._lease_connect(path)
+    try:
+        before = w.repair_snapshot(path)
+        old_outcome = db.execute("SELECT * FROM slice_outcomes").fetchone()
+        kwargs = dict(authorized_fn=lambda: True, pid_alive_fn=lambda pid: False, now=120.0)
+        result = w.reconcile_legacy_failure_routes(path, **kwargs)
+        assert result == [{"slice_id": "IG-LEGACY", "repair_id": repair["repair_id"],
+                           "status": "LEGACY_FAILURE_RECONCILED"}]
+        assert w.repair_snapshot(path) == before
+        assert db.execute("SELECT attempts FROM failure_signatures").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM slice_leases").fetchone()[0] == 0
+        outcome = db.execute("SELECT * FROM slice_outcomes").fetchone()
+        assert outcome["state"] == "FAILED_ROUTED"
+        assert json.loads(outcome["evidence_json"])["repair_id"] == repair["repair_id"]
+        if old_outcome is not None:
+            assert tuple(old_outcome) == tuple(outcome)
+        assert w.reconcile_legacy_failure_routes(path, **kwargs) == []
+        assert db.execute("SELECT COUNT(*) FROM slice_lease_events WHERE event_type='SLICE_RELEASED'").fetchone()[0] == 1
+    finally:
+        db.close()
+
+
+def _legacy_fixture(w, ident):
+    path = w.SLICE_LEASE_DB
+    lease = w.claim_slice_lease(slice_id=ident, base_sha="a" * 40, owner_pid=12345,
+                                ttl_seconds=10, path=path, now=100.0)
+    return w.record_failure_and_queue_repair(
+        parent_slice_id=ident, attempt_id=lease["attempt_id"], generation=lease["generation"],
+        failure_signature="sig", reproduce="pytest", assertion_trace="trace",
+        sanitized_log="log", environment_fingerprint="env", candidate_head="b" * 40,
+        changed_paths=["src/proof.py"], suspected_root_cause="unknown",
+        required_tests=["tests/test_proof.py"], path=path, now=101.0)
+
+
+@pytest.mark.parametrize("now,alive,status", [
+    (105.0, False, "LEGACY_LEASE_NOT_EXPIRED"),
+    (120.0, True, "LEGACY_OWNER_UNVERIFIED"),
+    (120.0, None, "LEGACY_OWNER_UNVERIFIED"),
+])
+def test_legacy_reconciliation_owner_proof(worker_module, now, alive, status):
+    w = worker_module
+    _legacy_fixture(w, "IG-OLD")
+    path = w.SLICE_LEASE_DB
+    assert w.reconcile_legacy_failure_routes(
+        path, authorized_fn=lambda: True, pid_alive_fn=lambda pid: alive, now=now
+    ) == [{"slice_id": "IG-OLD", "status": status}]
+    db = w._lease_connect(path)
+    try:
+        assert db.execute("SELECT COUNT(*) FROM slice_leases").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM slice_outcomes").fetchone()[0] == 0
+    finally:
+        db.close()
+
+
+def test_legacy_reconciliation_isolates_malformed_route(worker_module):
+    w = worker_module
+    _legacy_fixture(w, "IG-BAD")
+    good = _legacy_fixture(w, "IG-GOOD")
+    path = w.SLICE_LEASE_DB
+    db = w._lease_connect(path)
+    try:
+        db.execute("UPDATE slice_lease_events SET occurred_at='invalid' "
+                   "WHERE slice_id='IG-BAD' AND event_type='REPAIR_QUEUED'")
+        result = w.reconcile_legacy_failure_routes(
+            path, authorized_fn=lambda: True, pid_alive_fn=lambda pid: False, now=120.0)
+        assert result == [
+            {"slice_id": "IG-BAD", "status": "LEGACY_REPAIR_IDENTITY_CONFLICT"},
+            {"slice_id": "IG-GOOD", "repair_id": good["repair_id"],
+             "status": "LEGACY_FAILURE_RECONCILED"},
+        ]
+        assert db.execute("SELECT slice_id FROM slice_leases").fetchone()[0] == "IG-BAD"
+    finally:
+        db.close()
+
+
+def test_legacy_reconciliation_atomic_rollback_and_owner_veto(worker_module):
+    import sqlite3
+    w = worker_module
+    _legacy_fixture(w, "IG-OLD")
+    path = w.SLICE_LEASE_DB
+    db = w._lease_connect(path)
+    try:
+        gate = iter([True, False])
+        with pytest.raises(RuntimeError, match="OWNER_OR_EXCLUSIVE_VETO"):
+            w.reconcile_legacy_failure_routes(
+                path, authorized_fn=lambda: next(gate), pid_alive_fn=lambda pid: False, now=120.0)
+        db.execute("CREATE TRIGGER fail_release BEFORE INSERT ON slice_lease_events "
+                   "WHEN NEW.event_type='SLICE_RELEASED' BEGIN SELECT RAISE(ABORT,'injected'); END")
+        with pytest.raises(sqlite3.IntegrityError, match="injected"):
+            w.reconcile_legacy_failure_routes(
+                path, authorized_fn=lambda: True, pid_alive_fn=lambda pid: False, now=120.0)
+        assert db.execute("SELECT COUNT(*) FROM slice_leases").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM slice_outcomes").fetchone()[0] == 0
+        assert db.execute("SELECT attempts FROM failure_signatures").fetchone()[0] == 1
+    finally:
+        db.close()
