@@ -109,3 +109,25 @@ def test_ollama_lease_revocation_after_acquisition(tmp_path, monkeypatch):
         with builder.ollama_builder_lease(check):
             pytest.fail("revoked lease")
     assert not lock.exists()
+
+def test_ghost_claim_binding_rejects_drift(tmp_path):
+    import json
+    from scripts import autonomous_slice_builder as builder
+    grant = tmp_path / "grant.json"
+    authority = dict(repository="owner/repo",exact_head="a"*40,capability_id="c",
+        slice_id="s",objective="fix",acceptance=["test"],runner_id="ghost-ollama",
+        execution_runtime="native-windows")
+    grant.write_text(json.dumps(dict(schema_version=5,grant_id="g",execution_slice=authority)))
+    worker = builder.worker_incarnation()
+    assert builder.claim_execution_grant(grant,"owner/repo","a"*40,worker=worker)
+    builder.require_ghost_claim(grant,"owner/repo","a"*40,worker)
+    for repo, head, identity in [("other/repo","a"*40,worker),
+        ("owner/repo","b"*40,worker),("owner/repo","a"*40,{**worker,"lease_token":"other"})]:
+        with pytest.raises(RuntimeError,match="GHOST_GRANT"):
+            builder.require_ghost_claim(grant,repo,head,identity)
+    lifecycle = builder.lifecycle_path_for_grant(grant)
+    data = json.loads(lifecycle.read_text())
+    data["grants"]["g"]["state"]="REVOKED"
+    lifecycle.write_text(json.dumps(data))
+    with pytest.raises(RuntimeError,match="GHOST_GRANT"):
+        builder.require_ghost_claim(grant,"owner/repo","a"*40,worker)
