@@ -1595,28 +1595,87 @@ def queued_repair_handoffs(
         return []
     db = _lease_connect(path)
     try:
+        db.execute("BEGIN")
         rows = db.execute(
             "SELECT * FROM repair_slices WHERE state='REPAIR_QUEUED' "
             "ORDER BY created_at,repair_id"
         ).fetchall()
+        tasks: list[dict] = []
+        for row in rows:
+            try:
+                task = _repair_handoff_task(row)
+                _require_settled_repair_route(db, row)
+                tasks.append(task)
+            except _RepairHandoffInvalid as exc:
+                diagnostic = {
+                    "repair_id": str(row["repair_id"]),
+                    "parent_slice_id": str(row["parent_slice_id"]),
+                    "reason": str(exc),
+                }
+                if diagnostics is not None:
+                    diagnostics.append(diagnostic)
+                logging.getLogger(__name__).warning("Repair handoff blocked: %s", diagnostic)
+        return tasks
     finally:
         db.close()
-    tasks: list[dict] = []
-    for row in rows:
-        try:
-            tasks.append(_repair_handoff_task(row))
-        except _RepairHandoffInvalid as exc:
-            diagnostic = {
-                "repair_id": str(row["repair_id"]),
-                "parent_slice_id": str(row["parent_slice_id"]),
-                "reason": str(exc),
-            }
-            if diagnostics is not None:
-                diagnostics.append(diagnostic)
-            logging.getLogger(__name__).warning("Repair handoff blocked: %s", diagnostic)
-            # Do not mutate repair state, lease ownership or retry budgets.
-            # A repaired packet can be re-evaluated on the next scan.
-    return tasks
+
+
+def _require_settled_repair_route(db: sqlite3.Connection, row: sqlite3.Row) -> None:
+    """Project a repair only after its predecessor has durably settled.
+
+    Expiry is not release. A recovered row must have the same outcome and
+    release evidence as a normally finalized route. This is a read-only
+    eligibility fence, not execution authority.
+    """
+    parent, repair = row["parent_slice_id"], row["repair_id"]
+    if db.execute(
+        "SELECT 1 FROM slice_leases WHERE slice_id=? OR slice_id IN "
+        "(SELECT repair_id FROM repair_slices WHERE parent_slice_id=?)",
+        (parent, parent),
+    ).fetchone():
+        raise _RepairHandoffInvalid("REPAIR_LINEAGE_LEASE_UNSETTLED")
+    routes = [
+        event for event in db.execute(
+            "SELECT * FROM slice_lease_events WHERE slice_id=? AND event_type='REPAIR_QUEUED'",
+            (parent,),
+        )
+        if isinstance(event["detail"], str) and event["detail"].split(":")[0] == repair
+    ]
+    if len(routes) != 1:
+        raise _RepairHandoffInvalid("REPAIR_ROUTE_UNVERIFIED")
+    route = routes[0]
+    parts = route["detail"].split(":")
+    seq = row["sequence"]
+    if type(seq) is not int or seq < 1 or repair != f"{parent}-R{seq:02d}":
+        raise _RepairHandoffInvalid("REPAIR_ROUTE_UNVERIFIED")
+    predecessor = parent if seq == 1 else f"{parent}-R{seq - 1:02d}"
+    if len(parts) != 3 or parts[1] != predecessor or row["created_at"] != route["occurred_at"]:
+        raise _RepairHandoffInvalid("REPAIR_ROUTE_UNVERIFIED")
+    outcome = db.execute("SELECT * FROM slice_outcomes WHERE slice_id=?", (predecessor,)).fetchone()
+    generation = db.execute(
+        "SELECT generation FROM slice_generations WHERE slice_id=?", (predecessor,),
+    ).fetchone()
+    if (outcome is None or generation is None or generation["generation"] != route["generation"]
+            or (outcome["attempt_id"], outcome["generation"], outcome["candidate_sha"], outcome["state"])
+            != (route["attempt_id"], route["generation"], row["candidate_head"], "FAILED_ROUTED")):
+        raise _RepairHandoffInvalid("REPAIR_ROUTE_UNSETTLED")
+    try:
+        evidence = json.loads(outcome["evidence_json"])
+        valid = (isinstance(evidence, dict) and evidence.get("repair_id") == repair
+                 and evidence.get("failure_signature") == row["failure_signature"])
+    except (TypeError, ValueError):
+        valid = False
+    events = db.execute(
+        "SELECT * FROM slice_lease_events WHERE slice_id=? AND attempt_id=? AND generation=? "
+        "AND event_type IN ('SLICE_OUTCOME_FAILED_ROUTED','SLICE_RELEASED') ORDER BY seq",
+        (predecessor, route["attempt_id"], route["generation"]),
+    ).fetchall()
+    if (not valid or len(events) != 2 or events[0]["event_type"] != "SLICE_OUTCOME_FAILED_ROUTED"
+            or events[0]["detail"] != row["candidate_head"]
+            or events[1]["event_type"] != "SLICE_RELEASED"
+            or events[1]["detail"] != parts[2] + ":FAILED_ROUTED"
+            or not route["seq"] < events[0]["seq"] < events[1]["seq"]):
+        raise _RepairHandoffInvalid("REPAIR_ROUTE_UNSETTLED")
 
 
 class _RepairHandoffInvalid(RuntimeError):

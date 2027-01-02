@@ -176,7 +176,7 @@ def test_queued_repair_handoffs_default_src_layout_backward_compatible(worker_mo
         assertion_trace="trace",
         sanitized_log="log",
         environment_fingerprint="env",
-        candidate_head="b" * 40,
+        candidate_head="b" * 40, finalize_base_sha="a" * 40,
         changed_paths=["src/proof.py"],
         suspected_root_cause="unknown",
         required_tests=["tests/test_proof.py"],
@@ -220,7 +220,7 @@ def test_queued_repair_handoffs_knowledge_engine_core_layout(worker_module):
         assertion_trace="trace",
         sanitized_log="log",
         environment_fingerprint="env",
-        candidate_head="b" * 40,
+        candidate_head="b" * 40, finalize_base_sha="a" * 40,
         changed_paths=["knowledge_engine/hybrid_search.py"],
         suspected_root_cause="unknown",
         required_tests=["tests/test_hybrid_search.py"],
@@ -277,7 +277,7 @@ def test_repair_queue_isolates_bad_parent_and_keeps_independent_work(worker_modu
         w.record_failure_and_queue_repair(
             parent_slice_id=ident, attempt_id=lease["attempt_id"], generation=lease["generation"],
             failure_signature="sig", reproduce="pytest -q", assertion_trace="trace",
-            sanitized_log="log", environment_fingerprint="env", candidate_head="b" * 40,
+            sanitized_log="log", environment_fingerprint="env", candidate_head="b" * 40, finalize_base_sha="a" * 40,
             changed_paths=["src/proof.py"], suspected_root_cause="unknown",
             required_tests=["tests/test_proof.py"], path=w.SLICE_LEASE_DB, now=1700000000.0)
     packet_path = w.HANDOFF_DIR / "IG-BAD.json"
@@ -542,5 +542,53 @@ def test_legacy_reconciliation_atomic_rollback_and_owner_veto(worker_module):
         assert db.execute("SELECT COUNT(*) FROM slice_leases").fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM slice_outcomes").fetchone()[0] == 0
         assert db.execute("SELECT attempts FROM failure_signatures").fetchone()[0] == 1
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("outcome_exists", [False, True])
+def test_recovered_repair_dispatch_requires_settled_predecessor(worker_module, outcome_exists):
+    w = worker_module
+    path = w.SLICE_LEASE_DB
+    parent = "IG-RECOVER"
+    _write_controller_state(w, slices=[
+        {"id": ident, "state": "ELIGIBLE"} for ident in [parent, "IG-INDEPENDENT"]
+    ])
+    for ident in [parent, "IG-INDEPENDENT"]:
+        _write_handoff(w, slice_id=ident, allowed_paths=["src/proof.py", "tests/test_proof.py"],
+                       repository=DEFAULT_REPOSITORY)
+    repair = _legacy_fixture(w, parent)
+    if outcome_exists:
+        db = w._lease_connect(path)
+        try:
+            lease = db.execute("SELECT * FROM slice_leases WHERE slice_id=?", (parent,)).fetchone()
+        finally:
+            db.close()
+        w.record_slice_outcome(slice_id=parent, attempt_id=lease["attempt_id"],
+                               generation=lease["generation"], base_sha="a" * 40,
+                               candidate_sha="b" * 40, state="FAILED_ROUTED",
+                               evidence={"repair_id": repair["repair_id"], "failure_signature": "sig"},
+                               path=path, now=102.0)
+    before = w.repair_snapshot(path)
+    diagnostics = []
+    assert [task["id"] for task in w.runnable_handoffs(repair_diagnostics=diagnostics)] == [
+        "IG-INDEPENDENT"]
+    assert diagnostics[0]["reason"] == "REPAIR_LINEAGE_LEASE_UNSETTLED"
+    assert w.reconcile_legacy_failure_routes(
+        path, authorized_fn=lambda: True, pid_alive_fn=lambda pid: True, now=120.0
+    )[0]["status"] == "LEGACY_OWNER_UNVERIFIED"
+    assert [task["id"] for task in w.runnable_handoffs()] == ["IG-INDEPENDENT"]
+    assert w.reconcile_legacy_failure_routes(
+        path, authorized_fn=lambda: True, pid_alive_fn=lambda pid: False, now=120.0
+    )[0]["status"] == "LEGACY_FAILURE_RECONCILED"
+    for _ in range(2):
+        assert [task["id"] for task in w.runnable_handoffs()] == [
+            repair["repair_id"], "IG-INDEPENDENT"]
+    assert w.repair_snapshot(path) == before
+    db = w._lease_connect(path)
+    try:
+        assert db.execute("SELECT attempts FROM failure_signatures").fetchone()[0] == 1
+        db.execute("DELETE FROM slice_lease_events WHERE event_type='SLICE_RELEASED'")
+        assert [task["id"] for task in w.runnable_handoffs()] == ["IG-INDEPENDENT"]
     finally:
         db.close()
