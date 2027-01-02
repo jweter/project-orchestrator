@@ -337,3 +337,94 @@ def test_repair_queue_database_failure_is_not_isolated(worker_module):
     w.SLICE_LEASE_DB.write_bytes(b"not a sqlite database")
     with pytest.raises(w.sqlite3.DatabaseError):
         w.queued_repair_handoffs(w.SLICE_LEASE_DB)
+
+@pytest.mark.parametrize("blocked_write", ["repair_slices", "slice_outcomes", "slice_lease_events"])
+def test_atomic_failure_routing_rolls_back_on_write_failure(worker_module, blocked_write):
+    w = worker_module
+    path = w.SLICE_LEASE_DB
+    lease = w.claim_slice_lease(slice_id="IG-ATOMIC", base_sha="a" * 40, owner_pid=1,
+                                ttl_seconds=1800, path=path, now=1700000000.0)
+    args = dict(parent_slice_id="IG-ATOMIC", attempt_id=lease["attempt_id"],
+                generation=lease["generation"], failure_signature="sig", reproduce="pytest",
+                assertion_trace="trace", sanitized_log="log", environment_fingerprint="env",
+                candidate_head="b" * 40, changed_paths=["src/proof.py"],
+                suspected_root_cause="unknown", required_tests=["tests/test_proof.py"],
+                finalize_base_sha="a" * 40, path=path, now=1700000001.0)
+    db = w._lease_connect(path)
+    try:
+        when = " WHEN NEW.event_type='SLICE_RELEASED'" if blocked_write == "slice_lease_events" else ""
+        db.execute(f"CREATE TRIGGER fail_route BEFORE INSERT ON {blocked_write}{when} "
+                   "BEGIN SELECT RAISE(ABORT, 'injected route interruption'); END")
+        with pytest.raises(w.sqlite3.IntegrityError, match="injected route interruption"):
+            w.record_failure_and_queue_repair(**args)
+        assert db.execute("SELECT COUNT(*) FROM repair_slices").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM failure_signatures").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM slice_outcomes").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM slice_leases").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM slice_lease_events").fetchone()[0] == 1
+        db.execute("DROP TRIGGER fail_route")
+        result = w.record_failure_and_queue_repair(**args)
+        assert result["state"] == "REPAIR_QUEUED"
+        assert db.execute("SELECT COUNT(*) FROM slice_leases").fetchone()[0] == 0
+        outcome = db.execute("SELECT * FROM slice_outcomes").fetchone()
+        assert outcome["state"] == "FAILED_ROUTED"
+        assert json.loads(outcome["evidence_json"])["repair_id"] == result["repair_id"]
+        assert w.record_failure_and_queue_repair(**args) == result
+        assert db.execute("SELECT COUNT(*) FROM repair_slices").fetchone()[0] == 1
+        assert db.execute("SELECT attempts FROM failure_signatures").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM slice_lease_events").fetchone()[0] == 4
+        with pytest.raises(RuntimeError, match="FAILURE_ROUTE_IDENTITY_CONFLICT"):
+            w.record_failure_and_queue_repair(**(args | {"sanitized_log": "different"}))
+        assert db.execute("SELECT COUNT(*) FROM repair_slices").fetchone()[0] == 1
+        db.execute("UPDATE repair_slices SET sanitized_log='changed after commit'")
+        with pytest.raises(RuntimeError, match="FAILURE_ROUTE_IDENTITY_CONFLICT"):
+            w.record_failure_and_queue_repair(**args)
+    finally:
+        db.close()
+
+def test_atomic_failure_route_child_and_quarantine_keep_history(worker_module):
+    w = worker_module
+    path = w.SLICE_LEASE_DB
+    parent = "IG-ROUTE"
+    current = parent
+    for i in range(4):
+        lease = w.claim_slice_lease(slice_id=current, base_sha="a" * 40, owner_pid=1,
+                                    ttl_seconds=1800, path=path, now=1700000000.0)
+        args = dict(parent_slice_id=parent, attempt_slice_id=current,
+                    attempt_id=lease["attempt_id"], generation=lease["generation"],
+                    failure_signature=f"sig-{i}", reproduce="pytest", assertion_trace="trace",
+                    sanitized_log="log", environment_fingerprint="env", candidate_head="b" * 40,
+                    changed_paths=["src/proof.py"], suspected_root_cause="unknown",
+                    required_tests=["tests/test_proof.py"], finalize_base_sha="a" * 40,
+                    path=path, now=1700000001.0)
+        result = w.record_failure_and_queue_repair(**args)
+        assert result["state"] == ("REPAIR_QUEUED" if i < 3 else "QUARANTINED")
+        assert w.record_failure_and_queue_repair(**args) == result
+        current = result["repair_id"]
+    assert [r["state"] for r in w.repair_snapshot(path)] == ["FAILED"] * 3 + ["QUARANTINED"]
+    db = w._lease_connect(path)
+    try:
+        assert db.execute("SELECT COUNT(*) FROM slice_outcomes").fetchone()[0] == 4
+        assert db.execute("SELECT COUNT(*) FROM slice_leases").fetchone()[0] == 0
+    finally:
+        db.close()
+
+
+def test_atomic_failure_route_rejects_wrong_base_and_legacy_partial(worker_module):
+    w = worker_module
+    path = w.SLICE_LEASE_DB
+    lease = w.claim_slice_lease(slice_id="IG-LEGACY", base_sha="a" * 40, owner_pid=1,
+                                ttl_seconds=1800, path=path, now=1700000000.0)
+    args = dict(parent_slice_id="IG-LEGACY", attempt_id=lease["attempt_id"],
+                generation=lease["generation"], failure_signature="sig", reproduce="pytest",
+                assertion_trace="trace", sanitized_log="log", environment_fingerprint="env",
+                candidate_head="b" * 40, changed_paths=["src/proof.py"],
+                suspected_root_cause="unknown", required_tests=["tests/test_proof.py"],
+                path=path, now=1700000001.0)
+    with pytest.raises(RuntimeError, match="FAILURE_ROUTE_BASE_MISMATCH"):
+        w.record_failure_and_queue_repair(**args, finalize_base_sha="c" * 40)
+    assert w.repair_snapshot(path) == []
+    w.record_failure_and_queue_repair(**args)
+    with pytest.raises(RuntimeError, match="LEGACY_PARTIAL_FAILURE_ROUTE_REQUIRES_RECONCILIATION"):
+        w.record_failure_and_queue_repair(**args, finalize_base_sha="a" * 40)
+    assert len(w.repair_snapshot(path)) == 1
